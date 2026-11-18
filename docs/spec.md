@@ -564,6 +564,13 @@ push items it satisfied (same branch, the remote it pushed to, or all remotes wh
 the item named none) and says so. Likewise a human adding a remote directly
 removes pending requests to add the same remote (name and URL) (T24).
 
+**A pending push pushes what is there at approval.** Approving a pending push
+shows the commits it would push now and pushes the branch's current HEAD, also
+when commits were added after the request; a moved HEAD does not make the item
+stale. When nothing is left to push, the item is removed and says so. A push
+request made when nothing is ahead of the remote is refused instead of added
+(T26).
+
 **HTTPS remotes** work through the user's own credential helpers from the global
 git config (for example the one `gh auth setup-git` writes), passed through as in
 §3 item 7. Fetch, pull and push never prompt (`GIT_TERMINAL_PROMPT=0`); the public
@@ -590,9 +597,14 @@ written by every successful push.
 first step that needs a decision:
 
 1. Fetch and pull (fast-forward only; a divergence stops with the `pull` hint).
-2. Apply Incoming files that have no Local edit, with snapshots; Conflicts and
-   files that need an unlocked vault stop sync before anything is staged (exit 5
-   or 4) and name `dw resolve` / `dw vault unlock`.
+2. Apply Incoming files that have no Local edit, with snapshots. A Conflict stops
+   sync before anything is staged (exit 5) and names `dw resolve ~/path` for each
+   conflicted file. A locked vault does not stop sync: in a terminal, when files
+   need the vault to be applied or staged, sync asks for the passphrase and
+   continues; without a terminal, for agents, or when the passphrase is not
+   given (left empty, cancelled, or wrong three times), those files are skipped
+   and listed with `dw vault unlock`, the rest is backed up, and sync exits 4 at
+   the end (T25).
 3. Stage every Local file and every New file in a tracked folder (the several-paths
    rule, §5: flagged secrets without a vault, clashed variants and refused
    templates are skipped and listed). Pending items are never applied.
@@ -611,7 +623,9 @@ no approval) and the push becomes a pending item (exit 3). `--dry-run` prints th
 plan using the last fetch, without network. Staging and the commit are journalled
 like their own commands (§11), so `dw undo` reverts the commit while it is on no
 remote; pulls are not journalled and applied files are recovered from snapshots.
-The exit code is the first stopping step's (§9), else 0.
+The exit code is the first stopping step's (§9), else 4 when files were skipped
+for the locked vault (also when the push became a pending item; the output names
+both), else 0.
 
 The plan in a terminal and in the TUI is made after step 1 (a fast-forward pull
 changes no HOME file), so it lists exactly what will be applied and staged;
@@ -619,7 +633,8 @@ declining leaves the pull in place. After `y` the plan is made again (without
 another pull); if HOME or the repository changed meanwhile, the new plan is shown
 and asked again instead of running (T24). `--remote` names the remote for both the
 pull and the push. Diverged history exits 1. Incoming files without a Local edit
-are applied before a conflict or locked vault stops sync.
+are applied before a conflict stops sync. The TUI Sync dialog lists the files that
+need the vault; `u` unlocks and makes the plan again.
 
 ## 7. Values and vault (ADR 0004)
 
@@ -718,8 +733,10 @@ are applied before a conflict or locked vault stops sync.
   ever contains a secret value. When locked, lines of HOME that correspond to
   reference positions are hidden in diffs.
 - The TUI Values screen (`V`) shows names, kinds, defaults, overrides per
-  target and the files using each variable (secret rows arrive with ticket 8;
-  their values only while unlocked and only in the TUI). `Enter` edits the
+  target and the files using each variable. Secret values are masked also while
+  unlocked; `Space` shows or hides the selected row's value, which is hidden again
+  when the selection moves or the screen closes, only while unlocked and only in
+  the TUI (T25). `Enter` edits the
   default in an input box, `o` adds an override (`TARGET VALUE`), `n` creates a
   variable (`NAME VALUE`); each becomes a pending item. `Esc` returns.
 - Honest boundary: a value applied to HOME is plaintext on disk and readable by any
@@ -735,6 +752,10 @@ are applied before a conflict or locked vault stops sync.
   write, one `git add`); on failure it is rolled back and the items are retried
   individually. Items can be dropped. Stage/unstage/commit are immediate
   (lazygit behaviour); `z` undoes.
+- A human who runs `dw track` in a terminal is shown the item's preview and asked
+  `Apply now? [Y/n]`: `y` applies it at once as a review of that one item, `n`
+  leaves it in the pending list. Without a terminal, for agents and in the TUI the
+  item is only added (T27).
 - Agents (CLI without an interactive human approval) may: inspect anything except
   secret values; track, untrack, import, stage, unstage, assign, commit, sync (its
   push becomes a pending item); add secret placeholders and wire references; add
@@ -743,7 +764,11 @@ are applied before a conflict or locked vault stops sync.
   rewrite (amend of pushed commits, rebase), branch delete, machine retire, remote
   add/remove, privacy confirmation. From an agent these become pending items
   marked "requested by <agent>"; the CLI exits with a distinct code. Humans approve
-  in the TUI or with `dw approve <id>` in an interactive terminal.
+  in the TUI or with `dw approve <id>` in an interactive terminal. Each approval
+  shows a preview made at that moment (for a push, §6). `dw approve` without ids
+  walks only the items that need human approval, one at a time, each with its
+  preview and `y`/`n`/`q`; the human's own pending items stay with the review.
+  Without a terminal it lists those items and exits 3 (T26).
 - This is a guard against agent mistakes, not a security boundary against a
   hostile process running as the same user.
 - Agent identity: `DOTWARDEN_AGENT=<name>` (and known agent environments) label the
@@ -806,7 +831,9 @@ CLI:
 - *Clone*: URL and machine name, then the vault unlock if the repository has one,
   then the Incoming tab with the "replaced existing files" summary (§5).
 - *Import*: the bare repository path (default `~/.dotfiles`, `~/.cfg` if present),
-  the import preview (§5a), then the New path's vault and remote steps.
+  then the New path's vault step, the import preview (§5a) and the New path's
+  remote step. The vault comes first so that flagged secrets move into it instead
+  of being skipped.
 
 `dw init` in a terminal asks the same vault and remote questions after creating
 the repository (`--no-vault`, `--no-remote` skip them; agents never get them).
@@ -845,7 +872,12 @@ from preferences.
   before and after each action plus chezmoi's state; the repository equals its
   index, so that describes it completely. An entry is undone only while the
   repository still is in its recorded "after" state; otherwise exit 7 (stale)
-  and nothing changes. Pull, revert, branch and stash operations are not journalled.
+  and nothing changes. An entry whose undo writes HOME files (a discard) is also
+  stale when one of those files changed in HOME since the action, with or without
+  a terminal; the message names the snapshot that holds the old content and
+  `dw snapshot restore`, so it can still be brought back on purpose. Undo names
+  the snapshot it takes; `dw undo --list` shows the journal (T25). Pull, revert,
+  branch and stash operations are not journalled.
 - Point-in-time restore of one file or all files from any commit (through Incoming
   so it is reviewed).
   `restore --at REV PATH…|--all` saves only commit IDs and guards locally. It

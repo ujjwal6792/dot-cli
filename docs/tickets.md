@@ -14,7 +14,7 @@ lazygit-style, multi-machine dotfiles tool on bundled chezmoi + git + delta, wit
 an encrypted vault that agents cannot read. Spec: `docs/spec.md` on branch `v2`.
 Glossary: `GLOSSARY.md`. Decisions: `docs/adr/0001`–`0009`.
 
-Children: #T1–#T22 below (order to v1.0.0 in "Road to v1.0.0"). v1 issues are
+Children: #T1–#T27 below (order to v1.0.0 in "Road to v1.0.0"). v1 issues are
 labelled `v1-retired`.
 
 ---
@@ -191,10 +191,16 @@ Agreed order after T13. Each milestone ends with the full suite green.
 
 1. **Backup workflow**: T16, T17, T18, T23. Then the **dogfooding gate**: the owner
    imports their bare repository and uses `dw sync` daily for 1–2 weeks; problems
-   found become tickets before step 4 (round 1: T24).
-2. **TUI**: T19, T20, T21.
-3. **Settings**: T14.
-4. **Release**: T22, T15.
+   found become tickets before the Release step (round 1: T24; round 2: T25).
+2. **Approvals and messages**: T26, T27.
+3. **TUI**: T19, T20a, T21.
+4. **Settings**: T14.
+5. **Release**: T22, T15 (tags `v1.0.0-rc.1`).
+6. **After rc.1**: T20b.
+
+T25–T27 and the changes to T19–T22 and T14 come from the UX review of 2026-11-18
+(`docs/ux-review.md`): F numbers are its findings, R numbers its rules (§3) and D
+numbers the owner's decisions (§5).
 
 Linux x86-64 ships as a prerelease asset from the first rc and becomes stable in
 v1.1 after the owner verifies it on a real machine (spec §2).
@@ -295,6 +301,75 @@ open gaps of the T16–T18 reports. Spec §3, §5, §5a, §6, §6a.
 
 Acceptance: one test per bullet where it can fail; the full suite stays green.
 
+## T25: Dogfooding round 2: sync with a vault, import at scale, undo guard
+
+Spec §5a, §6a, §7, §11; ADR 0009 as amended. (F10, F11, F16, F17)
+
+- `dw sync` in a terminal asks for the passphrase when files need the vault, then
+  continues. TUI Sync dialog: `u` unlocks and makes the plan again. Status shows
+  "N need the vault".
+- Without a terminal, for agents, and when the passphrase is not given (empty,
+  cancelled, wrong three times), sync skips the files that need the vault, lists
+  them, backs up the rest and exits 4 (D2, D12); an agent's sync exits 4 also
+  when its push became a pending item, and names both (D13).
+- Import output: capped lists, skips grouped by reason, "N already tracked" on
+  one line with exit 0, the vault-first hint, `--verbose` for today's detail.
+- Undo of a discard is stale (exit 7) when the HOME file changed since, with or
+  without a terminal, and names the snapshot and `dw snapshot restore` (D9); undo
+  names the snapshot it takes; `dw undo --list`; `dw snapshot` alone lists; the
+  `~/~/` path in the undo message is fixed.
+- The Values screen masks secrets while unlocked; `Space` shows or hides the
+  selected row (D4, D11).
+
+Acceptance: a pty test of sync unlocking in place; a sync without a terminal with
+one file needing the vault pushes the others and exits 4; an import of 300
+generated paths prints under 40 lines, also on a second run; the F17 sequence
+exits 7 and keeps the newer line in HOME.
+
+Blocked by T24.
+
+## T26: Approvals from where you are
+
+Spec §6 (pending pushes), §8; ADR 0007. (F8, F18, F19)
+
+- `dw approve` without ids walks only the items that need a human, one at a
+  time, each with a preview made now (the commits a push sends, the diff a
+  discard removes): `y`/`n`/`q`. The human's own items stay with the review;
+  without a terminal it lists the items and exits 3 (D10).
+- A push request is previewed again at approval and pushes the current HEAD (D3);
+  it is removed, not stale, when nothing is left to push; empty requests are
+  refused.
+- Human-typed push, discard and remote add/remove get their own prompts (R3)
+  instead of the agent-approval one.
+- Status: `Waiting for you: 2 from fable — dw approve`. TUI: the same line above
+  the panels; the review lists "needs your approval" (unchecked) apart from your
+  own items (checked) and shows its keys.
+- Agent output and JSON follow R2 and R9; every message names `dw approve`.
+
+Acceptance: agent push, then a human commit, then `dw approve` pushes both
+commits; a TUI test approves from the banner at 80×24; no output contains
+"approval-required items".
+
+Blocked by T25.
+
+## T27: CLI messages and next steps
+
+Spec §8 (track), §9; GLOSSARY.md as amended. (F1–F7, F9, F12–F14)
+
+- `next:` lines (R1) for init, clone, import, track, remote add and vault init;
+  a `Next:` block in status; grouped `--help`; the skip format; no prompt on an
+  empty plan; `resolve` asks in a terminal; `vault init` confirms the recovery
+  code.
+- `dw track` in a terminal previews and asks `Apply now? [Y/n]` (D1).
+- Wording follows the glossary as amended (D7): "backup state", "Settings",
+  "pending item"; no storage names in human output (R8).
+
+Acceptance: a snapshot test of the first-backup walk (init → track → remote add →
+sync) in which each output's `next:` is the command run next; a test that greps
+default human output for `home/`, `dot_`, `chezmoi` and `spec §`.
+
+Blocked by T26.
+
 ## T19: Onboarding
 
 Spec §10 (onboarding and `init` questions).
@@ -303,38 +378,73 @@ Spec §10 (onboarding and `init` questions).
   each running the CLI code paths; vault offered (default yes) with recovery
   code confirmation; `gh repo create --private` offered when `gh` is available
   and authenticated, else an SSH URL prompt; first-track suggestions.
+- The Import path asks for the vault before the import preview, then the remote
+  (D5), so flagged secrets move into the vault instead of being skipped.
+- Every step follows the dialog pattern (R4): one question, the title names the
+  action and step, the body is the preview, the last line shows the keys, `Esc`
+  goes back one step and writes nothing.
 - `dw init` in a terminal asks the vault and remote questions (`--no-vault`,
   `--no-remote`); agents never get them.
 
-Acceptance: TUI tests (test backend) for each path with a fake `gh` on `PATH`;
-nothing is written before the final confirmation of each step.
+Acceptance: TUI tests (test backend) for each path with a fake `gh` on `PATH`,
+at 80×24; nothing is written before the final confirmation of each step.
 
-Blocked by T17, T18.
+Blocked by T17, T18, T27.
 
-## T20: TUI navigation and discoverability
+## T20a: TUI legible at 80×24
 
-Spec §10 (discoverability and navigation), §5 (hide reload).
+Spec §10 (discoverability and navigation), §5 (hide reload). (F13, F15, F20)
 
-- Main-view scrolling (keys and mouse wheel) for diffs, previews and logs.
-- Mouse: click focus/select, double-click Enter. `v` range select in Changes.
-- Per-panel footer key hints fitting 80 columns.
+- One action table per panel and dialog (key, name, one-line help); footers are
+  generated from it, end with `? help` and fit 80 columns by dropping whole
+  entries (R6); no keys in border titles.
+- Help is grouped by panel, generated from the same table, and scrolls.
+- A Changes tab bar and Status lines that fit the left column; focusing Status
+  shows the full status with its `Next:` block in the main view.
+- The Incoming tab shows the diff of the selected file; the apply prompt lists
+  the files.
+- Main-view scrolling (keys) and wrapping for diffs, previews and logs.
+- `/` filter in Files and Changes; `x` menu of the focused panel's actions.
 - Hide rules reloaded in a running TUI after `i` or `dw hide`.
+- No dialog closes on "any key".
 
-Acceptance: TUI tests at 80×24 and 45×14 for scrolling a 500-line diff, a range
-stage, and a hide added from another process disappearing from Files.
+Acceptance: TUI tests at 80×24 and 45×14: every panel's footer fits and names
+only keys that work there; the last help entry is reachable; scrolling a 500-line
+diff; a filter narrowing 1,500 files; a hide added from another process
+disappearing from Files.
 
-Blocked by T13.
+Blocked by T13, T27.
+
+## T20b: Mouse and range select
+
+Spec §10 (discoverability and navigation). After rc.1 (D8).
+
+- Mouse: wheel scrolls the main view, click focuses a panel and selects a row,
+  double-click is `Enter`.
+- `v` range select in Files and Changes; `Space` acts on the range.
+
+Acceptance: TUI tests at 80×24 for a range stage and for click, double-click and
+wheel events.
+
+Blocked by T15.
 
 ## T21: TUI flows that were CLI-only
 
-Spec §10 (flows), §4 (variants), §7 (values).
+Spec §10 (keys, flows), §4 (variants), §7 (values).
 
 - Variant remove (`D`), values wire (`w`, path picker) and unset (`-`).
 - `@` log with Commands and Activity tabs (values masked, filter by actor).
+- The spec keys no ticket held: `e` opens the selected file in `$EDITOR`, `o`
+  opens it, `y` copies its path.
+- The Review, Sync, Apply, Commit and passphrase dialogs follow the dialog
+  pattern (R4).
+- Empty states name what fills them and the key (R7), for example "No incoming
+  changes · f fetch".
 
-Acceptance: one TUI test per flow; the secret-masking test covers both log tabs.
+Acceptance: one TUI test per flow; the secret-masking test covers both log tabs;
+each empty panel shows its hint at 80×24.
 
-Blocked by T20.
+Blocked by T20a.
 
 ## T14: Settings, preferences and integrations
 
@@ -345,8 +455,10 @@ Spec §10, §12.
 - Repository-wide settings through pending items; agents cannot change identity
   or signing.
 - Settings screen (`,`); keymap remapping by action name with conflict
-  reporting; themes `dark|light|terminal` + `[theme.colors]` overrides, delta
-  following light/dark.
+  reporting, the names being those of T20a's action table (R5), so a remapped
+  key changes footer, help and the `x` menu in one place; themes
+  `dark|light|terminal` + `[theme.colors]` overrides, delta following
+  light/dark. Wording follows the glossary as amended (D7).
 - `G` lazygit handoff with terminal suspend/restore; `+`/`_` screen modes.
 
 Acceptance: a remapped key works and its old key does not; a duplicate binding
@@ -359,8 +471,9 @@ Blocked by T21.
 
 Spec §2 (bundle contents).
 
-- README: what it is, install, 5-minute first backup, new-machine restore,
-  `dw sync`, Intel Mac/Linux status.
+- README: what it is, install, 5-minute first backup (the T27 walk verbatim),
+  new-machine restore, `dw sync`, Intel Mac/Linux status, "Working with agents"
+  (exit 3, `dw approve`, what agents cannot do) and an exit-code table.
 - Guides: "Migrating from a bare git repo" (import, vault, sync) and "Secrets and
   the vault" (passphrase, recovery code, encrypted files, honest boundary).
 - Man pages and completions generated at build time into the bundle layout.
@@ -389,4 +502,4 @@ Spec §2, §13.
   `dot-cli` public; tag `v1.0.0` after the dogfooding gate.
 - Packages (`.deb`, AUR, Homebrew) are out of scope for v1.0.
 
-Blocked by all others.
+Blocked by all others except T20b.

@@ -88,21 +88,28 @@ Write incoming changes into HOME.
 **Sync**:
 One backup round from a machine: take in what other machines shared, then share
 this machine's changes.
-_Avoid_: backup, save, upload
+_Avoid_: save, upload; "backup" as the name of the action (the state is the backup
+state)
 
 **Unbacked change**:
 A change on this machine, in HOME, staged or committed, that no remote holds yet.
 _Avoid_: unsaved, dirty
+
+**Backup state**:
+How far a remote holds what this machine has: when it last pushed and how many
+unbacked changes it has now.
+_Avoid_: sync state, sync status
 
 **Import**:
 Starting to track the files an existing dotfiles setup kept, as they are in HOME
 now, without its history.
 _Avoid_: migration, conversion
 
-**Pending action**:
+**Pending item**:
 A requested but not yet reviewed operation, such as tracking, assigning or
-encrypting, waiting in the pending list for one combined review.
-_Avoid_: plan, draft
+encrypting, waiting in the pending list for one combined review; or an agent's
+request, such as a push, waiting there for a human's approval.
+_Avoid_: pending action, plan, draft
 
 ## Secrets
 
@@ -159,6 +166,13 @@ An automated assistant operating dot through its CLI. It may see secret names bu
 never secret values.
 
 **Preference**:
-A setting of dotwarden itself, such as theme, keybindings or the unlock timeout,
-kept in an ordinary dotfile that can itself be tracked.
-_Avoid_: setting, config
+A setting of dotwarden itself for this person and machine, such as theme,
+keybindings or the unlock timeout, kept in an ordinary dotfile that can itself be
+tracked.
+_Avoid_: config, option
+
+**Settings**:
+Preferences and repository-wide settings (those stored in the repository and
+shared by every machine, such as the default branch) together; the name of the
+screen and of `dw settings`, which show and change both.
+_Avoid_: configuration, options
