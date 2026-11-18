@@ -2,7 +2,9 @@
 //! session ran, arguments only, with secret values masked. Lines are masked
 //! when they are taken from the process's record (before and after every
 //! action and when the log opens), with every secret value the session has
-//! been able to read so far, so a value stays masked after the vault locks.
+//! been able to read so far. A lock takes the pending lines and forgets the
+//! values: lines taken before stay masked, later ones rely on `detect`'s
+//! patterns until the next unlock.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +31,19 @@ fn secret_values(store: &Store) -> Vec<(String, String)> {
     out
 }
 
+/// What `…` stands for in a shortened chezmoi line.
+pub const ISOLATION_NOTE: &str = "… stands for the fixed flags dotwarden passes to chezmoi: --config, --source, --persistent-state, --cache, --destination (its own folders and HOME) and --no-tty";
+
+/// The fixed isolation flags of a chezmoi line, from `--config` to
+/// `--no-tty`, shown as `…`.
+fn hide_isolation(line: &str) -> String {
+    const END: &str = " --no-tty";
+    match (line.find(" --config "), line.find(END)) {
+        (Some(a), Some(b)) if a < b => format!("{} …{}", &line[..a], &line[b + END.len()..]),
+        _ => line.to_string(),
+    }
+}
+
 impl CommandLog {
     /// A log of the commands run from now on.
     pub fn new() -> Self {
@@ -39,17 +54,36 @@ impl CommandLog {
         }
     }
 
+    /// The vault locked: take the pending command lines masked, mask the
+    /// process's own record of what was taken, then forget the secret values.
+    /// Lines recorded later rely on the general secret-pattern check until the
+    /// next unlock.
+    pub fn lock(&mut self, store: &Store) {
+        self.sync(store);
+        let pairs = self.pairs();
+        crate::exec::rewrite_recorded(self.seen, |l| crate::detect::redact(l, &pairs));
+        self.known.clear();
+    }
+
+    /// Whether any secret value is remembered.
+    pub fn knows_secrets(&self) -> bool {
+        !self.known.is_empty()
+    }
+
+    fn pairs(&self) -> Vec<(String, String)> {
+        self.known
+            .iter()
+            .map(|(v, n)| (n.clone(), v.clone()))
+            .collect()
+    }
+
     /// Take the commands recorded since the last call, masked.
     pub fn sync(&mut self, store: &Store) {
         let before = self.known.len();
         for (name, value) in secret_values(store) {
             self.known.insert(value, name);
         }
-        let pairs: Vec<(String, String)> = self
-            .known
-            .iter()
-            .map(|(v, n)| (n.clone(), v.clone()))
-            .collect();
+        let pairs = self.pairs();
         if self.known.len() != before {
             for l in &mut self.lines {
                 *l = crate::detect::redact(l, &pairs);
@@ -67,7 +101,8 @@ impl CommandLog {
                 continue;
             }
             let line = r.line.replace('\n', " ").replace(&home, "~");
-            self.lines.push(crate::detect::redact(&line, &pairs));
+            self.lines
+                .push(hide_isolation(&crate::detect::redact(&line, &pairs)));
         }
     }
 }

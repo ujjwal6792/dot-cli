@@ -268,8 +268,9 @@ fn the_log_shows_this_sessions_commands_and_the_activity_by_actor() {
 const PASS: &str = "correct horse battery";
 const VALUE: &str = "TUI-Secret-4455aabb";
 
-#[test]
-fn no_secret_value_appears_in_either_log_tab_unlocked_or_locked() {
+/// The vault unlocked in the TUI and a commit whose message carries the
+/// secret VALUE run, so it was in a command line.
+fn unlocked_with_secret_in_a_command() -> Tui {
     let mut t = TestEnv::new();
     let rt = t.root.path().canonicalize().unwrap().join("rt");
     fs::create_dir_all(&rt).unwrap();
@@ -301,6 +302,12 @@ fn no_secret_value_appears_in_either_log_tab_unlocked_or_locked() {
         "the commit ran: {:?}",
         tui.app.message
     );
+    tui
+}
+
+#[test]
+fn no_secret_value_appears_in_either_log_tab_unlocked_or_locked() {
+    let mut tui = unlocked_with_secret_in_a_command();
     let check = |tui: &mut Tui, when: &str| {
         tui.press('@');
         let lines = tui.app.commands.lock().unwrap().lines.clone();
@@ -326,6 +333,85 @@ fn no_secret_value_appears_in_either_log_tab_unlocked_or_locked() {
     tui.press('L');
     tui.press_key(KeyCode::Esc);
     check(&mut tui, "locked");
+}
+
+#[test]
+fn locking_keeps_earlier_lines_masked_and_forgets_the_secret_values() {
+    let mut tui = unlocked_with_secret_in_a_command();
+    assert!(tui.app.commands.lock().unwrap().knows_secrets());
+    tui.press('V');
+    tui.press('L');
+    let log = tui.app.commands.lock().unwrap();
+    assert!(!log.knows_secrets(), "the values are dropped by the lock");
+    assert!(
+        log.lines
+            .iter()
+            .any(|l| l.contains("commit") && l.contains("«secret:TOKEN»")),
+        "the earlier line stays masked: {:?}",
+        log.lines
+    );
+    drop(log);
+    assert!(
+        !dotwarden::exec::recorded_since(0)
+            .iter()
+            .any(|r| r.line.contains(VALUE)),
+        "no unmasked line outlives the lock"
+    );
+}
+
+/// A HOME with `.app` tracked, holding the stand-in text REPLACE_ME, and the
+/// placeholder secret APP_KEY.
+fn placeholder_env() -> TestEnv {
+    let mut t = TestEnv::new();
+    let rt = t.root.path().canonicalize().unwrap().join("rt");
+    fs::create_dir_all(&rt).unwrap();
+    t.set("XDG_RUNTIME_DIR", rt);
+    t.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+    t.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+    t.dw_ok(&["init", "--name", "alpha"]);
+    t.dw_ok(&["vault", "init"]);
+    t.dw_ok(&["commit", "-m", "vault"]);
+    fs::write(t.home.join(".app"), "name = demo\nkey = REPLACE_ME\n").unwrap();
+    t.dw_ok(&["track", ".app", "--apply"]);
+    t.dw_ok(&["values", "add-secret", "APP_KEY", "--placeholder"]);
+    t
+}
+
+#[test]
+fn w_in_literal_mode_adds_what_wire_literal_adds() {
+    let cli = placeholder_env();
+    cli.dw_ok(&[
+        "values",
+        "wire",
+        ".app",
+        "APP_KEY",
+        "--literal",
+        "REPLACE_ME",
+    ]);
+    let want = cli
+        .dw_ok(&["pending", "list"])
+        .replace(cli.home.to_str().unwrap(), "~");
+    let mut tui = Tui::open(placeholder_env());
+    tui.press('V');
+    tui.press('w');
+    let s = tui.screen();
+    assert!(
+        s.contains("Replaces every occurrence of the value in the file."),
+        "{s}"
+    );
+    tui.press_key(KeyCode::Tab);
+    let s = tui.screen();
+    assert!(
+        s.contains("Replaces the stand-in text in the file, which you type next.")
+            && s.contains("Tab literal"),
+        "{s}"
+    );
+    tui.press_key(KeyCode::Enter);
+    tui.typed("REPLACE_ME");
+    tui.press_key(KeyCode::Enter);
+    let got = tui.pending().replace(tui.t.home.to_str().unwrap(), "~");
+    assert!(want.contains("Wire APP_KEY"), "{want}");
+    assert_eq!(got, want);
 }
 
 /// A script that appends its first argument (or stdin) to `log`, and for the
@@ -388,6 +474,38 @@ fn e_edits_the_selected_file_in_editor_and_the_change_appears() {
         .map(|c| c.path.clone())
         .collect();
     assert_eq!(rows, [".a"], "the edit shows on the Local tab");
+}
+
+#[test]
+fn e_without_visual_or_editor_starts_vi_from_the_path() {
+    let mut t = files_env();
+    let bin = t.root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = t.root.path().join("vi.log");
+    let vi = bin.join("vi");
+    fs::write(
+        &vi,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&vi, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    t.set("PATH", path);
+    let home = t.home.clone();
+    let mut tui = Tui::open(t);
+    tui.select(".a");
+    tui.press('e');
+    let h = tui.app.take_handoff().expect("vi is the fallback editor");
+    let mut command = h.command;
+    assert!(command.status().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(&log).unwrap().trim(),
+        home.join(".a").display().to_string()
+    );
 }
 
 #[test]

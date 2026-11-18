@@ -30,6 +30,75 @@ fn border(focused: bool) -> Style {
     }
 }
 
+/// The Git panel's tab, as shown after its name in the border.
+fn git_sub(app: &App) -> String {
+    match app.git_tab {
+        1 => "Branches".to_string(),
+        2 => "Remotes".to_string(),
+        3 => "Stash".to_string(),
+        _ if app.commit_level > 0 => format!(
+            "Files of {}",
+            app.commits
+                .get(app.commit_selected)
+                .map_or("", |c| c.short.as_str())
+        ),
+        _ => match &app.commit_path {
+            Some(p) => {
+                let home = &app.store.dirs.home;
+                format!("History of {}", tilde(home, &home.join(p)))
+            }
+            None => "Commits".to_string(),
+        },
+    }
+}
+
+/// `text` cut to `width` columns at a word boundary with `…`; never wider.
+fn shorten(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let keep: String = text.chars().take(width.saturating_sub(1)).collect();
+    // Back to the last word break, unless that would leave almost nothing.
+    let cut = match keep.rfind(' ') {
+        Some(i) if keep[..i].chars().count() >= width / 2 => &keep[..i],
+        _ => keep.as_str(),
+    };
+    format!("{}…", cut.trim_end())
+}
+
+/// The Git panel's list: rows shortened to the panel, or what fills it.
+fn git_list(
+    f: &mut Frame,
+    block: Block<'static>,
+    area: Rect,
+    rows: Vec<String>,
+    empty: &str,
+    selected: usize,
+    highlight: Style,
+) {
+    if rows.is_empty() {
+        return f.render_widget(
+            Paragraph::new(empty.to_string())
+                .wrap(Wrap { trim: false })
+                .style(Style::default().fg(Color::DarkGray))
+                .block(block),
+            area,
+        );
+    }
+    // The block's borders and the two-column `› ` marker.
+    let width = usize::from(area.width.saturating_sub(4));
+    let rows: Vec<String> = rows.iter().map(|r| shorten(r, width)).collect();
+    let mut state = ListState::default().with_selected(Some(selected));
+    f.render_stateful_widget(
+        List::new(rows)
+            .block(block)
+            .highlight_style(highlight)
+            .highlight_symbol("› "),
+        area,
+        &mut state,
+    );
+}
+
 fn panel_block(app: &App, panel: Panel) -> Block<'static> {
     let mut title = format!(" [{}] {} ", panel.number(), panel.title());
     if panel == Panel::Pending {
@@ -46,6 +115,9 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
             }
         );
     }
+    if panel == Panel::Git {
+        title = format!(" [4] Git · {} ", git_sub(app));
+    }
     let focused = app.focus == panel;
     Block::default()
         .borders(Borders::ALL)
@@ -60,7 +132,7 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
 
 fn draw_values(f: &mut Frame, app: &App, area: Rect) {
     let Some(v) = &app.values else { return };
-    let input_h = if v.input.is_some() { 3 } else { 0 };
+    let input_h = if v.input.is_some() { 4 } else { 0 };
     let [table, input] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(input_h)]).areas(area);
     let mut lines = vec![Line::styled(
@@ -71,7 +143,9 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         Style::default().add_modifier(Modifier::BOLD),
     )];
     if v.rows.is_empty() {
-        lines.push(Line::from("No values yet. n creates a variable."));
+        lines.push(Line::from(
+            "No values yet · n creates a variable, s a secret",
+        ));
     }
     for (i, r) in v.rows.iter().enumerate() {
         // A secret's value shows only while unlocked and only for the row Space showed.
@@ -122,10 +196,23 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
             }
             super::app::ValueEdit::NewSecret => " new secret: NAME VALUE ".to_string(),
             super::app::ValueEdit::Unlock => " vault passphrase ".to_string(),
+            super::app::ValueEdit::WireLiteral { name, path } => {
+                format!(" Wire {name} into ~/{path}: stand-in text ")
+            }
         };
+        let keys = actions::footer(
+            Scope::ValueInput,
+            usize::from(input.width.saturating_sub(2)),
+        );
         f.render_widget(
-            Paragraph::new(format!("{}█", i.edit.shown(&i.text)))
-                .block(Block::default().borders(Borders::ALL).title(prompt)),
+            Paragraph::new(vec![
+                Line::from(format!("{}█", i.edit.shown(&i.text))),
+                Line::styled(
+                    keys.trim_start().to_string(),
+                    Style::default().fg(Color::Yellow),
+                ),
+            ])
+            .block(Block::default().borders(Borders::ALL).title(prompt)),
             input,
         );
     }
@@ -152,7 +239,13 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
         let commands = app.commands.lock().expect("command log");
         if commands.lines.is_empty() {
             lines.push(Line::from(
-                "No commands yet: the git and chezmoi commands dotwarden runs appear here.",
+                "No commands yet · every action here lists the commands it runs",
+            ));
+        }
+        if commands.lines.iter().any(|c| c.contains(" …")) {
+            lines.push(Line::styled(
+                super::commands::ISOLATION_NOTE,
+                Style::default().fg(Color::DarkGray),
             ));
         }
         lines.extend(commands.lines.iter().map(|c| Line::from(c.clone())));
@@ -170,7 +263,11 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
                     .filter(|e| l.actor.as_ref().is_none_or(|a| *a == e.actor))
                     .collect();
                 if shown.is_empty() {
-                    lines.push(Line::from("No activity recorded."));
+                    lines.push(Line::from(match &l.actor {
+                        Some(a) => format!("No activity by {a} · a picks another actor"),
+                        None => "No activity yet · every dw command, yours or an agent's, is recorded here"
+                            .to_string(),
+                    }));
                 }
                 for e in shown {
                     lines.push(Line::from(crate::detect::redact(
@@ -187,14 +284,19 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
     draw_scrolled(f, app, block, rest, Text::from(lines));
 }
 
+/// How a conflict's file is named on screen: `~/path`, or the repository file.
+fn conflict_name(c: &super::app::ConflictScreen) -> String {
+    if c.stored {
+        format!("repository file {}", c.path)
+    } else {
+        format!("~/{}", c.path)
+    }
+}
+
 fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
     use crate::conflicts::Pick;
     let Some(c) = &app.conflict else { return };
-    let title = format!(
-        " Conflict {}{} ",
-        if c.stored { "repo:" } else { "~/" },
-        c.path
-    );
+    let title = format!(" Conflict {} ", conflict_name(c));
     let block = Block::default().borders(Borders::ALL).title(title);
     let Load::Ready(data) = &c.data else {
         let text = match &c.data {
@@ -203,7 +305,7 @@ fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
         };
         return f.render_widget(Paragraph::new(text).block(block), area);
     };
-    let confirm_h = if c.confirm.is_some() { 3 } else { 0 };
+    let confirm_h = if c.confirm.is_some() { 5 } else { 0 };
     let list_h = (data.shown.len() as u16 + 2).clamp(3, 8);
     let [list, panes, confirm] = Layout::vertical([
         Constraint::Length(list_h),
@@ -263,18 +365,30 @@ fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
         );
     }
     if c.confirm.is_some() {
+        let name = conflict_name(c);
+        let lines = vec![
+            Line::from(format!("Write the result to {name} and stage it?")),
+            Line::from(if c.stored {
+                "HOME stays unchanged."
+            } else {
+                "A snapshot is taken first."
+            }),
+            Line::styled(
+                actions::footer(
+                    Scope::ConflictConfirm,
+                    usize::from(confirm.width.saturating_sub(2)),
+                )
+                .trim_start()
+                .to_string(),
+                Style::default().fg(Color::Yellow),
+            ),
+        ];
         f.render_widget(
-            Paragraph::new(format!(
-                "Write the result to {}{} and stage it? y / n ({})",
-                if c.stored { "repo:" } else { "~/" },
-                c.path,
-                if c.stored {
-                    "HOME stays unchanged"
-                } else {
-                    "a snapshot is taken first"
-                }
-            ))
-            .block(Block::default().borders(Borders::ALL)),
+            Paragraph::new(lines).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" Write {name} ")),
+            ),
             confirm,
         );
     }
@@ -396,6 +510,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // A dialog shows its keys on its own last line (R4).
     let hint = match &app.dialog {
         Some(_) => String::new(),
+        None if matches!(app.scope(), Scope::ConflictConfirm | Scope::ValueInput) => String::new(),
         None => actions::footer(app.scope(), usize::from(area.width)),
     };
     let (text, style) = match &app.message {
@@ -473,10 +588,11 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
         Panel::Changes => draw_changes(f, app, block, area, expanded),
         Panel::Machines => draw_machines(f, app, block, area, expanded),
         Panel::Git => {
+            let yellow = Style::default().fg(Color::Yellow);
             if app.git_tab != 0 {
-                let (title, rows): (&str, Vec<String>) = if app.git_tab == 2 {
+                let (empty, rows): (&str, Vec<String>) = if app.git_tab == 2 {
                     (
-                        " 4 Git · Remotes ",
+                        "No remotes · n add",
                         app.remotes
                             .iter()
                             .map(|r| format!("{} {} ({})", r.name, r.url, r.visibility))
@@ -484,7 +600,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                     )
                 } else if app.git_tab == 1 {
                     (
-                        " 4 Git · Branches ",
+                        "No branches · n create",
                         app.branches
                             .iter()
                             .map(|b| {
@@ -505,7 +621,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                     )
                 } else {
                     (
-                        " 4 Git · Stash ",
+                        "No stashes · s stash",
                         app.stashes
                             .iter()
                             .map(|s| {
@@ -519,69 +635,58 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                             .collect(),
                     )
                 };
-                let mut state = ListState::default().with_selected(Some(app.git_selected));
-                f.render_stateful_widget(
-                    List::new(rows)
-                        .block(block.title(title))
-                        .highlight_style(Style::default().fg(Color::Yellow))
-                        .highlight_symbol("› "),
-                    area,
-                    &mut state,
-                );
-                return;
+                return git_list(f, block, area, rows, empty, app.git_selected, yellow);
             }
             if app.commit_level > 0 {
-                let short = app
-                    .commits
-                    .get(app.commit_selected)
-                    .map_or(String::new(), |c| c.short.clone());
                 let rows: Vec<String> = app.commit_files.iter().map(|f| f.0.clone()).collect();
-                let mut state = ListState::default().with_selected(Some(app.commit_file_selected));
-                f.render_stateful_widget(
-                    List::new(rows)
-                        .block(block.title(format!(" 4 Git · Files of {short} ")))
-                        .highlight_style(if app.commit_level == 1 {
-                            Style::default().fg(Color::Yellow)
-                        } else {
-                            Style::default().fg(Color::DarkGray)
-                        })
-                        .highlight_symbol("› "),
+                let highlight = if app.commit_level == 1 {
+                    yellow
+                } else {
+                    Style::default().fg(Color::DarkGray)
+                };
+                return git_list(
+                    f,
+                    block,
                     area,
-                    &mut state,
+                    rows,
+                    "No files in this commit",
+                    app.commit_file_selected,
+                    highlight,
                 );
-                return;
             }
-            let items: Vec<ListItem> = app
+            let width = usize::from(area.width.saturating_sub(4));
+            let rows: Vec<String> = app
                 .commits
                 .iter()
                 .map(|c| {
-                    ListItem::new(format!(
-                        "{} {} {} — {}{}",
+                    let base = format!(
+                        "{} {} {}",
                         if c.merge { "◆" } else { "●" },
                         c.short,
-                        c.subject,
-                        c.author,
-                        c.agent
-                            .as_ref()
-                            .map_or(String::new(), |a| format!(" [Agent: {a}]"))
-                    ))
+                        c.subject
+                    );
+                    let agent = c
+                        .agent
+                        .as_ref()
+                        .map_or(String::new(), |a| format!(" [Agent: {a}]"));
+                    // Drop the author, then the agent tag, before the subject is cut.
+                    [
+                        format!("{base} — {}{agent}", c.author),
+                        format!("{base}{agent}"),
+                    ]
+                    .into_iter()
+                    .find(|t| t.chars().count() <= width)
+                    .unwrap_or(base)
                 })
                 .collect();
-            let title = match &app.commit_path {
-                Some(p) => {
-                    let home = &app.store.dirs.home;
-                    format!(" 4 Git · History of {} ", tilde(home, &home.join(p)))
-                }
-                None => " 4 Git · Commits ".to_string(),
-            };
-            let mut state = ListState::default().with_selected(Some(app.commit_selected));
-            f.render_stateful_widget(
-                List::new(items)
-                    .block(block.title(title))
-                    .highlight_style(Style::default().fg(Color::Yellow))
-                    .highlight_symbol("› "),
+            git_list(
+                f,
+                block,
                 area,
-                &mut state,
+                rows,
+                "No commits yet · c commit",
+                app.commit_selected,
+                yellow,
             );
         }
     }
@@ -619,7 +724,12 @@ fn draw_machines(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect
         })
         .collect();
     if items.is_empty() {
-        return f.render_widget(Paragraph::new("(no machines)").block(block), area);
+        return f.render_widget(
+            Paragraph::new("No machines · dw machine add registers one")
+                .wrap(Wrap { trim: false })
+                .block(block),
+            area,
+        );
     }
     let mut state = ListState::default().with_selected(Some(app.machines_selected));
     f.render_stateful_widget(
@@ -908,7 +1018,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
                 _ => ("~", Color::Yellow),
             };
             let name = if c.kind == "repo" {
-                format!("repo:{}", c.path)
+                format!("{} (repository)", c.path)
             } else {
                 format!("~/{}", c.path)
             };
@@ -951,7 +1061,7 @@ fn empty_changes(tab: usize) -> &'static str {
         0 => "No local changes · edit a tracked file",
         1 => "Nothing staged · Space stages a local change",
         2 => "No incoming changes · f fetch",
-        _ => "No conflicts",
+        _ => "No conflicts · f fetch may bring some",
     }
 }
 
@@ -1039,7 +1149,11 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
     }
     if items.is_empty() {
         let msg = if app.files.filter.is_empty() {
-            "(empty)".to_string()
+            if app.files.cwd == app.files.root {
+                "HOME has no files here · create one, then r refreshes".to_string()
+            } else {
+                "Empty folder · h goes up".to_string()
+            }
         } else {
             format!("No match for /{} · Esc clears", app.files.filter)
         };
@@ -1089,7 +1203,11 @@ fn variant_lines(app: &App, e: &super::files::Entry) -> String {
     };
     let rel = app.files.rel_of(e);
     let Some(v) = s.variants.iter().find(|v| v.path == rel) else {
-        return String::new();
+        return if app.tracked.files.contains_key(&rel) {
+            "No variants · t adds one for a target\n\n".to_string()
+        } else {
+            String::new()
+        };
     };
     let mut out = String::from("Versions (t adds one):\n");
     let mark = |t: &str| {
@@ -1326,7 +1444,8 @@ fn draw_pending(f: &mut Frame, app: &mut App, area: Rect) {
 fn draw_pending_list(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
     if app.pending.items.is_empty() {
         return f.render_widget(
-            Paragraph::new("No pending actions")
+            Paragraph::new("No pending items · Space in Files tracks a file")
+                .wrap(Wrap { trim: false })
                 .style(Style::default().fg(Color::DarkGray))
                 .block(block),
             area,
@@ -1425,7 +1544,7 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
                                 "change" => "~",
                                 _ => "-",
                             };
-                            format!("{sign} {}", c.source)
+                            format!("{sign} ~/{}", c.target)
                         })
                         .chain(
                             (i.preview.data.iter().chain(&i.preview.rules))
@@ -1458,8 +1577,11 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
 }
 
 fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<u64>) {
-    let (title, lines): (&str, Vec<Line>) = match dialog {
-        Dialog::Review(r) => (" Review ", review_lines(r, unchecked, area)),
+    let (title, lines): (String, Vec<Line>) = match dialog {
+        Dialog::Review(r) => (
+            " Review pending items ".to_string(),
+            review_lines(r, unchecked, area),
+        ),
         Dialog::Result(results) => {
             let mut l = Vec::new();
             for r in results {
@@ -1487,12 +1609,12 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             l.push(Line::from(
                 "Stale and failed items are kept in the pending list.",
             ));
-            (" Result ", l)
+            (" Result ".to_string(), l)
         }
         Dialog::Details { text, .. } => {
             let mut l: Vec<Line> = text.lines().map(|t| Line::from(t.to_string())).collect();
             l.push(Line::from(""));
-            (" Details ", l)
+            (" Details ".to_string(), l)
         }
         Dialog::Commit(b) => {
             let mut l: Vec<Line> = b
@@ -1505,7 +1627,15 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                     .push(Span::styled("█", Style::default().fg(Color::Yellow)));
             }
             l.push(Line::from(""));
-            (if b.amend { " Amend " } else { " Commit " }, l)
+            (
+                if b.amend {
+                    " Amend the last commit "
+                } else {
+                    " Commit staged changes "
+                }
+                .to_string(),
+                l,
+            )
         }
         Dialog::ConfirmApply {
             sel,
@@ -1549,37 +1679,52 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             if hidden > 0 {
                 l.push(Line::from(format!("  … and {} more", rows.len() - shown)));
             }
-            (" Apply ", l)
+            let what = match sel {
+                Some(p) if p.len() == 1 => format!("~/{}", p[0]),
+                Some(p) => format!("{} files", p.len()),
+                None => "every incoming file".to_string(),
+            };
+            (format!(" Apply {what} "), l)
         }
-        Dialog::GitCreate(name) => (" New branch ", vec![Line::from(format!("{name}█"))]),
+        Dialog::GitCreate(name) => (
+            " New branch ".to_string(),
+            vec![Line::from(format!("Name: {name}█"))],
+        ),
         Dialog::RemoteAdd { name, url: None } => (
-            " New remote: name ",
+            " New remote 1/2: name ".to_string(),
             vec![Line::from(format!("Name: {name}█"))],
         ),
         Dialog::RemoteAdd {
             name,
             url: Some(url),
         } => (
-            " New remote: URL ",
+            " New remote 2/2: URL ".to_string(),
             vec![
                 Line::from(format!("Name: {name}")),
                 Line::from(format!("URL:  {url}█")),
             ],
         ),
-        Dialog::GitConfirm { preview, .. } => {
+        Dialog::GitConfirm { op, preview, .. } => {
             let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
-            (" Git preview ", lines)
+            (format!(" {} ", git_title(op)), lines)
         }
         Dialog::ConfirmRevert(hash) => (
-            " Revert commit ",
+            format!(" Revert commit {hash} "),
             vec![
                 Line::from(format!("Create a revert commit for {hash}?")),
                 Line::from("HOME stays unchanged."),
             ],
         ),
         Dialog::Sync(plan) => {
-            let l: Vec<Line> = plan.lines().into_iter().map(Line::from).collect();
-            (" Sync ", l)
+            // The plan's first line names the machine and branch: it is the title.
+            let l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
+            let title = format!(
+                " Sync {}: {} with {} ",
+                plan.machine,
+                plan.branch,
+                plan.remote.as_deref().unwrap_or("no remote")
+            );
+            (title, l)
         }
         Dialog::SyncUnlock { plan, text } => {
             let mut l: Vec<Line> = plan
@@ -1591,10 +1736,10 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                 "Vault passphrase: {}",
                 "•".repeat(text.chars().count())
             )));
-            (" Sync: unlock the vault ", l)
+            (" Sync: unlock the vault ".to_string(), l)
         }
         Dialog::ConfirmPush => (
-            " Push ",
+            " Push the branch ".to_string(),
             vec![
                 Line::from("Push the branch to its remote?"),
                 Line::from("Public remotes are refused."),
@@ -1640,27 +1785,42 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                     .min(body.len() - window);
                 body = body.into_iter().skip(start).take(window).collect();
             }
+            if e.rows.is_empty() {
+                body.push(Line::from(
+                    "No machines to target · dw machine add registers one",
+                ));
+            }
             let mut l = vec![Line::styled(
                 if e.variant {
-                    format!("New variant of {what} from its current content")
+                    "Which target gets a variant made from the current content?"
                 } else {
-                    format!("Assign {what}")
+                    "Which targets receive it?"
                 },
                 Style::default().add_modifier(Modifier::BOLD),
             )];
             l.extend(body);
             l.push(Line::from(""));
-            (if e.variant { " Variant " } else { " Assign " }, l)
+            let title = if e.variant {
+                format!(" New variant of {what} ")
+            } else {
+                format!(" Assign {what} ")
+            };
+            (title, l)
         }
         Dialog::Pick(p) => {
             use super::app::PickFor;
             let (title, question) = match &p.what {
                 PickFor::VariantRemove(path) => (
-                    " Remove variant ",
+                    format!(" Remove variant of ~/{path} "),
                     format!("Remove which variant of ~/{path}?"),
                 ),
-                PickFor::Unset(name) => (" Unset ", format!("Unset what of {name}?")),
-                PickFor::Wire(name) => (" Wire ", format!("Wire {name} into which file?")),
+                PickFor::Unset(name) => {
+                    (format!(" Unset {name} "), format!("Unset what of {name}?"))
+                }
+                PickFor::Wire(name) => (
+                    format!(" Wire {name} "),
+                    format!("Wire {name} into which file?"),
+                ),
             };
             let mut l = vec![Line::styled(
                 question,
@@ -1668,6 +1828,14 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             )];
             let shown = p.shown();
             if matches!(p.what, PickFor::Wire(_)) {
+                l.push(Line::styled(
+                    if p.literal {
+                        "Replaces the stand-in text in the file, which you type next."
+                    } else {
+                        "Replaces every occurrence of the value in the file."
+                    },
+                    Style::default().fg(Color::DarkGray),
+                ));
                 l.push(Line::from(format!(
                     "/{}█ {}/{}",
                     p.filter,
@@ -1678,7 +1846,7 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             if shown.is_empty() {
                 l.push(Line::from("No file matches; Backspace widens the list."));
             }
-            let window = usize::from(area.height.saturating_sub(4 + 4)).max(1);
+            let window = usize::from(area.height.saturating_sub(4 + 5)).max(1);
             let start = p
                 .cursor
                 .saturating_sub(window / 2)
@@ -1695,7 +1863,14 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             (title, l)
         }
         Dialog::ConfirmDiscard(paths) => (
-            " Discard ",
+            format!(
+                " Discard {} ",
+                if paths.len() == 1 {
+                    format!("~/{}", paths[0])
+                } else {
+                    format!("{} files", paths.len())
+                }
+            ),
             vec![
                 Line::from(format!(
                     "Overwrite {} with the committed version?",
@@ -1715,15 +1890,8 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
         dialog_keys(dialog, w),
         Style::default().fg(Color::Yellow),
     ));
-    let rows = if matches!(dialog, Dialog::Details { .. }) {
-        let inner = usize::from(w.saturating_sub(2).max(1));
-        lines
-            .iter()
-            .map(|l| l.width().div_ceil(inner).max(1))
-            .sum::<usize>()
-    } else {
-        lines.len()
-    };
+    let inner = usize::from(w.saturating_sub(2).max(1));
+    let rows = lines.iter().map(|l| wrapped_rows(l, inner)).sum::<usize>();
     let scroll = match dialog {
         Dialog::Details { scroll, .. } => *scroll,
         _ => 0,
@@ -1743,6 +1911,45 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             .block(Block::default().borders(Borders::ALL).title(title)),
         rect,
     );
+}
+
+/// What a Git dialog does, for its title.
+fn git_title(op: &super::app::GitOp) -> String {
+    use super::app::GitOp;
+    match op {
+        GitOp::Create(n) => format!("Create branch {n}"),
+        GitOp::Switch(n) => format!("Switch to branch {n}"),
+        GitOp::Delete(n, _) => format!("Delete branch {n}"),
+        GitOp::StashPush => "Stash HOME changes".to_string(),
+        GitOp::StashPop(id) => format!("Pop stash {id}"),
+        GitOp::StashDrop(id) => format!("Drop stash {id}"),
+        GitOp::Restore(c) => format!("Restore HOME as of {c}"),
+        GitOp::RemoteAdd(n, _) => format!("Add remote {n}"),
+        GitOp::RemoteRemove(n) => format!("Remove remote {n}"),
+    }
+}
+
+/// Rows `line` takes when wrapped on words to `width` columns.
+fn wrapped_rows(line: &Line, width: usize) -> usize {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let (mut rows, mut used) = (1, 0);
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        if used > 0 && used + 1 + len > width {
+            rows += 1;
+            used = 0;
+        }
+        if used > 0 {
+            used += 1;
+        }
+        let mut len = len;
+        while len > width {
+            rows += 1;
+            len -= width;
+        }
+        used += len;
+    }
+    rows
 }
 
 /// The keys of a dialog, for its last line (R4): from the action table.

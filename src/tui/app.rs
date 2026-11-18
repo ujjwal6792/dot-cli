@@ -163,6 +163,8 @@ pub enum ActionReq {
     Wire {
         path: String,
         name: String,
+        /// The stand-in text of a placeholder secret (`--literal`).
+        literal: Option<String>,
     },
     /// `o`: open this absolute path with the system opener.
     OpenFile(std::path::PathBuf),
@@ -203,6 +205,38 @@ pub enum GitOp {
 
 /// Tabs of the Git panel.
 pub const GIT_TABS: [&str; 4] = ["Commits", "Branches", "Remotes", "Stash"];
+
+/// A file of a commit as a person reads it: `~/path` when it is a HOME file,
+/// else dotwarden's own data, never the repository's storage path.
+fn readable_name(shown: String, repo_path: &str) -> String {
+    if shown != repo_path {
+        return shown;
+    }
+    let base = repo_path.rsplit('/').next().unwrap_or_default();
+    if ["home/", "dot_", "chezmoi"]
+        .iter()
+        .any(|w| base.contains(w))
+    {
+        "dotwarden data".to_string()
+    } else {
+        format!("dotwarden data: {base}")
+    }
+}
+
+/// `diff` with the commit's repository paths replaced by what `readable_name` shows.
+fn readable_paths(store: &Store, commit: &str, diff: String) -> String {
+    let Ok(files) = crate::history::commit_files(store, commit) else {
+        return diff;
+    };
+    let mut names: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(shown, p)| (p.clone(), readable_name(shown, &p)))
+        .collect();
+    names.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+    names
+        .iter()
+        .fold(diff, |text, (from, to)| text.replace(from.as_str(), to))
+}
 
 fn preview_git(store: &Store, op: &GitOp) -> anyhow::Result<String> {
     use crate::remote::Host;
@@ -312,6 +346,8 @@ pub enum ValueEdit {
     NewSecret,
     /// The vault passphrase (masked).
     Unlock,
+    /// The stand-in text of a placeholder secret, to wire it into this file.
+    WireLiteral { name: String, path: String },
 }
 
 impl ValueEdit {
@@ -413,6 +449,8 @@ pub struct Picker {
     pub rows: Vec<(String, String)>,
     pub filter: String,
     pub cursor: usize,
+    /// Wire only: the file's stand-in text is typed next (the CLI's `--literal`).
+    pub literal: bool,
 }
 
 impl Picker {
@@ -422,6 +460,7 @@ impl Picker {
             rows,
             filter: String::new(),
             cursor: 0,
+            literal: false,
         }
     }
 
@@ -861,7 +900,11 @@ impl App {
             // Mask with the secrets readable before (a lock ends that) and after.
             let sync = || commands.lock().expect("command log").sync(&store);
             sync();
+            let locking = matches!(req, ActionReq::Lock);
             let result = run_action(&store, req);
+            if locking && result.is_ok() {
+                commands.lock().expect("command log").lock(&store);
+            }
             sync();
             Payload::Action(result.map_err(|e| {
                 if crate::lock::is_busy(&e) {
@@ -1481,7 +1524,23 @@ impl App {
                         p.filter.pop();
                         p.cursor = 0;
                     }
+                    Act::Literal => p.literal = !p.literal,
                     Act::Submit => {
+                        if let (true, PickFor::Wire(name), Some(row), Some(v)) = (
+                            p.literal,
+                            &p.what,
+                            p.shown().get(p.cursor).map(|r| r.1.clone()),
+                            &mut self.values,
+                        ) {
+                            v.input = Some(ValueInput {
+                                edit: ValueEdit::WireLiteral {
+                                    name: name.clone(),
+                                    path: row,
+                                },
+                                text: String::new(),
+                            });
+                            return true;
+                        }
                         if let Some(value) = p.shown().get(p.cursor).map(|r| r.1.clone()) {
                             self.request_action(match p.what {
                                 PickFor::VariantRemove(path) => {
@@ -1491,7 +1550,11 @@ impl App {
                                     name,
                                     target: (!value.is_empty()).then_some(value),
                                 },
-                                PickFor::Wire(name) => ActionReq::Wire { path: value, name },
+                                PickFor::Wire(name) => ActionReq::Wire {
+                                    path: value,
+                                    name,
+                                    literal: None,
+                                },
                             });
                             return true;
                         }
@@ -1818,7 +1881,9 @@ impl App {
             }
             Act::Lines => match selected {
                 Some(c) if c.kind == "repo" => {
-                    self.message = Some("repository files are staged and unstaged whole".into())
+                    self.message = Some(
+                        "a change outside HOME is staged and unstaged whole, not by line".into(),
+                    )
                 }
                 Some(c) => self.open_staging(c.path, tab == 1),
                 None => {}
@@ -1830,7 +1895,8 @@ impl App {
             }
             Act::Unstage => match selected {
                 Some(c) if c.kind == "repo" => {
-                    self.message = Some("repository files are unstaged together: press a".into())
+                    self.message =
+                        Some("changes outside HOME are unstaged together: press a".into())
                 }
                 Some(c) => self.request_action(ActionReq::Unstage(Some(vec![c.path]))),
                 None => {}
@@ -1857,7 +1923,7 @@ impl App {
             }
             Act::Assign => match selected {
                 Some(c) if c.kind != "repo" => self.open_assign_editor(vec![c.path]),
-                Some(_) => self.message = Some("repository files have no assignment".into()),
+                Some(_) => self.message = Some("a change outside HOME has no assignment".into()),
                 None => {}
             },
             Act::Discard => match selected {
@@ -2158,6 +2224,7 @@ impl App {
                 None => crate::history::diff(&store, &hash, path.as_deref()),
             };
             let result = shown.and_then(|plain| {
+                let plain = readable_paths(&store, &hash, plain);
                 let shown = changes::through_delta(&store, &plain, Some(cancel)).unwrap_or(plain);
                 Ok(shown.into_text()?)
             });
@@ -2176,7 +2243,14 @@ impl App {
         self.commit_file_selected = 0;
         let store = Arc::clone(&self.store);
         self.jobs.spawn("commit-files", move |_| {
-            let files = crate::history::commit_files(&store, &hash).map_err(|e| format!("{e:#}"));
+            let files = crate::history::commit_files(&store, &hash)
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|(shown, p)| (readable_name(shown, &p), p))
+                        .collect()
+                })
+                .map_err(|e| format!("{e:#}"));
             Payload::CommitFiles(hash, files)
         });
         self.commit_diff();
@@ -2661,6 +2735,14 @@ impl App {
                             self.request_action(ActionReq::Unlock(Secret(input.text)));
                             return true;
                         }
+                        ValueEdit::WireLiteral { name, path } => {
+                            self.request_action(ActionReq::Wire {
+                                path: path.clone(),
+                                name: name.clone(),
+                                literal: Some(text),
+                            });
+                            return true;
+                        }
                         ValueEdit::SecretDefault(n) => Some((n.clone(), None, text.clone())),
                         ValueEdit::SecretOverride(n) => text.split_once(' ').map(|(t, val)| {
                             (n.clone(), Some(t.to_string()), val.trim().to_string())
@@ -2869,17 +2951,12 @@ impl App {
             Act::EditFile if abs.is_dir() => {
                 self.message = Some(format!("~/{rel} is a folder"));
             }
-            Act::EditFile => match super::ext::editor(&self.store, &abs) {
-                Some(command) => {
-                    self.handoff = Some(Handoff {
-                        command,
-                        session: None,
-                    })
-                }
-                None => {
-                    self.message = Some("$EDITOR is not set: set it to edit files from here".into())
-                }
-            },
+            Act::EditFile => {
+                self.handoff = Some(Handoff {
+                    command: super::ext::editor(&self.store, &abs),
+                    session: None,
+                })
+            }
             Act::OpenFile => self.request_action(ActionReq::OpenFile(abs)),
             Act::CopyPath => self.request_action(ActionReq::CopyPath(format!("~/{rel}"))),
             _ => self.open_variant_remover(rel),
@@ -2898,7 +2975,7 @@ impl App {
             _ => Vec::new(),
         };
         if targets.is_empty() {
-            self.message = Some(format!("~/{path} has no variants"));
+            self.message = Some(format!("~/{path} has no variants · t adds one"));
             return;
         }
         let rows = targets.into_iter().map(|t| (t.clone(), t)).collect();
@@ -2999,7 +3076,7 @@ impl App {
     /// made now, off the event loop.
     fn open_review(&mut self) {
         if self.pending.items.is_empty() {
-            return self.message = Some("no pending items".into());
+            return self.message = Some("No pending items · Space in Files tracks a file".into());
         }
         let items = self.pending.items.clone();
         let store = Arc::clone(&self.store);
@@ -3832,12 +3909,23 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 crate::values::plan_unset(store, &ctx, &name, target.as_deref(), "human")?,
             )
         }
-        ActionReq::Wire { path, name } => {
+        ActionReq::Wire {
+            path,
+            name,
+            literal,
+        } => {
             let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
             let ctx = track::Ctx::load(store)?;
             add_item(
                 store,
-                crate::values::plan_wire(store, &ctx, &hp, &name, "human")?,
+                crate::values::plan_wire_literal(
+                    store,
+                    &ctx,
+                    &hp,
+                    &name,
+                    literal.as_deref(),
+                    "human",
+                )?,
             )
         }
         ActionReq::OpenFile(path) => Ok(report(super::ext::open(store, &path)?)),
@@ -4337,7 +4425,13 @@ mod tests {
             let Some(d) = &a.dialog else { continue };
             let keys = actions::footer(d.scope(), 74);
             let rows = screen(&mut a, 80, 24);
-            let borders: Vec<&String> = rows.iter().filter(|r| r.contains('┌')).collect();
+            // Top borders of the dialog: from the last `┌` on, with no `│` after it
+            // (a row of the dialog's body can show a panel's corner behind it).
+            let borders: Vec<&str> = rows
+                .iter()
+                .filter_map(|r| r.rfind('┌').map(|i| &r[i..]))
+                .filter(|b| !b.contains('│'))
+                .collect();
             for x in actions::table(scope) {
                 let hint = format!("{} {}", actions::key_label(x), x.name);
                 for b in &borders {

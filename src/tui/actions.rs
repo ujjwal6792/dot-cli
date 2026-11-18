@@ -206,6 +206,7 @@ pub enum Act {
     Include,
     Exclude,
     Unset,
+    Literal,
 }
 
 /// Where an action is offered: in the footer (and the `x` menu and help), in
@@ -1240,7 +1241,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     a!(
                         Act::StashPush,
                         &[ch('s')],
-                        "push",
+                        "stash",
                         "Stash tracked HOME and index changes (preview, y/n)",
                         F,
                     ),
@@ -1932,6 +1933,13 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         &[code(KeyCode::Enter)],
                         "wire",
                         "Wire the variable into the selected file as a pending item",
+                        F,
+                    ),
+                    a!(
+                        Act::Literal,
+                        &[code(KeyCode::Tab)],
+                        "literal",
+                        "Switch between every occurrence of the value and the stand-in text of a placeholder secret",
                         F,
                     ),
                     a!(

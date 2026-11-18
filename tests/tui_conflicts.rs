@@ -254,7 +254,7 @@ fn hunks_are_picked_with_l_and_i_while_other_changes_merge_automatically() {
     );
     // n at the prompt writes nothing; the screen stays open.
     tui.press('w');
-    assert!(tui.screen().contains("stage it? y / n"));
+    assert!(tui.screen().contains("and stage it?"));
     tui.press('n');
     assert_eq!(
         read(&tui.t, ".a"),

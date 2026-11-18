@@ -106,6 +106,15 @@ pub fn recorded_since(seq: u64) -> Vec<Recorded> {
     log.iter().filter(|r| r.seq > seq).cloned().collect()
 }
 
+/// Rewrite the recorded lines numbered up to `upto` (the TUI masks what it has
+/// taken into its log when the vault locks).
+pub fn rewrite_recorded(upto: u64, f: impl Fn(&str) -> String) {
+    let mut log = RECORDED.lock().unwrap_or_else(|p| p.into_inner());
+    for r in log.iter_mut().filter(|r| r.seq <= upto) {
+        r.line = f(&r.line);
+    }
+}
+
 fn record(cmd: &Command) {
     if !RECORDING.load(Ordering::SeqCst) {
         return;
