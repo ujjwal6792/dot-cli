@@ -7,6 +7,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::approve;
 use crate::changes::{self, CommitOpts};
 use crate::error::{self, DwError, Kind};
 use crate::pending::{self, Item};
@@ -46,11 +47,24 @@ struct Listed<'a> {
     item: &'a Item,
     /// Why the item can no longer be applied as previewed, if so.
     stale: Option<String>,
+    /// For a push: what approving it would send now (spec §6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    now: Option<approve::Preview>,
 }
 
+/// Print a JSON result. Every object result names the `actor` (R9).
 pub(crate) fn print_json(v: &impl Serialize) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(v)?);
+    let mut v = serde_json::to_value(v)?;
+    if let serde_json::Value::Object(m) = &mut v {
+        m.entry("actor").or_insert_with(|| actor().into());
+    }
+    println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())
+}
+
+/// `human` or the acting agent's name.
+pub(crate) fn actor() -> String {
+    crate::agent::name(&crate::paths::process_env()).unwrap_or_else(|| "human".into())
 }
 
 fn print_results(results: &[ItemResult]) {
@@ -61,6 +75,11 @@ fn print_results(results: &[ItemResult]) {
                 "applied {id}{} ({})",
                 r.summary,
                 r.message.as_deref().unwrap_or("done")
+            ),
+            Outcome::Applied if r.staged.is_empty() && r.message.is_some() => println!(
+                "applied {id}{}: {}",
+                r.summary,
+                r.message.as_deref().unwrap_or_default()
             ),
             Outcome::Applied => println!(
                 "applied {id}{} (staged {} path(s); not committed)",
@@ -321,7 +340,18 @@ fn submit_with(
             );
         }
         print_skipped(skipped);
-        println!("Review with `dw pending show <id>`, apply with `dw pending apply --all`.");
+        let waiting: Vec<String> = added
+            .iter()
+            .filter(|a| a.item.action.needs_approval())
+            .filter_map(|a| a.item.id)
+            .map(|i| i.to_string())
+            .collect();
+        if waiting.is_empty() {
+            println!("Review with `dw pending show <id>`, apply with `dw pending apply --all`.");
+        } else {
+            let command = format!("dw approve {}", waiting.join(" "));
+            println!("next: {}", for_actor(store, &command));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -484,6 +514,7 @@ pub fn pending_list(store: &Store, json: bool) -> Result<ExitCode> {
         listed.push(Listed {
             stale: track::stale_reason(store, &ctx, item)?,
             item,
+            now: None,
         });
     }
     if json {
@@ -510,10 +541,29 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
     let ctx = Ctx::load(store)?;
     let stale = track::stale_reason(store, &ctx, item)?;
+    let now = match item.action {
+        pending::Action::Push { .. } => Some(approve::preview(store, item)?),
+        _ => None,
+    };
     if json {
-        print_json(&Listed { item, stale })?;
+        print_json(&Listed { item, stale, now })?;
     } else {
-        print!("{}", item.render());
+        match &now {
+            Some(p) => {
+                println!(
+                    "{} {} — requested by {} at {}",
+                    item.label(),
+                    approve::title(item),
+                    item.requester,
+                    item.created
+                );
+                println!("{}", p.question);
+                for l in &p.lines {
+                    println!("  {}", l.trim_start());
+                }
+            }
+            None => print!("{}", item.render()),
+        }
         if let Some(s) = stale {
             println!("STALE: {s}");
         }
@@ -604,6 +654,7 @@ pub fn pending_apply(
             plan.push(Listed {
                 stale: track::stale_reason(store, &ctx, i)?,
                 item: i,
+                now: None,
             });
         }
         if json {
@@ -630,6 +681,144 @@ pub fn pending_apply(
         print_json(&json!({"dry_run": false, "applied": results}))?;
     } else {
         print_results(&results);
+    }
+    Ok(results_exit(&results))
+}
+
+/// `dw approve [ID...]` (spec §8): in a terminal, each item with a preview made
+/// now and a question naming its action. Without ids it walks the items that
+/// need a human; the human's own items stay with the review.
+pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Result<ExitCode> {
+    use crate::approve::Answer;
+    use std::io::IsTerminal;
+    require_initialised(store)?;
+    if !ids.is_empty() && dry_run {
+        return pending_apply(store, ids, false, true, false, json);
+    }
+    let list = pending::load(store)?;
+    let chosen: Vec<Item> = if ids.is_empty() {
+        list.items
+            .iter()
+            .filter(|i| i.action.needs_approval())
+            .cloned()
+            .collect()
+    } else {
+        ids.iter()
+            .map(|i| list.get(*i).cloned().ok_or_else(|| pending::not_found(*i)))
+            .collect::<Result<_>>()?
+    };
+    let needing: Vec<&Item> = chosen
+        .iter()
+        .filter(|i| i.action.needs_approval())
+        .collect();
+    if ids.is_empty() && needing.is_empty() {
+        if json {
+            print_json(&json!({"items": []}))?;
+        } else {
+            println!("Nothing is waiting for your approval.");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let agent = changes::agent(store).is_some();
+    if ids.is_empty() && (dry_run || agent || !tty) {
+        let mut previews = Vec::new();
+        for i in &needing {
+            previews.push(json!({"item": i, "preview": approve::preview(store, i)?}));
+        }
+        let command = "dw approve";
+        let message = format!(
+            "{} pending item(s) are waiting for a human's approval",
+            needing.len()
+        );
+        if json {
+            let mut v = json!({"items": previews});
+            if !dry_run {
+                v["stop"] = stop_json(Kind::NeedsApproval, &message);
+                v["next"] = json!([{"actor": "human", "command": command}]);
+            }
+            print_json(&v)?;
+        } else {
+            println!("{message}:");
+            for i in &needing {
+                println!(
+                    "  {} {} — requested by {}",
+                    i.label(),
+                    approve::title(i),
+                    i.requester
+                );
+            }
+            if !dry_run {
+                println!("next: {}", for_actor(store, command));
+            }
+        }
+        return Ok(if dry_run {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(Kind::NeedsApproval.code())
+        });
+    }
+    if !needing.is_empty() {
+        let label: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let command = format!("dw approve {}", label.join(" "));
+        if agent {
+            return Err(DwError::new(
+                Kind::NeedsApproval,
+                format!("only a human can approve this: ask the human to run `{command}`"),
+            )
+            .into());
+        }
+        if !tty {
+            return Err(DwError::new(
+                Kind::NeedsApproval,
+                format!("approving needs a terminal: run `{command}` in one"),
+            )
+            .into());
+        }
+    }
+    let mut results = Vec::new();
+    for (n, item) in chosen.iter().enumerate() {
+        let id = item.id.unwrap_or_default();
+        if !item.action.needs_approval() {
+            let r = track::apply_pending(store, Some(&[id]))?;
+            print_results(&r);
+            results.extend(r);
+            continue;
+        }
+        let p = approve::preview(store, item)?;
+        if n > 0 {
+            println!();
+        }
+        println!(
+            "{} {} — requested by {}",
+            item.label(),
+            approve::title(item),
+            item.requester
+        );
+        p.lines.iter().for_each(|l| println!("{l}"));
+        if p.nothing_left {
+            let lock = store.lock()?;
+            pending::drop_items(store, &lock, &[id])?;
+            println!("removed {}: nothing left to push", item.label());
+            continue;
+        }
+        match approve::ask(&p.question, p.default_yes, chosen.len() > 1)? {
+            Answer::Yes => {
+                let r = track::apply_pending(store, Some(&[id]))?;
+                // The header above named the item and its requester (R2).
+                match r.as_slice() {
+                    [one] if one.status == Outcome::Applied => println!(
+                        "approved {}: {}",
+                        item.label(),
+                        one.message.as_deref().unwrap_or("applied")
+                    ),
+                    _ => print_results(&r),
+                }
+                results.extend(r);
+            }
+            Answer::No => println!("kept {} in the pending list", item.label()),
+            Answer::Quit => break,
+        }
     }
     Ok(results_exit(&results))
 }
@@ -880,11 +1069,7 @@ pub fn discard_cmd(
         if error::classify(&e).0 != Kind::NeedsApproval {
             return Err(e);
         }
-        submit(store, items, false, false, json)?;
-        if !json {
-            println!("Discarding needs a human: approve it with `dw pending apply`.");
-        }
-        return Ok(ExitCode::from(Kind::NeedsApproval.code()));
+        return request_approval(store, items, None, json);
     }
     let results = track::apply_now(store, &items)?;
     if json {
@@ -940,13 +1125,7 @@ pub fn resolve_cmd(
         if dry_run {
             return submit(store, vec![item], false, true, json);
         }
-        submit(store, vec![item], false, false, json)?;
-        if !json {
-            println!(
-                "Resolving with the incoming side needs a human: approve it with `dw pending apply`."
-            );
-        }
-        return Ok(ExitCode::from(Kind::NeedsApproval.code()));
+        return request_approval(store, vec![item], None, json);
     }
     if dry_run {
         let l = (how == How::Merge)
@@ -1081,41 +1260,118 @@ fn changes_refuse(msg: &str) -> anyhow::Error {
     track::refuse(msg.to_string())
 }
 
-/// The one place that decides who may apply approval-required items (discard,
-/// later push and the like): never an agent, and without a terminal only with
-/// `--yes`. A human on a terminal without `--yes` confirms the list.
+/// The one place that decides who may apply items that need a human (discard,
+/// push and the like): never an agent, and without a terminal only with
+/// `--yes`. A human on a terminal without `--yes` is shown what each does now
+/// and asked (R3).
 pub fn approval_gate(store: &Store, items: &[&Item], yes: bool, json: bool) -> Result<()> {
     use std::io::IsTerminal;
-    let needing: Vec<&&Item> = items.iter().filter(|i| i.action.needs_approval()).collect();
+    let needing: Vec<&Item> = items
+        .iter()
+        .copied()
+        .filter(|i| i.action.needs_approval())
+        .collect();
     if needing.is_empty() {
         return Ok(());
     }
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !json;
-    if changes::agent(store).is_some() || (!tty && !yes) {
+    if changes::agent(store).is_some() {
         return Err(DwError::new(
             Kind::NeedsApproval,
-            "needs a human: approve in the TUI or an interactive terminal",
+            "only a human can approve this: ask the human to run `dw approve`",
         )
         .into());
     }
-    if !yes && !confirm(&needing)? {
-        return Err(anyhow::anyhow!("cancelled; nothing was applied"));
+    if !tty && !yes {
+        return Err(DwError::new(
+            Kind::NeedsApproval,
+            "approving needs a terminal: run `dw approve` in one, or pass --yes",
+        )
+        .into());
+    }
+    if !yes && !confirm(store, &needing)? {
+        return Err(anyhow::anyhow!("cancelled; nothing was changed"));
     }
     Ok(())
 }
 
-fn confirm(items: &[&&Item]) -> Result<bool> {
-    use std::io::{BufRead, Write};
-    for i in items {
-        println!("{}: {}", i.label(), i.summary);
+fn confirm(store: &Store, items: &[&Item]) -> Result<bool> {
+    use crate::approve::{self, Answer};
+    if let [item] = items {
+        let p = approve::preview(store, item)?;
+        p.lines.iter().for_each(|l| println!("{l}"));
+        return Ok(approve::ask(&p.question, p.default_yes, false)? == Answer::Yes);
     }
-    print!(
-        "Apply these approval-required items? A snapshot is taken first where files are overwritten. [y/N] "
-    );
-    std::io::stdout().flush()?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+    let mut default_yes = true;
+    for i in items {
+        let p = approve::preview(store, i)?;
+        println!(
+            "{} {} — requested by {}",
+            i.label(),
+            approve::title(i),
+            i.requester
+        );
+        p.lines.iter().for_each(|l| println!("{l}"));
+        default_yes &= p.default_yes;
+    }
+    let q = format!("Apply these {} pending items?", items.len());
+    Ok(approve::ask(&q, default_yes, false)? == Answer::Yes)
+}
+
+/// Add requests that need a human to the pending list and say so (R2, R9): one
+/// line per item, then one hint the current actor can act on. Exit 3.
+fn request_approval(
+    store: &Store,
+    items: Vec<Item>,
+    why: Option<String>,
+    json: bool,
+) -> Result<ExitCode> {
+    let lock = store.lock()?;
+    track::recheck(store, &lock, &items)?;
+    let ctx = Ctx::load(store)?;
+    let added = pending::add(store, &lock, items, &track::stale_checker(store, &ctx))?;
+    drop(lock);
+    let ids: Vec<String> = added
+        .iter()
+        .filter_map(|a| a.item.id)
+        .map(|i| i.to_string())
+        .collect();
+    let command = format!("dw approve {}", ids.join(" "));
+    let why = why.map_or(String::new(), |w| format!(" ({w})"));
+    let lines: Vec<String> = added
+        .iter()
+        .map(|a| {
+            format!(
+                "{}waiting for a human: {} {}{why}",
+                if a.already_pending { "already " } else { "" },
+                a.item.label(),
+                crate::approve::title(&a.item)
+            )
+        })
+        .collect();
+    if json {
+        print_json(&json!({
+            "added": added,
+            "stop": stop_json(Kind::NeedsApproval, &lines.join("; ")),
+            "next": [{"actor": "human", "command": command}],
+        }))?;
+    } else {
+        lines.iter().for_each(|l| println!("{l}"));
+        println!("next: {}", for_actor(store, &command));
+    }
+    Ok(ExitCode::from(Kind::NeedsApproval.code()))
+}
+
+/// A hint naming a command only a human may run, worded for the current actor (R2).
+pub(crate) fn for_actor(store: &Store, command: &str) -> String {
+    match changes::agent(store) {
+        Some(_) => format!("ask the human to run `{command}`"),
+        None => format!("run `{command}` in a terminal"),
+    }
+}
+
+pub(crate) fn stop_json(kind: Kind, message: &str) -> serde_json::Value {
+    json!({"kind": kind.name(), "code": kind.code(), "message": message})
 }
 
 pub fn undo_cmd(store: &Store, dry_run: bool, json: bool) -> Result<ExitCode> {
@@ -1299,20 +1555,15 @@ fn gated(
     if dry_run {
         return submit(store, vec![item], false, true, json);
     }
-    let outcome = match approval_gate(store, &[&item], yes, json) {
-        Ok(()) => run(),
-        Err(e) => Err(e),
-    };
-    match outcome {
+    if let Err(e) = approval_gate(store, &[&item], yes, json) {
+        return match error::classify(&e).0 {
+            Kind::NeedsApproval => request_approval(store, vec![item], None, json),
+            _ => Err(e),
+        };
+    }
+    match run() {
         Err(e) if error::classify(&e).0 == Kind::NeedsApproval => {
-            if !json {
-                eprintln!("{e:#}");
-            }
-            submit(store, vec![item], false, false, json)?;
-            if !json {
-                println!("Approve it with `dw pending apply` in a terminal.");
-            }
-            Ok(ExitCode::from(Kind::NeedsApproval.code()))
+            request_approval(store, vec![item], Some(error::classify(&e).1), json)
         }
         other => other,
     }
@@ -1852,6 +2103,45 @@ pub fn push_cmd(
         (None, true) => remote::names(store)?,
         (None, false) => vec![remote::default_remote(store)?],
     };
+    if targets
+        .iter()
+        .all(|r| remote::unpushed(store, r) == Some(0))
+    {
+        // Refused rather than added as a pending item (spec §6); a human's
+        // push still settles pending pushes that are already satisfied.
+        let branch = remote::current_branch(store)?;
+        let agent = changes::agent(store).is_some();
+        let satisfied = if agent || dry_run {
+            Vec::new()
+        } else {
+            let up_to_date: Vec<remote::Pushed> = targets
+                .iter()
+                .map(|r| remote::Pushed {
+                    remote: r.clone(),
+                    branch: branch.clone(),
+                    warning: None,
+                })
+                .collect();
+            remote::forget_satisfied(store, &up_to_date)
+        };
+        if json {
+            print_json(
+                &json!({"pushed": [], "nothing_to_push": true, "pending_removed": satisfied}),
+            )?;
+        } else {
+            println!(
+                "Nothing to push: {} already has {branch}{}.",
+                targets.join(", "),
+                if agent {
+                    "; no pending item was added"
+                } else {
+                    ""
+                }
+            );
+            satisfied.iter().for_each(|l| println!("{l}"));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let item = remote::plan_push_item(store, &targets, &pending::requester(store))?;
     gated(store, item, yes, dry_run, json, || {
         let done = remote::push(store, &targets)?;
@@ -1948,15 +2238,44 @@ pub fn sync_cmd(
         }
     }
     let done = sync::run(store, &opts, &plan, push, tty);
+    let approve = done.pending_push_id.map(|id| format!("dw approve {id}"));
     if json {
-        print_json(&json!({"plan": plan, "done": done}))?;
+        let mut v = json!({"plan": plan, "done": done});
+        let mut next = Vec::new();
+        if !done.vault_locked.is_empty() {
+            next.push(json!({"actor": "human", "command": "dw vault unlock"}));
+        }
+        if let Some(c) = &approve {
+            next.push(json!({"actor": "human", "command": c}));
+        }
+        let code = done.code();
+        if code != 0 {
+            v["stop"] = match &done.stop {
+                Some(s) => serde_json::to_value(s)?,
+                None if code == Kind::VaultLocked.code() => stop_json(
+                    Kind::VaultLocked,
+                    &done.vault_summary(agent).unwrap_or_default(),
+                ),
+                None => stop_json(
+                    Kind::NeedsApproval,
+                    &format!(
+                        "waiting for a human: {}",
+                        done.pending_push.as_deref().unwrap_or_default()
+                    ),
+                ),
+            };
+            v["next"] = json!(next);
+        }
+        print_json(&v)?;
     } else {
         done.lines().iter().for_each(|l| println!("{l}"));
         if let Some(s) = &done.stop {
             eprintln!("sync stopped: {}", s.message.trim_end());
         }
-        if let Some(v) = done.vault_summary() {
-            eprintln!("{v}");
+        if let Some(v) = done.vault_summary(agent) {
+            println!("{v}");
+        } else if let (Some(c), None) = (&approve, &done.stop) {
+            println!("next: {}", for_actor(store, c));
         }
     }
     Ok(ExitCode::from(done.code()))

@@ -472,10 +472,27 @@ pub fn exec_action(store: &Store, action: &Action) -> Result<String> {
             Ok(format!("removed remote {name}"))
         }
         Action::Push { remotes, .. } => {
+            let chosen = if remotes.is_empty() {
+                names(store)?
+            } else {
+                remotes.clone()
+            };
+            let ahead: Vec<usize> = chosen
+                .iter()
+                .map(|r| unpushed(store, r).unwrap_or(0))
+                .collect();
+            if ahead.iter().all(|n| *n == 0) {
+                return Ok(format!(
+                    "nothing left to push: {} already has {}; item removed",
+                    chosen.join(", "),
+                    current_branch(store)?
+                ));
+            }
             let done = push(store, remotes)?;
             Ok(done
                 .iter()
-                .map(|p| format!("pushed {} to {}", p.branch, p.remote))
+                .zip(ahead)
+                .map(|(p, n)| format!("pushed {n} commit(s) of {} to {}", p.branch, p.remote))
                 .collect::<Vec<_>>()
                 .join(", "))
         }
@@ -1038,21 +1055,38 @@ pub struct Pushed {
 
 /// Commits `remote` lacks, for previews.
 pub fn unpushed(store: &Store, remote: &str) -> Option<usize> {
+    text(
+        store,
+        &["rev-list", "--count", &unpushed_range(store, remote)?],
+    )?
+    .parse()
+    .ok()
+}
+
+/// The commits `remote` lacks, newest first, as `abc1234 subject` (from the last fetch).
+pub fn unpushed_commits(store: &Store, remote: &str) -> Vec<String> {
+    unpushed_range(store, remote)
+        .and_then(|range| text(store, &["log", "--format=%h %s", &range]))
+        .map_or_else(Vec::new, |s| s.lines().map(str::to_string).collect())
+}
+
+fn unpushed_range(store: &Store, remote: &str) -> Option<String> {
     let branch = current_branch(store).ok()?;
-    let range = if store
-        .git(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/{remote}/{branch}"),
-        ])
-        .is_ok()
-    {
-        format!("{remote}/{branch}..HEAD")
-    } else {
-        "HEAD".to_string()
-    };
-    text(store, &["rev-list", "--count", &range])?.parse().ok()
+    Some(
+        if store
+            .git(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{remote}/{branch}"),
+            ])
+            .is_ok()
+        {
+            format!("{remote}/{branch}..HEAD")
+        } else {
+            "HEAD".to_string()
+        },
+    )
 }
 
 /// Push the branch to `targets` (all remotes when empty). Each remote is

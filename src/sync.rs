@@ -169,7 +169,7 @@ impl Plan {
                 self.branch,
                 self.remote.as_deref().unwrap_or_default(),
                 if self.push_pending {
-                    " (becomes a pending item: needs a human)"
+                    " (waits for a human's approval)"
                 } else {
                     ""
                 }
@@ -203,6 +203,8 @@ pub struct Done {
     pub warnings: Vec<String>,
     /// The pending push item added instead of pushing.
     pub pending_push: Option<String>,
+    /// Its id: a human approves it with `dw approve ID`.
+    pub pending_push_id: Option<u64>,
     pub pending_removed: Vec<String>,
     pub stop: Option<Stop>,
 }
@@ -247,7 +249,7 @@ impl Done {
             l.push(format!("warning: {w}"));
         }
         if let Some(p) = &self.pending_push {
-            l.push(format!("added pending {p}"));
+            l.push(format!("waiting for a human: {p}"));
         }
         l.extend(self.pending_removed.iter().cloned());
         l
@@ -255,35 +257,40 @@ impl Done {
 
     /// The exit code (spec §6a): the stopping step's, else 4 when files were
     /// skipped for the locked vault (also when the push became a pending item),
-    /// else 0.
+    /// else 3 when the push became a pending item, else 0.
     pub fn code(&self) -> u8 {
-        let vault = !self.vault_locked.is_empty();
         match &self.stop {
-            Some(s) if !(vault && s.code == Kind::NeedsApproval.code()) => s.code,
-            _ if vault => Kind::VaultLocked.code(),
-            _ => 0,
+            Some(s) => s.code,
+            None if !self.vault_locked.is_empty() => Kind::VaultLocked.code(),
+            None if self.pending_push_id.is_some() => Kind::NeedsApproval.code(),
+            None => 0,
         }
     }
 
-    /// Why sync exits 4, naming the pending push too; `None` otherwise.
-    pub fn vault_summary(&self) -> Option<String> {
+    /// Why sync exits 4, naming the pending push too; `None` otherwise. An
+    /// agent is told to ask the human (R2).
+    pub fn vault_summary(&self, agent: bool) -> Option<String> {
         if self.vault_locked.is_empty() {
             return None;
         }
+        let unlock = if agent {
+            "Ask the human to run `dw vault unlock`"
+        } else {
+            "Run `dw vault unlock`"
+        };
         Some(format!(
             "{} need the vault, which is locked, and were left out; the rest was backed up{}. \
-             Run `dw vault unlock`, then `dw sync` again",
+             {unlock}, then `dw sync` again",
             self.vault_locked.join(", "),
-            if self.pending_push.is_some() {
-                " up to the push, which is now a pending item (`dw pending apply`)"
-            } else {
-                ""
+            match self.pending_push_id {
+                Some(id) => format!(" up to the push, which waits for a human (`dw approve {id}`)"),
+                None => String::new(),
             }
         ))
     }
 }
 
-const VAULT_SKIP: &str = "needs the vault, which is locked; run `dw vault unlock`";
+const VAULT_SKIP: &str = "needs the vault, which is locked";
 
 const NO_REMOTE: &str =
     "no remote yet: commits stay on this machine; add one with `dw remote add origin URL`";
@@ -659,13 +666,14 @@ fn steps(
             let added =
                 crate::pending::add(store, &lock, vec![item], &track::stale_checker(store, &ctx))?;
             if let Some(a) = added.first() {
-                done.pending_push = Some(format!("{}: {}", a.item.label(), a.item.summary));
+                done.pending_push = Some(format!(
+                    "{} {}",
+                    a.item.label(),
+                    crate::approve::title(&a.item)
+                ));
+                done.pending_push_id = a.item.id;
             }
-            Err(DwError::new(
-                Kind::NeedsApproval,
-                "the push needs a human: approve it with `dw pending apply` in a terminal, or in the TUI",
-            )
-            .into())
+            Ok(())
         }
     }
 }

@@ -6,7 +6,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
-use super::app::{App, Dialog, Load, Panel, TABS};
+use std::collections::BTreeSet;
+
+use super::app::{App, Dialog, Load, Panel, Review, TABS};
 use crate::paths::tilde;
 use crate::source::TrackState;
 use crate::track::Outcome;
@@ -53,7 +55,10 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("Space (Pending)", "check / uncheck the item for the review"),
     ("d (Pending)", "drop the selected pending item"),
-    ("Enter (Pending)", "review and apply all checked items"),
+    (
+        "W, Enter (Pending)",
+        "review and apply the checked items (W from any panel)",
+    ),
     (
         "markers",
         "✓ tracked ▣ folder ◇ holds tracked ? new +/- pending",
@@ -359,21 +364,30 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
-    let body = match backup_warning(app) {
-        Some(text) => {
-            let [banner, rest] =
-                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(body);
-            f.render_widget(
-                Paragraph::new(format!(" ⚠ {text} — S sync")).style(
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                banner,
-            );
-            rest
-        }
-        None => body,
+    let banners: Vec<String> = [
+        crate::pending::waiting_who(&crate::pending::waiting(&app.pending))
+            .map(|who| format!(" Waiting for you: {who} — W review")),
+        backup_warning(app).map(|t| format!(" ⚠ {t} — S sync")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let body = if banners.is_empty() {
+        body
+    } else {
+        let [banner, rest] =
+            Layout::vertical([Constraint::Length(banners.len() as u16), Constraint::Min(1)])
+                .areas(body);
+        let lines: Vec<Line> = banners.into_iter().map(Line::from).collect();
+        f.render_widget(
+            Paragraph::new(lines).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            banner,
+        );
+        rest
     };
 
     if app.staging.is_some() {
@@ -410,7 +424,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_help(f, area);
     }
     if let Some(d) = &app.dialog {
-        draw_dialog(f, d, area);
+        draw_dialog(f, d, area, &app.unchecked);
     }
 }
 
@@ -692,7 +706,7 @@ fn status_lines(app: &App) -> Vec<Line<'static>> {
                 Line::from(git),
                 Line::from(format!(
                     "vault: {}{} · pending: {}",
-                    s.vault,
+                    s.vault.label(),
                     match s.vault_locked_files.len() {
                         0 => String::new(),
                         n => format!(" ({n} need the vault)"),
@@ -1074,56 +1088,104 @@ fn draw_pending_list(f: &mut Frame, app: &mut App, block: Block<'static>, area: 
     f.render_stateful_widget(list, area, &mut state);
 }
 
-fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect) {
-    let (title, lines): (&str, Vec<Line>) = match dialog {
-        Dialog::Review(items) => {
-            let mut l = vec![Line::styled(
-                format!("Apply {} pending item(s)?", items.len()),
-                Style::default().add_modifier(Modifier::BOLD),
-            )];
-            for i in items {
-                l.push(Line::from(format!(
-                    "{} {} — {}",
+/// The review: the human's own items, then those that need the human's
+/// approval under their own heading, each with a check box; the keys are the
+/// last line (R4). Detail lines are cut until everything fits the dialog.
+fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'static>> {
+    let inner = usize::from(area.width.saturating_sub(4).min(90).saturating_sub(2)).max(8);
+    let budget = usize::from(area.height.saturating_sub(4));
+    let fit = |t: String| -> String { t.chars().take(inner).collect() };
+    let dim = Style::default().fg(Color::DarkGray);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let checked = |i: &crate::pending::Item| i.id.is_some_and(|id| !unchecked.contains(&id));
+    let ticked = r.items.iter().filter(|i| checked(i)).count();
+    let own: Vec<usize> = (0..r.items.len())
+        .filter(|&n| !r.items[n].action.needs_approval())
+        .collect();
+    let theirs: Vec<usize> = (0..r.items.len())
+        .filter(|&n| r.items[n].action.needs_approval())
+        .collect();
+    let build = |detail: usize| -> Vec<Line<'static>> {
+        let mut l = vec![Line::styled(
+            format!("Apply {ticked} pending item(s)?"),
+            bold,
+        )];
+        for (heading, group) in [("Your items", &own), ("Needs your approval", &theirs)] {
+            if group.is_empty() {
+                continue;
+            }
+            l.push(Line::styled(heading, bold));
+            for &n in group {
+                let i = &r.items[n];
+                let who = if i.requester == "human" {
+                    String::new()
+                } else {
+                    format!(" — requested by {}", i.requester)
+                };
+                let row = format!(
+                    "{}[{}] {} {}{who}",
+                    if n == r.cursor { "> " } else { "  " },
+                    if checked(i) { "x" } else { " " },
                     i.label(),
-                    i.requester,
-                    i.summary
-                )));
-                for c in i.preview.files.iter().take(3) {
-                    l.push(Line::styled(
-                        format!(
-                            "    {} {}",
-                            match c.action.as_str() {
+                    crate::approve::title(i)
+                );
+                l.push(if n == r.cursor {
+                    Line::styled(fit(row), Style::default().add_modifier(Modifier::REVERSED))
+                } else {
+                    Line::from(fit(row))
+                });
+                let details: Vec<String> = match i.id.and_then(|id| r.now.get(&id)) {
+                    Some(now) => now.iter().take(detail.max(1)).cloned().collect(),
+                    None => i
+                        .preview
+                        .files
+                        .iter()
+                        .take(detail)
+                        .map(|c| {
+                            let sign = match c.action.as_str() {
                                 "add" => "+",
                                 "change" => "~",
                                 _ => "-",
-                            },
-                            c.source
-                        ),
-                        Style::default().fg(Color::DarkGray),
-                    ));
-                }
-                if i.preview.files.len() > 3 {
-                    l.push(Line::styled(
-                        format!("    … {} more file(s)", i.preview.files.len() - 3),
-                        Style::default().fg(Color::DarkGray),
-                    ));
-                }
-                for d in (i.preview.data.iter().chain(&i.preview.rules))
-                    .chain(i.preview.effects.iter().take(8))
-                {
-                    l.push(Line::styled(
-                        format!("    {d}"),
-                        Style::default().fg(Color::DarkGray),
-                    ));
-                }
+                            };
+                            format!("{sign} {}", c.source)
+                        })
+                        .chain(
+                            (i.preview.data.iter().chain(&i.preview.rules))
+                                .chain(i.preview.effects.iter().take(8))
+                                .take(detail)
+                                .cloned(),
+                        )
+                        .collect(),
+                };
+                l.extend(
+                    details
+                        .into_iter()
+                        .map(|d| Line::styled(fit(format!("      {d}")), dim)),
+                );
             }
-            l.push(Line::from(""));
-            l.push(Line::styled(
-                "Enter / y apply · Esc cancel (results are staged in git, not committed)",
-                Style::default().fg(Color::Yellow),
-            ));
-            (" Review ", l)
         }
+        l
+    };
+    let mut lines = build(3);
+    for detail in [1, 0] {
+        if lines.len() + 2 > budget {
+            lines = build(detail);
+        }
+    }
+    if lines.len() + 2 > budget {
+        lines.truncate(budget.saturating_sub(2));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        fit("j/k move · Space check · Enter apply checked · Esc cancel".into()),
+        Style::default().fg(Color::Yellow),
+    ));
+    lines
+}
+
+fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<u64>) {
+    let (title, lines): (&str, Vec<Line>) = match dialog {
+        Dialog::Review(r) => (" Review ", review_lines(r, unchecked, area)),
         Dialog::Result(results) => {
             let mut l = Vec::new();
             for r in results {

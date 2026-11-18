@@ -1,6 +1,7 @@
 //! Dotwarden: dotfiles, secrets and variables in sync across machines.
 
 pub mod agent;
+pub mod approve;
 pub mod archive;
 pub mod assign;
 pub mod backup;

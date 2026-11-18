@@ -363,45 +363,7 @@ fn dw_tty(t: &TestEnv, args: &[&str], input: &str) -> (bool, String) {
 }
 
 fn dw_tty_code(t: &TestEnv, args: &[&str], input: &str) -> (i32, String) {
-    use std::io::{Read, Write};
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::process::{Command, Stdio};
-    let (mut m, mut s) = (0, 0);
-    let none = std::ptr::null_mut();
-    let r = unsafe {
-        libc::openpty(
-            &mut m,
-            &mut s,
-            none,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(r, 0);
-    let mut master = unsafe { fs::File::from_raw_fd(m) };
-    let slave = unsafe { OwnedFd::from_raw_fd(s) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dotwarden"))
-        .args(args)
-        .env_clear()
-        .envs(&t.env)
-        .current_dir(&t.home)
-        .stdin(Stdio::from(slave.try_clone().unwrap()))
-        .stdout(Stdio::from(slave.try_clone().unwrap()))
-        .stderr(Stdio::from(slave))
-        .spawn()
-        .unwrap();
-    master.write_all(input.as_bytes()).unwrap();
-    let mut reader = master.try_clone().unwrap();
-    let out = std::thread::spawn(move || {
-        let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
-        while let Ok(n @ 1..) = reader.read(&mut chunk) {
-            buf.extend_from_slice(&chunk[..n]);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let code = child.wait().unwrap().code().unwrap_or(-1);
-    drop(master);
-    (code, out.join().unwrap())
+    t.dw_tty(args, input)
 }
 
 #[test]

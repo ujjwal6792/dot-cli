@@ -36,8 +36,12 @@ so commits and the activity log name you. Preview any change with `--dry-run` fi
 ## A human must approve
 Push (a human's later successful push also clears your pending push item), discard, apply over local changes, history rewrite, branch delete, machine retire,
 remote add/remove and privacy confirmations. When you ask, dw adds a pending item marked
-"requested by <you>" and exits 3. Do not retry or work around it. Tell the user to run
-`dw approve <id>` in a terminal or approve in the TUI, then continue.
+"requested by <you>" and exits 3; `--json` carries `stop` and `next` (the human's
+command, e.g. `dw approve 4`). Do not retry or work around it. Tell the user to run that
+command in a terminal (`dw approve` alone walks everything waiting for them) or approve
+in the TUI, then continue. A push request with nothing ahead of the remote adds nothing;
+an approved push sends whatever is committed by then, so you need not ask again after
+committing more.
 
 `dw clone` run by an agent leaves the "Register machine" commit local and prints
 `run dw push to share this machine with the others`; ask the human to push.

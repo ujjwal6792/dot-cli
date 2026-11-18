@@ -848,6 +848,14 @@ the repository (`--no-vault`, `--no-remote` skip them; agents never get them).
 **Backup banner.** The Status panel shows the backup state (§6); when it is a
 warning, a one-line banner above the panels repeats it with `S sync`.
 
+**Waiting banner and review.** While pending items wait for the human's approval,
+a line above the panels (before the backup banner) says who asks and how many,
+with the key: `Waiting for you: 1 from fable — W review`. `W` (or Enter in the
+Pending pane) opens the review: the human's own items (checked) under "Your
+items", the requests under "Needs your approval" (unchecked, the requester named
+once, a push with the commits it would send now); Space checks, Enter applies the
+checked items, Esc cancels, and the keys are the dialog's last line.
+
 **Discoverability and navigation.** Each panel's footer shows its most useful
 keys for the current selection (fitting 80 columns; `?` lists all). The main view
 scrolls (`Ctrl-d`/`Ctrl-u`, `PgDn`/`PgUp`, `Home`/`End`, mouse wheel; `J`/`K`

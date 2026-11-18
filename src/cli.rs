@@ -337,7 +337,7 @@ pub enum Command {
     /// A snapshot of the current files is taken first (`dw snapshot list`).
     /// Needs a human: from an agent (DOTWARDEN_AGENT) or without a terminal and
     /// without --yes the request goes to the pending list and the exit code is 3;
-    /// approve it with `dw pending apply`.
+    /// a human approves it with `dw approve`.
     Discard {
         /// Files or folders with local changes.
         #[arg(required = true, num_args = 1..)]
@@ -509,7 +509,8 @@ pub enum Command {
     ///
     /// Visibility is checked again before every push; a public remote exits 6.
     /// Needs a human: from an agent, or without a terminal and without --yes, the
-    /// request goes to the pending list (exit 3) and `dw pending apply` runs it.
+    /// request goes to the pending list (exit 3) and a human approves it with
+    /// `dw approve`. With nothing ahead of the remote nothing is pushed or added.
     Push {
         /// Remote to push to (default: the branch's remote, else origin).
         #[arg(conflicts_with = "all")]
@@ -553,11 +554,13 @@ pub enum Command {
     },
     /// Approve pending items that need a human (interactive terminal only).
     ///
-    /// Shows each item and asks. Same as `dw pending apply ID...`; agents are
-    /// refused and the request stays in the pending list.
+    /// Without ids, walks the items waiting for a human (an agent's push,
+    /// discard, remote change, ...) one at a time: each shows what it does now
+    /// and asks y (approve), n (keep) or q (stop). Your own items stay with the
+    /// review (`dw pending apply`). Without a terminal it lists them and exits 3;
+    /// agents are refused and the request stays in the pending list.
     Approve {
-        /// Item numbers (see `dw pending`).
-        #[arg(required = true, num_args = 1..)]
+        /// Item numbers (see `dw pending`); without them, every item waiting for a human.
         ids: Vec<u64>,
         /// Show what would be applied without asking or applying.
         #[arg(long)]
@@ -1166,7 +1169,16 @@ fn quiet_broken_pipe() {
 
 fn report(kind: error::Kind, message: &str, json: bool) -> ExitCode {
     if json {
-        println!("{}", error::to_json(kind, message));
+        let mut v = error::to_json(kind, message);
+        v["actor"] = cmds::actor().into();
+        v["stop"] = cmds::stop_json(kind, message);
+        let human = |c: &str| serde_json::json!([{"actor": "human", "command": c}]);
+        v["next"] = match kind {
+            error::Kind::NeedsApproval => human("dw approve"),
+            error::Kind::VaultLocked => human("dw vault unlock"),
+            _ => serde_json::json!([]),
+        };
+        println!("{v}");
     } else {
         eprintln!("error: {}", message.trim_end());
     }
@@ -1199,7 +1211,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             } else {
-                print!("{}", s.render_human());
+                print!(
+                    "{}",
+                    s.render_human(crate::changes::agent(&store).is_some())
+                );
             }
         }
         Command::Doctor => {
@@ -1598,7 +1613,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Ls { path, all } => return cmds::ls_cmd(&store, path.as_deref(), all, json),
         Command::Approve { ids, dry_run } => {
-            return cmds::pending_apply(&store, &ids, false, dry_run, false, json);
+            return cmds::approve_cmd(&store, &ids, dry_run, json);
         }
         Command::Activity { count, actor } => {
             return cmds::activity_cmd(&store, count, actor.as_deref(), json);
