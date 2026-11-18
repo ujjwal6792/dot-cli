@@ -34,8 +34,7 @@ Wording: journal "N track items" → "N files tracked", and for the other kinds 
 untracked/discarded/encrypted", "conflicts resolved", "assignments changed", "hide rules
 added/removed", "remotes added/removed", "pushes approved", "machines registered/renamed/
 retired", "variants added/removed", "values set/unset/removed", "files wired to values",
-"secrets moved", "stashes dropped", "branches deleted"; sync `Proceed? [Y/n]` → the plan
-sentence.
+"secrets moved", "stashes dropped", "branches deleted"; sync `Proceed?` → the sentence.
 
 Tests: fmt, clippy clean; full suite 506 passed, 0 failed. New: unit tests of the HMAC
 (RFC 4231 case 2) and of the question over 7 plan shapes; `tests/sync.rs` T28 block
@@ -55,7 +54,6 @@ Gaps
   while unlocked; content chezmoi's JSON dump cannot carry exactly (non-UTF-8).
 - Not counted: none known; inputs left out (other machines' registry entries, other paths'
   variants, root `dotwarden.toml`/`hide`, chezmoi's version) do not feed this render.
-- "State directory deleted" is tested by deleting the two fingerprint files: the state
-  directory also holds `machine.toml` and chezmoi's state, whose loss is outside T28.
-- The backup state counts no vault file while locked (as before T28).
-- "Fingerprint" is not a GLOSSARY.md term; the TUI "Discarded N items" message was left.
+- "State directory deleted" is tested as deleting the fingerprint files. Backup state
+  counts no vault file while locked (as before). "Fingerprint" is not a GLOSSARY.md term;
+  the TUI "Discarded N items" message was left.
