@@ -80,6 +80,57 @@ impl Drain {
     }
 }
 
+/// The commands run while recording is on (the TUI's `@` log, spec §10): a
+/// sequence number, the program and the command line (program name and
+/// arguments; never stdin or the environment). Kept in memory only.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub seq: u64,
+    pub program: std::path::PathBuf,
+    pub line: String,
+}
+
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static RECORDED: Mutex<std::collections::VecDeque<Recorded>> =
+    Mutex::new(std::collections::VecDeque::new());
+const RECORD_CAP: usize = 2000;
+
+/// Keep the commands this process runs from now on (newest [`RECORD_CAP`]).
+pub fn record_commands() {
+    RECORDING.store(true, Ordering::SeqCst);
+}
+
+/// The recorded commands numbered after `seq`, oldest first.
+pub fn recorded_since(seq: u64) -> Vec<Recorded> {
+    let log = RECORDED.lock().unwrap_or_else(|p| p.into_inner());
+    log.iter().filter(|r| r.seq > seq).cloned().collect()
+}
+
+/// Rewrite the recorded lines numbered up to `upto` (the TUI masks what it has
+/// taken into its log when the vault locks).
+pub fn rewrite_recorded(upto: u64, f: impl Fn(&str) -> String) {
+    let mut log = RECORDED.lock().unwrap_or_else(|p| p.into_inner());
+    for r in log.iter_mut().filter(|r| r.seq <= upto) {
+        r.line = f(&r.line);
+    }
+}
+
+fn record(cmd: &Command) {
+    if !RECORDING.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut log = RECORDED.lock().unwrap_or_else(|p| p.into_inner());
+    let seq = log.back().map_or(1, |r| r.seq + 1);
+    if log.len() >= RECORD_CAP {
+        log.pop_front();
+    }
+    log.push_back(Recorded {
+        seq,
+        program: cmd.get_program().into(),
+        line: describe(cmd),
+    });
+}
+
 /// With `DOTWARDEN_TRACE_EXEC` set, every external run is logged to stderr with
 /// its duration, to find where time goes.
 struct Trace(Option<(String, Instant)>);
@@ -117,6 +168,7 @@ pub fn run_with_input(
 ) -> Result<Output> {
     let desc = format!("{:?}", cmd.get_program());
     let _trace = Trace::start(&cmd);
+    record(&cmd);
     let mut child = cmd
         .stdin(if input.is_some() {
             Stdio::piped()

@@ -110,7 +110,7 @@ fn eighty_by_twenty_four_shows_all_panels_the_main_view_and_pending() {
         "[4] Git",
         "[5] Machines",
         "Pending",
-        "No pending actions",
+        "No pending items",
         ".config/",
         "Projects/",
         ".zshrc",
@@ -191,6 +191,7 @@ fn arrow_and_vim_keys_move_the_selection() {
     }
     drive(&mut app, &rx);
     app.handle_event(ch('?'));
+    app.handle_event(key(KeyCode::PageDown));
     app.handle_event(key(KeyCode::PageDown));
     let screen = render(&mut app, 80, 24);
     assert!(

@@ -14,8 +14,8 @@ use super::event::Event;
 use super::files::{self, FilesState};
 use super::jobs::{
     ActionReport, Done, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE, KEY_LISTING,
-    KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING, KEY_STATUS, KEY_TRACKED,
-    KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
+    KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING, KEY_STATUS,
+    KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
 };
 use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, State};
@@ -152,6 +152,24 @@ pub enum ActionReq {
     Assign(Vec<String>, Vec<crate::machines::Edit>),
     /// Add a pending variant of this HOME-relative file for a target.
     Variant(String, String),
+    /// `D`: a pending item removing the variant of this file for a target.
+    VariantRemove(String, String),
+    /// `-` in Values: a pending item removing one override, or (no target) the variable.
+    Unset {
+        name: String,
+        target: Option<String>,
+    },
+    /// `w` in Values: a pending item wiring the variable into this HOME-relative file.
+    Wire {
+        path: String,
+        name: String,
+        /// The stand-in text of a placeholder secret (`--literal`).
+        literal: Option<String>,
+    },
+    /// `o`: open this absolute path with the system opener.
+    OpenFile(std::path::PathBuf),
+    /// `y`: put this text (a `~/…` path) on the clipboard.
+    CopyPath(String),
     /// Set a variable's default (no target) or one override, as a pending item.
     Value {
         name: String,
@@ -187,6 +205,38 @@ pub enum GitOp {
 
 /// Tabs of the Git panel.
 pub const GIT_TABS: [&str; 4] = ["Commits", "Branches", "Remotes", "Stash"];
+
+/// A file of a commit as a person reads it: `~/path` when it is a HOME file,
+/// else dotwarden's own data, never the repository's storage path.
+fn readable_name(shown: String, repo_path: &str) -> String {
+    if shown != repo_path {
+        return shown;
+    }
+    let base = repo_path.rsplit('/').next().unwrap_or_default();
+    if ["home/", "dot_", "chezmoi"]
+        .iter()
+        .any(|w| base.contains(w))
+    {
+        "dotwarden data".to_string()
+    } else {
+        format!("dotwarden data: {base}")
+    }
+}
+
+/// `diff` with the commit's repository paths replaced by what `readable_name` shows.
+fn readable_paths(store: &Store, commit: &str, diff: String) -> String {
+    let Ok(files) = crate::history::commit_files(store, commit) else {
+        return diff;
+    };
+    let mut names: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(shown, p)| (p.clone(), readable_name(shown, &p)))
+        .collect();
+    names.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+    names
+        .iter()
+        .fold(diff, |text, (from, to)| text.replace(from.as_str(), to))
+}
 
 fn preview_git(store: &Store, op: &GitOp) -> anyhow::Result<String> {
     use crate::remote::Host;
@@ -296,6 +346,8 @@ pub enum ValueEdit {
     NewSecret,
     /// The vault passphrase (masked).
     Unlock,
+    /// The stand-in text of a placeholder secret, to wire it into this file.
+    WireLiteral { name: String, path: String },
 }
 
 impl ValueEdit {
@@ -374,8 +426,65 @@ pub fn staging_rows(view: &crate::hunks::View) -> Vec<StagingRow> {
 /// The editor waiting to be run with the terminal handed over (see `tui::run_loop`).
 pub struct Handoff {
     pub command: std::process::Command,
-    pub session: crate::conflicts::EditSession,
+    /// The conflict merge being edited; `None` for `e` on a file.
+    pub session: Option<crate::conflicts::EditSession>,
 }
+
+/// What a [`Picker`] picks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickFor {
+    /// `D`: the variant of this HOME-relative file to remove.
+    VariantRemove(String),
+    /// `-`: the override of this variable to remove, or the variable (`""`).
+    Unset(String),
+    /// `w`: the tracked file to wire this variable into.
+    Wire(String),
+}
+
+/// A list to pick one row from; the path picker (`Wire`) narrows as you type.
+#[derive(Debug, Clone)]
+pub struct Picker {
+    pub what: PickFor,
+    /// (shown text, picked value).
+    pub rows: Vec<(String, String)>,
+    pub filter: String,
+    pub cursor: usize,
+    /// Wire only: the file's stand-in text is typed next (the CLI's `--literal`).
+    pub literal: bool,
+}
+
+impl Picker {
+    pub fn new(what: PickFor, rows: Vec<(String, String)>) -> Self {
+        Self {
+            what,
+            rows,
+            filter: String::new(),
+            cursor: 0,
+            literal: false,
+        }
+    }
+
+    /// The rows the filter keeps.
+    pub fn shown(&self) -> Vec<&(String, String)> {
+        let needle = self.filter.to_lowercase();
+        self.rows
+            .iter()
+            .filter(|r| needle.is_empty() || r.0.to_lowercase().contains(&needle))
+            .collect()
+    }
+}
+
+/// The `@` log: Commands (tab 0) and Activity (tab 1).
+#[derive(Debug)]
+pub struct LogScreen {
+    pub tab: usize,
+    pub activity: Load<Vec<crate::agent::Entry>>,
+    /// Only this actor's activity records; `None` is all.
+    pub actor: Option<String>,
+}
+
+/// Tabs of the `@` log.
+pub const LOG_TABS: [&str; 2] = ["Commands", "Activity"];
 
 /// The assignment editor: one checkbox row per target, with the state over
 /// the selected paths.
@@ -493,6 +602,8 @@ pub enum Dialog {
     ConfirmRevert(String),
     /// `m`: the assignment editor.
     Assign(AssignEditor),
+    /// `D` (variant), `-` (override or variable) and `w` (file) pickers.
+    Pick(Picker),
     /// The full text of a failure or of refusals; j/k scroll, Esc or Enter closes.
     Details {
         text: String,
@@ -520,6 +631,11 @@ impl Dialog {
             Dialog::ConfirmRevert(_) => Scope::ConfirmRevert,
             Dialog::Assign(e) if e.variant => Scope::Variant,
             Dialog::Assign(_) => Scope::Assign,
+            Dialog::Pick(p) => match p.what {
+                PickFor::VariantRemove(_) => Scope::VariantRemove,
+                PickFor::Unset(_) => Scope::ValueUnset,
+                PickFor::Wire(_) => Scope::WirePath,
+            },
             Dialog::Details { .. } => Scope::Details,
         }
     }
@@ -608,6 +724,10 @@ pub struct App {
     pub values: Option<ValuesScreen>,
     /// The Conflicts screen, open while `Some`.
     pub conflict: Option<ConflictScreen>,
+    /// The `@` log, open while `Some`.
+    pub log: Option<LogScreen>,
+    /// The bundled tool commands of this session, masked (the log's Commands tab).
+    pub commands: Arc<Mutex<super::commands::CommandLog>>,
     pub staging: Option<StagingScreen>,
     handoff: Option<Handoff>,
     /// The preview of the machine last opened with Enter in the Machines panel.
@@ -666,6 +786,8 @@ impl App {
             registry: None,
             values: None,
             conflict: None,
+            log: None,
+            commands: Arc::new(Mutex::new(super::commands::CommandLog::new())),
             staging: None,
             handoff: None,
             machines_selected: 0,
@@ -779,8 +901,18 @@ impl App {
         self.action_running = true;
         self.message = Some("working…".into());
         let store = Arc::clone(&self.store);
+        let commands = Arc::clone(&self.commands);
         self.jobs.spawn_detached(KEY_ACTION, move |_| {
-            Payload::Action(run_action(&store, req).map_err(|e| {
+            // Mask with the secrets readable before (a lock ends that) and after.
+            let sync = || commands.lock().expect("command log").sync(&store);
+            sync();
+            let locking = matches!(req, ActionReq::Lock);
+            let result = run_action(&store, req);
+            if locking && result.is_ok() {
+                commands.lock().expect("command log").lock(&store);
+            }
+            sync();
+            Payload::Action(result.map_err(|e| {
                 if crate::lock::is_busy(&e) {
                     "Busy: another dotwarden command holds the lock; nothing was changed, try again"
                         .to_string()
@@ -1020,6 +1152,14 @@ impl App {
                 }
             }
             Payload::ReviewPreview(r) => self.dialog = Some(Dialog::Review(r)),
+            Payload::Log(r) => {
+                if let Some(l) = &mut self.log {
+                    l.activity = match r {
+                        Ok(entries) => Load::Ready(entries),
+                        Err(e) => Load::Failed(e),
+                    };
+                }
+            }
             Payload::Pending(r) => match r {
                 Ok(list) => self.set_pending(*list),
                 Err(e) => self.message = Some(e),
@@ -1382,6 +1522,55 @@ impl App {
                 }
                 self.dialog = Some(Dialog::Assign(e));
             }
+            Dialog::Pick(mut p) => {
+                let last = p.shown().len().saturating_sub(1);
+                match act {
+                    Act::Cancel => return true,
+                    Act::Down => p.cursor = (p.cursor + 1).min(last),
+                    Act::Up => p.cursor = p.cursor.saturating_sub(1),
+                    Act::DeleteChar => {
+                        p.filter.pop();
+                        p.cursor = 0;
+                    }
+                    Act::Literal => p.literal = !p.literal,
+                    Act::Submit => {
+                        if let (true, PickFor::Wire(name), Some(row), Some(v)) = (
+                            p.literal,
+                            &p.what,
+                            p.shown().get(p.cursor).map(|r| r.1.clone()),
+                            &mut self.values,
+                        ) {
+                            v.input = Some(ValueInput {
+                                edit: ValueEdit::WireLiteral {
+                                    name: name.clone(),
+                                    path: row,
+                                },
+                                text: String::new(),
+                            });
+                            return true;
+                        }
+                        if let Some(value) = p.shown().get(p.cursor).map(|r| r.1.clone()) {
+                            self.request_action(match p.what {
+                                PickFor::VariantRemove(path) => {
+                                    ActionReq::VariantRemove(path, value)
+                                }
+                                PickFor::Unset(name) => ActionReq::Unset {
+                                    name,
+                                    target: (!value.is_empty()).then_some(value),
+                                },
+                                PickFor::Wire(name) => ActionReq::Wire {
+                                    path: value,
+                                    name,
+                                    literal: None,
+                                },
+                            });
+                            return true;
+                        }
+                    }
+                    _ => handled = false,
+                }
+                self.dialog = Some(Dialog::Pick(p));
+            }
             Dialog::Details { text, scroll } => {
                 let last = text.lines().count().saturating_sub(1) as u16;
                 let scroll = match act {
@@ -1428,6 +1617,10 @@ impl App {
             (Some(Dialog::GitCreate(name)), _) => name.push(c),
             (Some(Dialog::RemoteAdd { name, url: None }), _) if !c.is_whitespace() => name.push(c),
             (Some(Dialog::RemoteAdd { url: Some(url), .. }), _) => url.push(c),
+            (Some(Dialog::Pick(p)), _) if matches!(p.what, PickFor::Wire(_)) => {
+                p.filter.push(c);
+                p.cursor = 0;
+            }
             (None, Some(ValuesScreen { input: Some(i), .. }))
                 if self.conflict.is_none() && self.staging.is_none() && !self.show_help =>
             {
@@ -1696,7 +1889,9 @@ impl App {
             }
             Act::Lines => match selected {
                 Some(c) if c.kind == "repo" => {
-                    self.message = Some("repository files are staged and unstaged whole".into())
+                    self.message = Some(
+                        "a change outside HOME is staged and unstaged whole, not by line".into(),
+                    )
                 }
                 Some(c) => self.open_staging(c.path, tab == 1),
                 None => {}
@@ -1708,7 +1903,8 @@ impl App {
             }
             Act::Unstage => match selected {
                 Some(c) if c.kind == "repo" => {
-                    self.message = Some("repository files are unstaged together: press a".into())
+                    self.message =
+                        Some("changes outside HOME are unstaged together: press a".into())
                 }
                 Some(c) => self.request_action(ActionReq::Unstage(Some(vec![c.path]))),
                 None => {}
@@ -1730,9 +1926,12 @@ impl App {
                 Some(c) if c.kind != "repo" => self.open_variant_picker(c.path),
                 _ => {}
             },
+            Act::RemoveVariant | Act::EditFile | Act::OpenFile | Act::CopyPath => {
+                self.file_act(act)
+            }
             Act::Assign => match selected {
                 Some(c) if c.kind != "repo" => self.open_assign_editor(vec![c.path]),
-                Some(_) => self.message = Some("repository files have no assignment".into()),
+                Some(_) => self.message = Some("a change outside HOME has no assignment".into()),
                 None => {}
             },
             Act::Discard => match selected {
@@ -1819,6 +2018,9 @@ impl App {
                 crate::hunks::Side::Unstage => Scope::Unstaging,
             };
         }
+        if self.log.is_some() {
+            return Scope::Log;
+        }
         if let Some(v) = &self.values {
             return if v.input.is_some() {
                 Scope::ValueInput
@@ -1871,6 +2073,7 @@ impl App {
             Scope::Help => self.help_act(act),
             Scope::Menu => self.menu_act(act),
             Scope::Filter => self.filter_act(act),
+            Scope::Log => self.log_act(act),
             Scope::OnboardMenu
             | Scope::OnboardInput
             | Scope::OnboardGh
@@ -1907,6 +2110,16 @@ impl App {
             Act::Values => {
                 self.values = Some(ValuesScreen::default());
                 self.reload_values();
+            }
+            Act::Log => {
+                self.log = Some(LogScreen {
+                    tab: 0,
+                    activity: Load::Loading,
+                    actor: None,
+                });
+                // Newest last: open at the end.
+                self.main_scroll = u16::MAX;
+                self.reload_log();
             }
             Act::Fetch => self.request_action(ActionReq::Fetch),
             Act::Undo => self.request_action(ActionReq::Undo),
@@ -2035,6 +2248,7 @@ impl App {
                 None => crate::history::diff(&store, &hash, path.as_deref()),
             };
             let result = shown.and_then(|plain| {
+                let plain = readable_paths(&store, &hash, plain);
                 let shown = changes::through_delta(&store, &plain, Some(cancel)).unwrap_or(plain);
                 Ok(shown.into_text()?)
             });
@@ -2053,7 +2267,14 @@ impl App {
         self.commit_file_selected = 0;
         let store = Arc::clone(&self.store);
         self.jobs.spawn("commit-files", move |_| {
-            let files = crate::history::commit_files(&store, &hash).map_err(|e| format!("{e:#}"));
+            let files = crate::history::commit_files(&store, &hash)
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|(shown, p)| (readable_name(shown, &p), p))
+                        .collect()
+                })
+                .map_err(|e| format!("{e:#}"));
             Payload::CommitFiles(hash, files)
         });
         self.commit_diff();
@@ -2259,12 +2480,23 @@ impl App {
         });
     }
 
-    /// The editor returned: its merge file becomes the result awaiting y/n.
+    /// The editor returned: its merge file becomes the result awaiting y/n;
+    /// after `e` on a file the changes and the preview are read again.
     pub fn finish_handoff(
         &mut self,
-        session: crate::conflicts::EditSession,
+        session: Option<crate::conflicts::EditSession>,
         status: Result<std::process::ExitStatus, String>,
     ) {
+        let Some(session) = session else {
+            match status {
+                Err(e) => self.message = Some(format!("could not start the editor: {e}")),
+                Ok(s) if !s.success() => self.message = Some(format!("the editor exited with {s}")),
+                Ok(_) => {}
+            }
+            self.refresh_status();
+            self.request_preview();
+            return;
+        };
         let Some(c) = &mut self.conflict else { return };
         match status {
             Err(e) => self.message = Some(format!("could not start the editor: {e}")),
@@ -2471,7 +2703,10 @@ impl App {
                 match crate::conflicts::EditSession::new(&self.store, &data.loaded, &c.picks) {
                     Ok(session) => {
                         let command = session.command(&self.store);
-                        self.handoff = Some(Handoff { command, session });
+                        self.handoff = Some(Handoff {
+                            command,
+                            session: Some(session),
+                        });
                     }
                     Err(e) => self.message = Some(format!("{e:#}")),
                 }
@@ -2522,6 +2757,14 @@ impl App {
                         ValueEdit::Unlock => {
                             // The passphrase is not trimmed.
                             self.request_action(ActionReq::Unlock(Secret(input.text)));
+                            return true;
+                        }
+                        ValueEdit::WireLiteral { name, path } => {
+                            self.request_action(ActionReq::Wire {
+                                path: path.clone(),
+                                name: name.clone(),
+                                literal: Some(text),
+                            });
                             return true;
                         }
                         ValueEdit::SecretDefault(n) => Some((n.clone(), None, text.clone())),
@@ -2625,6 +2868,8 @@ impl App {
                 })
             }
             Act::Lock => self.request_action(ActionReq::Lock),
+            Act::Wire => self.open_wire(),
+            Act::UnsetValue => self.open_unset(),
             Act::Edit | Act::Override => {
                 if let Some(row) = v.rows.get(v.selected) {
                     let over = act == Act::Override;
@@ -2647,6 +2892,178 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Read the activity records and take the new commands, off the event loop.
+    fn reload_log(&mut self) {
+        let store = Arc::clone(&self.store);
+        let commands = Arc::clone(&self.commands);
+        self.jobs.spawn(KEY_LOG, move |_| {
+            commands.lock().expect("command log").sync(&store);
+            Payload::Log(crate::agent::read(&store.dirs, 1000, None).map_err(|e| format!("{e:#}")))
+        });
+    }
+
+    /// The actors of the activity records, in order of first appearance.
+    pub fn log_actors(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(LogScreen {
+            activity: Load::Ready(entries),
+            ..
+        }) = &self.log
+        {
+            for e in entries {
+                if !out.contains(&e.actor) {
+                    out.push(e.actor.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn log_act(&mut self, act: Act) -> bool {
+        let actors = self.log_actors();
+        let Some(l) = &mut self.log else {
+            return false;
+        };
+        match act {
+            Act::Close => self.log = None,
+            Act::NextTab | Act::PrevTab => l.tab = 1 - l.tab.min(1),
+            Act::Actor if l.tab == 0 => {
+                self.message = Some("the actor filter is on the Activity tab (])".into())
+            }
+            Act::Actor => {
+                let at = l
+                    .actor
+                    .as_ref()
+                    .and_then(|a| actors.iter().position(|x| x == a));
+                l.actor = match at {
+                    None => actors.first().cloned(),
+                    Some(i) => actors.get(i + 1).cloned(),
+                };
+            }
+            _ => return false,
+        }
+        self.main_scroll = u16::MAX;
+        true
+    }
+
+    /// The HOME-relative path `e`, `o`, `y` and `D` act on: the selected
+    /// Files entry or change; `None` (with a message) for a repository file.
+    fn selected_file(&mut self) -> Option<String> {
+        if self.focus == Panel::Files {
+            let e = self.files.selected_entry()?;
+            return Some(self.files.rel_of(e));
+        }
+        match self.selected_change() {
+            Some(c) if c.kind == "repo" => {
+                self.message = Some("this is a repository file, not one in HOME".into());
+                None
+            }
+            Some(c) => Some(c.path.clone()),
+            None => None,
+        }
+    }
+
+    /// `e`, `o`, `y` and `D` in Files and Changes.
+    fn file_act(&mut self, act: Act) {
+        let Some(rel) = self.selected_file() else {
+            return;
+        };
+        let abs = self.store.dirs.home.join(&rel);
+        match act {
+            Act::EditFile if abs.is_dir() => {
+                self.message = Some(format!("~/{rel} is a folder"));
+            }
+            Act::EditFile => {
+                self.handoff = Some(Handoff {
+                    command: super::ext::editor(&self.store, &abs),
+                    session: None,
+                })
+            }
+            Act::OpenFile => self.request_action(ActionReq::OpenFile(abs)),
+            Act::CopyPath => self.request_action(ActionReq::CopyPath(format!("~/{rel}"))),
+            _ => self.open_variant_remover(rel),
+        }
+    }
+
+    /// `D`: pick which variant of this file to remove.
+    fn open_variant_remover(&mut self, path: String) {
+        let targets: Vec<String> = match &self.status {
+            Load::Ready(s) => s
+                .variants
+                .iter()
+                .filter(|v| v.path == path)
+                .flat_map(|v| v.targets.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if targets.is_empty() {
+            self.message = Some(format!("~/{path} has no variants · t adds one"));
+            return;
+        }
+        let rows = targets.into_iter().map(|t| (t.clone(), t)).collect();
+        self.dialog = Some(Dialog::Pick(Picker::new(
+            PickFor::VariantRemove(path),
+            rows,
+        )));
+    }
+
+    /// `-` in Values: pick the override to remove, or the variable itself
+    /// when no file uses it (the only choice then needs no picker).
+    fn open_unset(&mut self) {
+        let Some(row) = self.values.as_ref().and_then(|v| v.rows.get(v.selected)) else {
+            return;
+        };
+        if row.kind == "secret" {
+            self.message = Some(format!("{} is a secret, not a variable", row.name));
+            return;
+        }
+        let name = row.name.clone();
+        let mut rows: Vec<(String, String)> = row
+            .overrides
+            .iter()
+            .map(|o| (format!("override for {}", o.target), o.target.clone()))
+            .collect();
+        if row.files.is_empty() {
+            rows.push((format!("variable {name} and its overrides"), String::new()));
+        }
+        match rows.len() {
+            0 => {
+                let used = row
+                    .files
+                    .iter()
+                    .map(|f| format!("~/{f}"))
+                    .collect::<Vec<_>>();
+                self.message = Some(format!(
+                    "{name} has no overrides and {} uses it",
+                    used.join(", ")
+                ));
+            }
+            1 if rows[0].1.is_empty() => {
+                self.request_action(ActionReq::Unset { name, target: None })
+            }
+            _ => self.dialog = Some(Dialog::Pick(Picker::new(PickFor::Unset(name), rows))),
+        }
+    }
+
+    /// `w` in Values: pick the tracked file to wire the variable into.
+    fn open_wire(&mut self) {
+        let Some(row) = self.values.as_ref().and_then(|v| v.rows.get(v.selected)) else {
+            return;
+        };
+        let name = row.name.clone();
+        let rows: Vec<(String, String)> = self
+            .tracked
+            .files
+            .keys()
+            .map(|p| (format!("~/{p}"), p.clone()))
+            .collect();
+        if rows.is_empty() {
+            self.message = Some("no tracked files to wire into".into());
+            return;
+        }
+        self.dialog = Some(Dialog::Pick(Picker::new(PickFor::Wire(name), rows)));
     }
 
     fn pending_act(&mut self, act: Act) -> bool {
@@ -2683,7 +3100,7 @@ impl App {
     /// made now, off the event loop.
     fn open_review(&mut self) {
         if self.pending.items.is_empty() {
-            return self.message = Some("no pending items".into());
+            return self.message = Some("No pending items · Space in Files tracks a file".into());
         }
         let items = self.pending.items.clone();
         let store = Arc::clone(&self.store);
@@ -2786,6 +3203,9 @@ impl App {
                     let rel = self.files.rel_of(e);
                     self.open_variant_picker(rel);
                 }
+            }
+            Act::RemoveVariant | Act::EditFile | Act::OpenFile | Act::CopyPath => {
+                self.file_act(act)
             }
             Act::Encrypt => {
                 if let Some(e) = self.files.selected_entry() {
@@ -2981,6 +3401,17 @@ fn render_diff(
 }
 
 /// Run one queued mutation on a worker thread.
+/// Add one planned item to the pending list, as `dw … ` without `--apply` does.
+fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
+    let lock = store.lock()?;
+    track::recheck(store, &lock, std::slice::from_ref(&item))?;
+    let ctx = track::Ctx::load(store)?;
+    let check = track::stale_checker(store, &ctx);
+    let mut added = pending::add(store, &lock, vec![item], &check)?;
+    let item = added.remove(0).item;
+    Ok(report(format!("Added {}: {}", item.label(), item.summary)))
+}
+
 fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
     match req {
         ActionReq::Git(op, guard) => {
@@ -3487,6 +3918,42 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let item = added.remove(0).item;
             Ok(report(format!("Added {}: {}", item.label(), item.summary)))
         }
+        ActionReq::VariantRemove(path, target) => {
+            let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
+            let ctx = track::Ctx::load(store)?;
+            add_item(
+                store,
+                crate::variants::plan_remove(store, &ctx, &hp, &target, "human")?,
+            )
+        }
+        ActionReq::Unset { name, target } => {
+            let ctx = track::Ctx::load(store)?;
+            add_item(
+                store,
+                crate::values::plan_unset(store, &ctx, &name, target.as_deref(), "human")?,
+            )
+        }
+        ActionReq::Wire {
+            path,
+            name,
+            literal,
+        } => {
+            let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
+            let ctx = track::Ctx::load(store)?;
+            add_item(
+                store,
+                crate::values::plan_wire_literal(
+                    store,
+                    &ctx,
+                    &hp,
+                    &name,
+                    literal.as_deref(),
+                    "human",
+                )?,
+            )
+        }
+        ActionReq::OpenFile(path) => Ok(report(super::ext::open(store, &path)?)),
+        ActionReq::CopyPath(text) => Ok(report(super::ext::copy(store, &text)?)),
         ActionReq::Value {
             name,
             target,
@@ -3850,6 +4317,22 @@ mod tests {
                 e.variant = scope == Scope::Variant;
                 Some(Dialog::Assign(e))
             }
+            Scope::Log => {
+                a.log = Some(LogScreen {
+                    tab: 1,
+                    activity: Load::Ready(Vec::new()),
+                    actor: None,
+                });
+                None
+            }
+            Scope::VariantRemove | Scope::ValueUnset | Scope::WirePath => {
+                let what = match scope {
+                    Scope::VariantRemove => PickFor::VariantRemove(".zshrc".into()),
+                    Scope::ValueUnset => PickFor::Unset("FONT".into()),
+                    _ => PickFor::Wire("FONT".into()),
+                };
+                Some(Dialog::Pick(Picker::new(what, Vec::new())))
+            }
             Scope::OnboardMenu
             | Scope::OnboardInput
             | Scope::OnboardGh
@@ -3979,7 +4462,13 @@ mod tests {
             let Some(d) = &a.dialog else { continue };
             let keys = actions::footer(d.scope(), 74);
             let rows = screen(&mut a, 80, 24);
-            let borders: Vec<&String> = rows.iter().filter(|r| r.contains('┌')).collect();
+            // Top borders of the dialog: from the last `┌` on, with no `│` after it
+            // (a row of the dialog's body can show a panel's corner behind it).
+            let borders: Vec<&str> = rows
+                .iter()
+                .filter_map(|r| r.rfind('┌').map(|i| &r[i..]))
+                .filter(|b| !b.contains('│'))
+                .collect();
             for x in actions::table(scope) {
                 let hint = format!("{} {}", actions::key_label(x), x.name);
                 for b in &borders {
