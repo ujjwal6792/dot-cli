@@ -141,7 +141,13 @@ fn secret_values_show_only_while_unlocked_and_the_prompt_is_masked() {
     );
     tui.press_key(KeyCode::Enter);
     let s = tui.screen();
-    assert!(s.contains(VALUE), "unlocked: {:?} {s}", tui.app.message);
+    assert!(
+        s.contains("TOKEN") && !s.contains(VALUE),
+        "masked unlocked: {s}"
+    );
+    tui.press(' ');
+    let s = tui.screen();
+    assert!(s.contains(VALUE), "shown: {:?} {s}", tui.app.message);
     tui.press('L');
     let s = tui.screen();
     assert!(!s.contains(VALUE), "locked again: {s}");
@@ -166,4 +172,27 @@ fn e_stores_the_selected_tracked_file_encrypted_as_a_pending_item() {
     tui.press('E');
     let pending = tui.t.dw_ok(&["pending"]);
     assert!(pending.contains("encrypted"), "{pending}");
+}
+
+#[test]
+fn space_shows_the_selected_secret_only_until_the_selection_moves() {
+    let t = env_with_vault();
+    t.dw_ok(&["values", "add-secret", "OTHER"]);
+    let mut tui = Tui::open(t);
+    tui.press('V');
+    tui.press(' ');
+    assert!(!tui.screen().contains(VALUE), "locked: Space shows nothing");
+    tui.press('u');
+    typed(&mut tui, PASS);
+    tui.press_key(KeyCode::Enter);
+    let s = tui.screen();
+    assert!(!s.contains(VALUE), "unlocked but masked: {s}");
+    assert!(s.contains("Space show/hide"), "key hint: {s}");
+    tui.press(' ');
+    assert_eq!(tui.screen().matches(VALUE).count(), 1, "one row shown");
+    tui.press('j');
+    assert!(!tui.screen().contains(VALUE), "hidden after moving");
+    tui.press(' ');
+    tui.press(' ');
+    assert!(!tui.screen().contains(VALUE), "Space again hides");
 }

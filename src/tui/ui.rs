@@ -90,7 +90,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "V, u / L",
-        "Values: u unlock (masked prompt), L lock, s new secret",
+        "Values: u unlock (masked prompt), L lock, s new secret, Space show or hide the selected secret",
     ),
 ];
 
@@ -146,8 +146,11 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from("No values yet. n creates a variable."));
     }
     for (i, r) in v.rows.iter().enumerate() {
-        // Secret values are shown only while unlocked (the reveal is TUI-only).
-        let revealed = v.reveal.get(&r.name);
+        // A secret's value shows only while unlocked and only for the row Space showed.
+        let revealed = v
+            .reveal
+            .get(&r.name)
+            .filter(|_| v.shown.as_deref() == Some(r.name.as_str()));
         let default = revealed.map_or(r.default.as_str(), |x| x.default.as_str());
         let overrides = match revealed {
             Some(x) => &x.overrides,
@@ -180,7 +183,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Values · Enter edit · o override · n new variable · s new secret · u unlock · L lock · Esc back "),
+                .title(" Values · Enter edit · o override · n variable · s secret · Space show/hide · u unlock · L lock · Esc "),
         ),
         table,
     );
@@ -687,7 +690,15 @@ fn status_lines(app: &App) -> Vec<Line<'static>> {
             let mut lines = vec![
                 Line::from(machine),
                 Line::from(git),
-                Line::from(format!("vault: {} · pending: {}", s.vault, s.pending)),
+                Line::from(format!(
+                    "vault: {}{} · pending: {}",
+                    s.vault,
+                    match s.vault_locked_files.len() {
+                        0 => String::new(),
+                        n => format!(" ({n} need the vault)"),
+                    },
+                    s.pending
+                )),
                 Line::from(counts_text(app)),
             ];
             if let Some(b) = &s.backup
@@ -1239,10 +1250,30 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect) {
         Dialog::Sync(plan) => {
             let mut l: Vec<Line> = plan.lines().into_iter().map(Line::from).collect();
             l.push(Line::styled(
-                "y syncs · n / Esc cancels",
+                if plan.vault_locked.is_empty() {
+                    "y syncs · n / Esc cancels"
+                } else {
+                    "y syncs without them · u unlocks the vault · n / Esc cancels"
+                },
                 Style::default().fg(Color::Yellow),
             ));
             (" Sync ", l)
+        }
+        Dialog::SyncUnlock { plan, text } => {
+            let mut l: Vec<Line> = plan
+                .vault_locked
+                .iter()
+                .map(|f| Line::from(format!("{f} needs the vault")))
+                .collect();
+            l.push(Line::from(format!(
+                "Vault passphrase: {}",
+                "•".repeat(text.chars().count())
+            )));
+            l.push(Line::styled(
+                "Enter unlocks and makes the plan again · Esc back to the plan",
+                Style::default().fg(Color::Yellow),
+            ));
+            (" Sync: unlock the vault ", l)
         }
         Dialog::ConfirmPush => (
             " Push ",

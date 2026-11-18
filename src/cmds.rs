@@ -14,6 +14,7 @@ use crate::remote;
 use crate::snapshot;
 use crate::store::Store;
 use crate::track::{self, Ctx, ItemResult, Outcome, Plan};
+use crate::vault;
 
 pub fn require_initialised(store: &Store) -> Result<()> {
     if !store.is_initialised() {
@@ -105,6 +106,70 @@ fn print_skipped(skipped: &[track::Skipped]) {
     }
 }
 
+const LIST_CAP: usize = 8;
+
+/// At most `LIST_CAP` lines of a list, then "… and N more".
+fn print_capped<T>(items: &[T], indent: &str, line: impl Fn(&T) -> String) {
+    for i in items.iter().take(LIST_CAP) {
+        println!("{indent}{}", line(i));
+    }
+    if items.len() > LIST_CAP {
+        println!(
+            "{indent}… and {} more (--verbose lists all)",
+            items.len() - LIST_CAP
+        );
+    }
+}
+
+fn is_already_tracked(reason: &str) -> bool {
+    reason.contains("already tracked") || reason.contains("already a tracked folder")
+}
+
+/// The heading a skip is grouped under: its reason without the path, and one
+/// heading for every flagged secret whatever its line.
+fn reason_heading(s: &track::Skipped) -> String {
+    if s.reason.contains("possible secret") {
+        return "flagged as holding a secret".to_string();
+    }
+    let bare = s.path.trim_start_matches("~/");
+    s.reason
+        .replace(&s.path, "")
+        .replace(&format!("~/{bare}"), "")
+        .replace('\n', " ")
+        .trim()
+        .to_string()
+}
+
+/// Skips for a large run: "N already tracked" on one line, the rest grouped by
+/// reason with a capped list under each heading, and the vault-first hint.
+fn print_skipped_brief(store: &Store, skipped: &[track::Skipped]) {
+    let (tracked, rest): (Vec<_>, Vec<_>) =
+        skipped.iter().partition(|s| is_already_tracked(&s.reason));
+    if !tracked.is_empty() {
+        println!("\n{} already tracked", tracked.len());
+    }
+    let mut groups: Vec<(String, Vec<&track::Skipped>)> = Vec::new();
+    for s in rest {
+        let heading = reason_heading(s);
+        match groups.iter_mut().find(|(h, _)| *h == heading) {
+            Some((_, v)) => v.push(s),
+            None => groups.push((heading, vec![s])),
+        }
+    }
+    let mut secrets = false;
+    for (heading, list) in &groups {
+        secrets |= list.iter().any(|s| s.reason.contains("possible secret"));
+        println!("\nSkipped: {heading} ({}):", list.len());
+        print_capped(list, "  ", |s| s.path.clone());
+    }
+    if secrets && !vault::exists(store) {
+        println!(
+            "\nCreate the vault first with `dw vault init`, then import again: \
+             the files with secrets are then moved into it."
+        );
+    }
+}
+
 /// `submit` for several paths: `skipped` lists the refused ones.
 pub(crate) fn submit_skipping(
     store: &Store,
@@ -114,7 +179,15 @@ pub(crate) fn submit_skipping(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
-    submit_with(store, items, skipped, None, apply, dry_run, json)
+    submit_with(
+        store,
+        items,
+        skipped,
+        Extras::default(),
+        apply,
+        dry_run,
+        json,
+    )
 }
 
 /// Add the fields of `extra` (an object) to a JSON result.
@@ -127,15 +200,30 @@ fn print_json_with(v: serde_json::Value, extra: Option<&serde_json::Value>) -> R
 }
 
 /// `submit_skipping` whose JSON output also carries `extra`'s fields.
+/// Extra JSON fields, and whether human output is the short form (import).
+#[derive(Default)]
+struct Extras<'a> {
+    json: Option<&'a serde_json::Value>,
+    brief: bool,
+}
+
 fn submit_with(
     store: &Store,
     items: Vec<Item>,
     skipped: &[track::Skipped],
-    extra: Option<&serde_json::Value>,
+    extras: Extras,
     apply: bool,
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
+    let Extras { json: extra, brief } = extras;
+    let skipped_out = |skipped: &[track::Skipped]| {
+        if brief {
+            print_skipped_brief(store, skipped);
+        } else {
+            print_skipped(skipped);
+        }
+    };
     let print_json = |v: serde_json::Value| print_json_with(v, extra);
     if dry_run {
         let list = pending::load(store)?;
@@ -148,19 +236,25 @@ fn submit_with(
                 json!({"dry_run": true, "apply": apply, "items": marked, "skipped": skipped}),
             )?;
         } else {
-            println!(
-                "Dry run: nothing was changed. Would {}:",
-                if apply {
-                    "apply immediately"
-                } else {
-                    "add to the pending list"
+            let what = if apply {
+                "apply immediately"
+            } else {
+                "add to the pending list"
+            };
+            if brief {
+                println!(
+                    "Dry run: nothing was changed. Would {} {} item(s).",
+                    if apply { "apply" } else { "add" },
+                    items.len()
+                );
+            } else {
+                println!("Dry run: nothing was changed. Would {what}:");
+                for i in &items {
+                    println!();
+                    print!("{}", i.render());
                 }
-            );
-            for i in &items {
-                println!();
-                print!("{}", i.render());
             }
-            print_skipped(skipped);
+            skipped_out(skipped);
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -169,8 +263,28 @@ fn submit_with(
         if json {
             print_json(json!({"dry_run": false, "applied": results, "skipped": skipped}))?;
         } else {
-            print_results(&results);
-            print_skipped(skipped);
+            if brief {
+                let (done, rest): (Vec<_>, Vec<_>) = results
+                    .iter()
+                    .partition(|r| matches!(r.status, Outcome::Applied));
+                if !done.is_empty() {
+                    println!(
+                        "applied {} item(s) (staged {} path(s); not committed)",
+                        done.len(),
+                        done.iter().map(|r| r.staged.len()).sum::<usize>()
+                    );
+                }
+                print_capped(&rest, "", |r| {
+                    format!(
+                        "{}: {}",
+                        r.summary,
+                        r.message.as_deref().unwrap_or("not applied")
+                    )
+                });
+            } else {
+                print_results(&results);
+            }
+            skipped_out(skipped);
         }
         return Ok(results_exit(&results));
     }
@@ -182,6 +296,10 @@ fn submit_with(
     let added = pending::add(store, &lock, items, &stale)?;
     if json {
         print_json(json!({"dry_run": false, "added": added, "skipped": skipped}))?;
+    } else if brief {
+        println!("Added {} pending item(s).", added.len());
+        skipped_out(skipped);
+        println!("Review with `dw pending list`, apply with `dw pending apply --all`.");
     } else {
         for a in &added {
             println!(
@@ -228,6 +346,7 @@ pub fn import_cmd(
     apply: bool,
     dry_run: bool,
     json: bool,
+    verbose: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let requester = pending::requester(store);
@@ -235,17 +354,28 @@ pub fn import_cmd(
     let label = p.source.label();
     let extra =
         json!({"source": p.source, "label": label, "listed": p.listed, "grouping": p.grouping});
+    let brief = !verbose;
     if p.planned.items.is_empty() {
+        let skipped = &p.planned.skipped;
+        let all_tracked =
+            !skipped.is_empty() && skipped.iter().all(|s| is_already_tracked(&s.reason));
         if json {
             print_json_with(
-                json!({"dry_run": dry_run, "items": [], "skipped": p.planned.skipped}),
+                json!({"dry_run": dry_run, "items": [], "skipped": skipped}),
                 Some(&extra),
             )?;
+        } else if brief {
+            println!("{label}: nothing to import ({} listed path(s)).", p.listed);
+            print_skipped_brief(store, skipped);
         } else {
             println!("{label}: nothing to import ({} listed path(s)).", p.listed);
-            print_skipped(&p.planned.skipped);
+            print_skipped(skipped);
         }
-        return Ok(ExitCode::from(Kind::Error.code()));
+        return Ok(if all_tracked {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(Kind::Error.code())
+        });
     }
     if !json {
         let g = &p.grouping;
@@ -259,14 +389,24 @@ pub fn import_cmd(
         if dry_run {
             if !g.folders.is_empty() {
                 println!("Tracked folders:");
-                for f in &g.folders {
-                    println!("  {} ({} file(s))", f.path, f.files);
+                if brief {
+                    print_capped(&g.folders, "  ", |f| {
+                        format!("{} ({} file(s))", f.path, f.files)
+                    });
+                } else {
+                    for f in &g.folders {
+                        println!("  {} ({} file(s))", f.path, f.files);
+                    }
                 }
             }
             if !g.files.is_empty() {
                 println!("Single files:");
-                for f in &g.files {
-                    println!("  {f}");
+                if brief {
+                    print_capped(&g.files, "  ", |f| f.clone());
+                } else {
+                    for f in &g.files {
+                        println!("  {f}");
+                    }
                 }
             }
             println!();
@@ -276,7 +416,10 @@ pub fn import_cmd(
         store,
         p.planned.items,
         &p.planned.skipped,
-        Some(&extra),
+        Extras {
+            json: Some(&extra),
+            brief,
+        },
         apply,
         dry_run,
         json,
@@ -985,6 +1128,23 @@ pub fn undo_cmd(store: &Store, dry_run: bool, json: bool) -> Result<ExitCode> {
         println!("{verb}: {}", done.summary);
         for e in &done.effects {
             println!("  {e}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn undo_list(store: &Store, json: bool) -> Result<ExitCode> {
+    require_initialised(store)?;
+    let mut entries = crate::undo::list(store);
+    entries.reverse();
+    if json {
+        print_json(&json!({"journal": entries}))?;
+    } else if entries.is_empty() {
+        println!("The journal is empty: there is nothing to undo.");
+    } else {
+        println!("Journal, newest first (`dw undo` takes back the first):");
+        for e in &entries {
+            println!("  {}  {:<8} {}", e.created, e.actor, e.summary);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1747,12 +1907,25 @@ pub fn sync_cmd(
     }
     let pulled = sync::pull(store, &opts)?;
     let mut plan = sync::plan(store, &opts, Some(pulled), push)?;
+    if tty && !agent && plan.stop.is_none() && !plan.vault_locked.is_empty() {
+        println!(
+            "{} need the vault, which is locked.",
+            plan.vault_locked.join(", ")
+        );
+        if unlock_for_sync(store) {
+            plan = sync::plan(store, &opts, Some(plan.pull.clone()), push)?;
+        } else {
+            println!("Going on without them: they are skipped and sync exits 4.");
+        }
+    }
     if !json {
         plan.lines().iter().for_each(|l| println!("{l}"));
     }
     loop {
         // A known stop with nothing to apply first needs no question: it stops at once.
-        let work = !plan.apply.is_empty() || (plan.stop.is_none() && !plan.is_empty());
+        let work = !plan.apply.is_empty()
+            || (plan.stop.is_none()
+                && (plan.remote.is_none() || plan.message.is_some() || plan.push_commits > 0));
         if !tty || yes || agent || !work {
             break;
         }
@@ -1782,11 +1955,37 @@ pub fn sync_cmd(
         if let Some(s) = &done.stop {
             eprintln!("sync stopped: {}", s.message.trim_end());
         }
+        if let Some(v) = done.vault_summary() {
+            eprintln!("{v}");
+        }
     }
-    Ok(done
-        .stop
-        .as_ref()
-        .map_or(ExitCode::SUCCESS, |s| ExitCode::from(s.code)))
+    Ok(ExitCode::from(done.code()))
+}
+
+/// Ask for the vault passphrase inside `dw sync`, up to three times. False when
+/// it is not given (left empty, cancelled or wrong three times).
+fn unlock_for_sync(store: &Store) -> bool {
+    use crate::vault::{self, Prompt};
+    for _ in 0..3 {
+        let Ok(pass) = vault::read_secret(
+            store,
+            Prompt::Passphrase,
+            "Vault passphrase (empty skips those files)",
+        ) else {
+            return false;
+        };
+        if pass.is_empty() {
+            return false;
+        }
+        match vault::unlock(store, &pass) {
+            Ok(()) => {
+                println!("Vault unlocked.");
+                return true;
+            }
+            Err(e) => eprintln!("{e:#}"),
+        }
+    }
+    false
 }
 
 // ---- assignments and machines -------------------------------------------------

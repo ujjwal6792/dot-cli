@@ -146,8 +146,41 @@ fn undo_walks_back_stage_track_commit_and_discard_in_order() {
     // discard: the edit comes back from its snapshot.
     t.dw_ok(&["discard", ".a", "--yes"]);
     assert_eq!(read(&t, ".a"), "one\n");
-    t.dw_ok(&["undo"]);
+    let out = t.dw_ok(&["undo"]);
     assert_eq!(read(&t, ".a"), "two\n");
+    assert!(
+        out.contains("dw snapshot restore"),
+        "names its snapshot: {out}"
+    );
+}
+
+#[test]
+fn undo_of_a_discard_keeps_a_newer_home_edit() {
+    let t = setup();
+    write(&t, ".a", "two\n");
+    t.dw_ok(&["discard", ".a", "--yes"]);
+    write(&t, ".a", "one\nnewer line\n");
+    t.dw_ok(&["stage", ".a"]);
+    let out = t.dw_ok(&["undo"]);
+    assert!(out.contains("undid: stage ~/.a\n"), "{out}");
+    let r = dw(&t, &["undo"]);
+    assert_eq!(r.code, 7, "{}{}", r.out, r.err);
+    assert!(r.err.contains("dw snapshot restore"), "{}", r.err);
+    assert_eq!(read(&t, ".a"), "one\nnewer line\n");
+}
+
+#[test]
+fn undo_list_shows_the_journal_and_snapshot_alone_lists() {
+    let t = setup();
+    write(&t, ".a", "two\n");
+    t.dw_ok(&["discard", ".a", "--yes"]);
+    assert!(
+        t.dw_ok(&["undo", "--list"]).contains("discard ~/.a"),
+        "the journal names the discard"
+    );
+    let snapshots = t.dw_ok(&["snapshot"]);
+    assert_eq!(snapshots, t.dw_ok(&["snapshot", "list"]));
+    assert!(snapshots.contains(".a"), "{snapshots}");
 }
 
 #[test]

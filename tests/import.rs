@@ -118,7 +118,10 @@ fn import_from_a_bare_repo_groups_skips_and_leaves_it_untouched() {
     let before = common::snapshot(&bare);
     let mut outputs = String::new();
 
-    let r = dw(&t, &["import", "--bare", "~/.cfg", "--dry-run"]);
+    let r = dw(
+        &t,
+        &["import", "--bare", "~/.cfg", "--dry-run", "--verbose"],
+    );
     outputs += &(r.out.clone() + &r.err);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     for line in [
@@ -203,7 +206,7 @@ fn import_reads_a_path_list_from_stdin() {
     let r = run(
         &t,
         false,
-        &["import", "--from-file", "-", "--dry-run"],
+        &["import", "--from-file", "-", "--dry-run", "--verbose"],
         Some(list),
     );
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
@@ -232,7 +235,7 @@ fn nothing_to_import_exits_1() {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
     write(&t, "list.txt", ".missing\n");
-    let r = dw(&t, &["import", "--from-file", "list.txt"]);
+    let r = dw(&t, &["import", "--from-file", "list.txt", "--verbose"]);
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
     assert!(
         r.out.contains("~/.missing: ~/.missing does not exist"),
@@ -339,4 +342,97 @@ fn with_an_unlocked_vault_import_moves_secrets_to_it() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A path list of 300 paths: 100 plain files (not collapsing into a folder),
+/// 100 missing, 100 flagged secrets. Written to `list.txt`.
+fn large_list(t: &TestEnv, with_noise: bool) -> usize {
+    let mut list = String::new();
+    write(t, "plain/unlisted.txt", "not listed\n");
+    for n in 0..100 {
+        write(t, &format!("plain/f{n:03}.txt"), "x\n");
+        list += &format!("plain/f{n:03}.txt\n");
+    }
+    if with_noise {
+        for n in 0..100 {
+            list += &format!("gone/m{n:03}\n");
+            let body = format!("github.com:\n    oauth_token: {TOKEN}\n");
+            write(t, &format!("sec/s{n:03}/hosts.yml"), &body);
+            write(t, &format!("sec/s{n:03}/other.txt"), "unlisted\n");
+            list += &format!("sec/s{n:03}/hosts.yml\n");
+        }
+    } else {
+        for n in 100..300 {
+            write(t, &format!("plain/f{n:03}.txt"), "x\n");
+            list += &format!("plain/f{n:03}.txt\n");
+        }
+    }
+    write(t, "list.txt", &list);
+    list.lines().count()
+}
+
+#[test]
+fn a_large_import_prints_capped_lists_and_skips_grouped_by_reason() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    assert_eq!(large_list(&t, true), 300);
+    let r = dw(&t, &["import", "--from-file", "list.txt", "--dry-run"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(r.out.lines().count() < 40, "{}", r.out);
+    for part in [
+        "300 listed path(s)",
+        "… and 92 more",
+        "Skipped: does not exist (100):",
+    ] {
+        assert!(r.out.contains(part), "missing {part:?} in\n{}", r.out);
+    }
+    assert!(r.out.contains("(100):"), "grouped with a count\n{}", r.out);
+    assert_eq!(r.out.matches("does not exist").count(), 1, "{}", r.out);
+    assert!(
+        r.out.contains("dw vault init"),
+        "vault-first hint\n{}",
+        r.out
+    );
+    assert_eq!(r.out.matches("dw vault init").count(), 1, "{}", r.out);
+}
+
+#[test]
+fn a_second_import_of_300_tracked_paths_is_one_line_and_exits_0() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    assert_eq!(large_list(&t, false), 300);
+    let r = dw(&t, &["import", "--from-file", "list.txt", "--apply"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(r.out.lines().count() < 40, "{}", r.out);
+    let r = dw(&t, &["import", "--from-file", "list.txt"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(r.out.lines().count() < 40, "{}", r.out);
+    assert!(r.out.contains("300 already tracked"), "{}", r.out);
+}
+
+#[test]
+fn verbose_import_lists_every_path_and_skip() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    large_list(&t, true);
+    let r = dw(
+        &t,
+        &[
+            "import",
+            "--from-file",
+            "list.txt",
+            "--dry-run",
+            "--verbose",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    for n in [0, 50, 99] {
+        assert!(r.out.contains(&format!("~/plain/f{n:03}.txt")), "{}", r.out);
+        assert!(
+            r.out.contains(&format!("~/gone/m{n:03} does not exist")),
+            "{}",
+            r.out
+        );
+    }
+    assert!(!r.out.contains("more"), "no capping\n{}", r.out);
 }

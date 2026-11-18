@@ -516,6 +516,13 @@ message is prefixed only while one of those paths is staged. The prefixed
 generated message is `Import from … at …`, a blank line, then the usual sync
 line.
 
+Output (T25): lists print at most 8 entries, then "… and N more"; skips are
+grouped under one heading per reason with a count; already tracked files are one
+line ("N already tracked") and a run in which every path is already tracked exits
+0; when secrets were skipped and there is no vault, one hint says to run
+`dw vault init` and import again. `--verbose` prints every path, item and skip;
+`--json` is never capped.
+
 ## 6. Git
 
 Covered in CLI and TUI: fetch, pull (fast-forward when possible; otherwise rebase
