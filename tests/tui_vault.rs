@@ -187,8 +187,9 @@ fn space_shows_the_selected_secret_only_until_the_selection_moves() {
     tui.press_key(KeyCode::Enter);
     let s = tui.screen();
     assert!(!s.contains(VALUE), "unlocked but masked: {s}");
-    assert!(s.contains("Space show/hide"), "key hint: {s}");
     tui.press(' ');
+    let s = tui.screen();
+    assert!(s.contains("Space show"), "key hint in the footer: {s}");
     assert_eq!(tui.screen().matches(VALUE).count(), 1, "one row shown");
     tui.press('j');
     assert!(!tui.screen().contains(VALUE), "hidden after moving");

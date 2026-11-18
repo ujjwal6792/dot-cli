@@ -114,7 +114,7 @@ fn eighty_by_twenty_four_shows_all_panels_the_main_view_and_pending() {
         ".config/",
         "Projects/",
         ".zshrc",
-        "q quit",
+        "? help",
     ] {
         assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
     }
@@ -191,9 +191,10 @@ fn arrow_and_vim_keys_move_the_selection() {
     }
     drive(&mut app, &rx);
     app.handle_event(ch('?'));
+    app.handle_event(key(KeyCode::PageDown));
     let screen = render(&mut app, 80, 24);
     assert!(
-        screen.contains("first / last item") && screen.contains("< / >"),
+        screen.contains("first: Select the first entry") && screen.contains("< / Home"),
         "{screen}"
     );
 }
@@ -281,7 +282,7 @@ fn help_overlay_opens_and_closes() {
     app.handle_event(ch('?'));
     let screen = render(&mut app, 80, 24);
     assert!(
-        screen.contains("Help (Esc to close)") && screen.contains("show or hide items"),
+        screen.contains(" Help ") && screen.contains("show hidden: Show or hide"),
         "{screen}"
     );
     app.handle_event(key(KeyCode::Esc));

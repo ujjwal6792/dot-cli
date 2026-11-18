@@ -9,6 +9,7 @@ use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 
+use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
 use super::jobs::{
@@ -497,6 +498,38 @@ pub enum Dialog {
     },
 }
 
+impl Dialog {
+    /// The action table of this dialog.
+    pub fn scope(&self) -> Scope {
+        match self {
+            Dialog::GitCreate(_) => Scope::NewBranch,
+            Dialog::RemoteAdd { url: None, .. } => Scope::RemoteName,
+            Dialog::RemoteAdd { .. } => Scope::RemoteUrl,
+            Dialog::GitConfirm { .. } => Scope::GitConfirm,
+            Dialog::Review(_) => Scope::Review,
+            Dialog::Result(_) => Scope::Result,
+            Dialog::Commit(_) => Scope::Commit,
+            Dialog::ConfirmDiscard(_) => Scope::ConfirmDiscard,
+            Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
+            Dialog::ConfirmPush => Scope::ConfirmPush,
+            Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
+            Dialog::Sync(_) => Scope::Sync,
+            Dialog::SyncUnlock { .. } => Scope::SyncUnlock,
+            Dialog::ConfirmRevert(_) => Scope::ConfirmRevert,
+            Dialog::Assign(e) if e.variant => Scope::Variant,
+            Dialog::Assign(_) => Scope::Assign,
+            Dialog::Details { .. } => Scope::Details,
+        }
+    }
+}
+
+/// The `x` menu: the actions of `scope`, one selected.
+#[derive(Debug)]
+pub struct Menu {
+    pub scope: Scope,
+    pub cursor: usize,
+}
+
 #[derive(Debug)]
 pub enum Load<T> {
     Loading,
@@ -527,6 +560,10 @@ pub struct App {
     jobs: Jobs,
     pub focus: Panel,
     pub show_help: bool,
+    /// First line of help shown; bounded when drawn.
+    pub help_scroll: u16,
+    /// The `x` menu of the focused panel's actions, open while `Some`.
+    pub menu: Option<Menu>,
     pub quit: bool,
     pub files: FilesState,
     pub status: Load<Status>,
@@ -593,6 +630,8 @@ impl App {
             jobs: Jobs::new(tx),
             focus: Panel::Files,
             show_help: false,
+            help_scroll: 0,
+            menu: None,
             quit: false,
             files: FilesState::new(root),
             status: Load::Loading,
@@ -1073,23 +1112,26 @@ impl App {
         pending::marks(&self.pending)
     }
 
-    fn dialog_key(&mut self, key: KeyEvent) {
-        match self.dialog.take() {
-            Some(Dialog::Review(mut r)) => {
-                match key.code {
-                    KeyCode::Esc => return,
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        r.cursor = (r.cursor + 1).min(r.items.len().saturating_sub(1));
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => r.cursor = r.cursor.saturating_sub(1),
-                    KeyCode::Char(' ') => {
+    /// An action of the open dialog; false when the dialog has no such action.
+    fn dialog_act(&mut self, act: Act) -> bool {
+        let Some(dialog) = self.dialog.take() else {
+            return false;
+        };
+        let mut handled = true;
+        match dialog {
+            Dialog::Review(mut r) => {
+                match act {
+                    Act::Cancel => return true,
+                    Act::Down => r.cursor = (r.cursor + 1).min(r.items.len().saturating_sub(1)),
+                    Act::Up => r.cursor = r.cursor.saturating_sub(1),
+                    Act::Check => {
                         if let Some(id) = r.items.get(r.cursor).and_then(|i| i.id)
                             && !self.unchecked.remove(&id)
                         {
                             self.unchecked.insert(id);
                         }
                     }
-                    KeyCode::Enter => {
+                    Act::Apply => {
                         let ids: Vec<u64> = r
                             .items
                             .iter()
@@ -1099,223 +1141,260 @@ impl App {
                         if ids.is_empty() {
                             self.message = Some("no pending items checked".into());
                         } else {
-                            return self.request_action(ActionReq::Apply(ids));
+                            self.request_action(ActionReq::Apply(ids));
+                            return true;
                         }
                     }
-                    _ => {}
+                    _ => handled = false,
                 }
                 self.dialog = Some(Dialog::Review(r));
             }
-            Some(Dialog::Commit(mut b)) => {
-                let m = key.modifiers;
-                match key.code {
-                    KeyCode::Esc => return,
-                    KeyCode::Enter if m.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
-                        b.text.push('\n')
-                    }
-                    KeyCode::Char('j') if m.contains(KeyModifiers::CONTROL) => b.text.push('\n'),
-                    KeyCode::Enter if b.text.trim().is_empty() => {
+            Dialog::Commit(mut b) => {
+                match act {
+                    Act::Cancel => return true,
+                    Act::NewLine => b.text.push('\n'),
+                    Act::Submit if b.text.trim().is_empty() => {
                         self.message = Some("the commit message is empty".into())
                     }
-                    KeyCode::Enter => {
-                        return self.request_action(ActionReq::Commit {
+                    Act::Submit => {
+                        self.request_action(ActionReq::Commit {
                             message: b.text.trim().to_string(),
                             amend: b.amend,
                         });
+                        return true;
                     }
-                    KeyCode::Backspace => {
+                    Act::DeleteChar => {
                         b.text.pop();
                     }
-                    KeyCode::Char(c)
-                        if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                    {
-                        b.text.push(c)
-                    }
-                    _ => {}
+                    _ => handled = false,
                 }
                 self.dialog = Some(Dialog::Commit(b));
             }
-            Some(Dialog::ConfirmDiscard(paths)) => match key.code {
-                KeyCode::Char('y') => self.request_action(ActionReq::Discard(paths)),
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::ConfirmDiscard(paths)),
+            Dialog::ConfirmDiscard(paths) => match act {
+                Act::Yes => self.request_action(ActionReq::Discard(paths)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmDiscard(paths))
+                }
             },
-            Some(Dialog::ConfirmApply { sel, replaced }) => match key.code {
-                KeyCode::Char('y') => self.request_action(ActionReq::ApplyIncoming(sel)),
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::ConfirmApply { sel, replaced }),
+            Dialog::ConfirmApply { sel, replaced } => match act {
+                Act::Yes => self.request_action(ActionReq::ApplyIncoming(sel)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmApply { sel, replaced })
+                }
             },
-            Some(Dialog::Sync(plan)) => match key.code {
-                KeyCode::Char('y') => self.request_action(ActionReq::Sync(plan)),
-                KeyCode::Char('u') if !plan.vault_locked.is_empty() => {
+            Dialog::Sync(plan) => match act {
+                Act::Yes => self.request_action(ActionReq::Sync(plan)),
+                Act::Unlock if !plan.vault_locked.is_empty() => {
                     self.dialog = Some(Dialog::SyncUnlock {
                         plan,
                         text: String::new(),
                     })
                 }
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::Sync(plan)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::Sync(plan))
+                }
             },
-            Some(Dialog::SyncUnlock { plan, mut text }) => match key.code {
-                KeyCode::Esc => self.dialog = Some(Dialog::Sync(plan)),
-                KeyCode::Enter => self.request_action(ActionReq::SyncUnlock(plan, Secret(text))),
-                KeyCode::Backspace => {
+            Dialog::SyncUnlock { plan, mut text } => match act {
+                Act::Cancel => self.dialog = Some(Dialog::Sync(plan)),
+                Act::Submit => self.request_action(ActionReq::SyncUnlock(plan, Secret(text))),
+                Act::DeleteChar => {
                     text.pop();
                     self.dialog = Some(Dialog::SyncUnlock { plan, text });
                 }
-                KeyCode::Char(c) => {
-                    text.push(c);
-                    self.dialog = Some(Dialog::SyncUnlock { plan, text });
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::SyncUnlock { plan, text })
                 }
-                _ => self.dialog = Some(Dialog::SyncUnlock { plan, text }),
             },
-            Some(Dialog::ConfirmPush) => match key.code {
-                KeyCode::Char('y') => self.request_action(ActionReq::Push),
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::ConfirmPush),
+            Dialog::ConfirmPush => match act {
+                Act::Yes => self.request_action(ActionReq::Push),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmPush)
+                }
             },
-            Some(Dialog::GitCreate(mut name)) => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter => self.git_preview(GitOp::Create(name)),
-                KeyCode::Backspace => {
+            Dialog::GitCreate(mut name) => match act {
+                Act::Cancel => {}
+                Act::Submit => self.git_preview(GitOp::Create(name)),
+                Act::DeleteChar => {
                     name.pop();
                     self.dialog = Some(Dialog::GitCreate(name));
                 }
-                KeyCode::Char(c) => {
-                    name.push(c);
-                    self.dialog = Some(Dialog::GitCreate(name));
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::GitCreate(name))
                 }
-                _ => self.dialog = Some(Dialog::GitCreate(name)),
             },
-            Some(Dialog::RemoteAdd {
+            Dialog::RemoteAdd {
                 mut name,
                 url: None,
-            }) => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter if name.is_empty() => {
+            } => match act {
+                Act::Cancel => {}
+                Act::Submit if name.is_empty() => {
                     self.message = Some("type a name for the remote".into());
                     self.dialog = Some(Dialog::RemoteAdd { name, url: None });
                 }
-                KeyCode::Enter => {
+                Act::Submit => {
                     self.dialog = Some(Dialog::RemoteAdd {
                         name,
                         url: Some(String::new()),
                     })
                 }
-                KeyCode::Backspace => {
+                Act::DeleteChar => {
                     name.pop();
                     self.dialog = Some(Dialog::RemoteAdd { name, url: None });
                 }
-                KeyCode::Char(c) if !c.is_whitespace() => {
-                    name.push(c);
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None });
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::RemoteAdd { name, url: None })
                 }
-                _ => self.dialog = Some(Dialog::RemoteAdd { name, url: None }),
             },
-            Some(Dialog::RemoteAdd {
+            Dialog::RemoteAdd {
                 name,
                 url: Some(mut url),
-            }) => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter if url.trim().is_empty() => {
+            } => match act {
+                Act::Cancel => {}
+                Act::Submit if url.trim().is_empty() => {
                     self.message = Some(format!("type the URL of {name}"));
                     self.dialog = Some(Dialog::RemoteAdd {
                         name,
                         url: Some(url),
                     });
                 }
-                KeyCode::Enter => self.git_preview(GitOp::RemoteAdd(name, url.trim().to_string())),
-                KeyCode::Backspace => {
+                Act::Submit => self.git_preview(GitOp::RemoteAdd(name, url.trim().to_string())),
+                Act::DeleteChar => {
                     url.pop();
                     self.dialog = Some(Dialog::RemoteAdd {
                         name,
                         url: Some(url),
                     });
                 }
-                KeyCode::Char(c) => {
-                    url.push(c);
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(url),
-                    });
-                }
                 _ => {
+                    handled = false;
                     self.dialog = Some(Dialog::RemoteAdd {
                         name,
                         url: Some(url),
                     })
                 }
             },
-            Some(Dialog::GitConfirm { op, preview, guard }) => match key.code {
-                KeyCode::Char('y') => self.request_action(ActionReq::Git(op, guard)),
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::GitConfirm { op, preview, guard }),
+            Dialog::GitConfirm { op, preview, guard } => match act {
+                Act::Yes => self.request_action(ActionReq::Git(op, guard)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
+                }
             },
-            Some(Dialog::ConfirmRevert(hash)) => match key.code {
-                KeyCode::Char('y') => self.request_action(ActionReq::Revert(hash)),
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::ConfirmRevert(hash)),
+            Dialog::ConfirmRevert(hash) => match act {
+                Act::Yes => self.request_action(ActionReq::Revert(hash)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmRevert(hash))
+                }
             },
-            Some(Dialog::Assign(mut e)) if e.variant => {
+            Dialog::Assign(mut e) if e.variant => {
                 let last = e.rows.len().saturating_sub(1);
-                match key.code {
-                    KeyCode::Esc => return,
-                    KeyCode::Char('j') | KeyCode::Down => e.cursor = (e.cursor + 1).min(last),
-                    KeyCode::Char('k') | KeyCode::Up => e.cursor = e.cursor.saturating_sub(1),
-                    KeyCode::Enter => {
+                match act {
+                    Act::Cancel => return true,
+                    Act::Down => e.cursor = (e.cursor + 1).min(last),
+                    Act::Up => e.cursor = e.cursor.saturating_sub(1),
+                    Act::Submit => {
                         if let Some(r) = e.rows.get(e.cursor) {
-                            return self.request_action(ActionReq::Variant(
+                            self.request_action(ActionReq::Variant(
                                 e.paths[0].clone(),
                                 r.target.clone(),
                             ));
+                            return true;
                         }
                     }
-                    _ => {}
+                    _ => handled = false,
                 }
                 self.dialog = Some(Dialog::Assign(e));
             }
-            Some(Dialog::Assign(mut e)) => {
+            Dialog::Assign(mut e) => {
                 let last = e.rows.len().saturating_sub(1);
-                match key.code {
-                    KeyCode::Esc => return,
-                    KeyCode::Char('j') | KeyCode::Down => e.cursor = (e.cursor + 1).min(last),
-                    KeyCode::Char('k') | KeyCode::Up => e.cursor = e.cursor.saturating_sub(1),
-                    KeyCode::Char(' ') => e.cycle(),
-                    KeyCode::Char(c @ ('i' | 'x' | '-')) => {
+                match act {
+                    Act::Cancel => return true,
+                    Act::Down => e.cursor = (e.cursor + 1).min(last),
+                    Act::Up => e.cursor = e.cursor.saturating_sub(1),
+                    Act::Cycle => e.cycle(),
+                    Act::Include | Act::Exclude | Act::Unset => {
                         if let Some(r) = e.rows.get_mut(e.cursor) {
-                            r.state = match c {
-                                'i' => Tri::Include,
-                                'x' => Tri::Exclude,
+                            r.state = match act {
+                                Act::Include => Tri::Include,
+                                Act::Exclude => Tri::Exclude,
                                 _ => Tri::None,
                             };
                         }
                     }
-                    KeyCode::Enter => {
+                    Act::Submit => {
                         let edits = e.edits();
                         if edits.is_empty() {
                             self.message = Some("no changes to the assignment".into());
-                            self.dialog = Some(Dialog::Assign(e));
-                            return;
+                        } else {
+                            self.request_action(ActionReq::Assign(e.paths, edits));
+                            return true;
                         }
-                        return self.request_action(ActionReq::Assign(e.paths, edits));
                     }
-                    _ => {}
+                    _ => handled = false,
                 }
                 self.dialog = Some(Dialog::Assign(e));
             }
-            Some(Dialog::Details { text, scroll }) => {
+            Dialog::Details { text, scroll } => {
                 let last = text.lines().count().saturating_sub(1) as u16;
-                let scroll = match key.code {
-                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => return,
-                    KeyCode::Char('j') | KeyCode::Down => (scroll + 1).min(last),
-                    KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-                    KeyCode::PageDown => (scroll + 10).min(last),
-                    KeyCode::PageUp => scroll.saturating_sub(10),
-                    _ => scroll,
+                let scroll = match act {
+                    Act::Close => return true,
+                    Act::Down => (scroll + 1).min(last),
+                    Act::Up => scroll.saturating_sub(1),
+                    Act::PageDown => (scroll + 10).min(last),
+                    Act::PageUp => scroll.saturating_sub(10),
+                    _ => {
+                        handled = false;
+                        scroll
+                    }
                 };
                 self.dialog = Some(Dialog::Details { text, scroll });
             }
-            Some(Dialog::Result(_)) | None => {}
+            Dialog::Result(results) => match act {
+                Act::Close => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::Result(results))
+                }
+            },
+        }
+        handled
+    }
+
+    /// A character typed into the open text field, if any.
+    fn type_char(&mut self, key: KeyEvent) {
+        let KeyCode::Char(c) = key.code else { return };
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return;
+        }
+        match (&mut self.dialog, &mut self.values) {
+            (Some(Dialog::Commit(b)), _) => b.text.push(c),
+            (Some(Dialog::SyncUnlock { text, .. }), _) => text.push(c),
+            (Some(Dialog::GitCreate(name)), _) => name.push(c),
+            (Some(Dialog::RemoteAdd { name, url: None }), _) if !c.is_whitespace() => name.push(c),
+            (Some(Dialog::RemoteAdd { url: Some(url), .. }), _) => url.push(c),
+            (None, Some(ValuesScreen { input: Some(i), .. }))
+                if self.conflict.is_none() && self.staging.is_none() && !self.show_help =>
+            {
+                i.text.push(c)
+            }
+            _ => {}
         }
     }
 
@@ -1380,25 +1459,23 @@ impl App {
         self.dialog = Some(Dialog::Assign(editor));
     }
 
-    fn machines_key(&mut self, key: KeyEvent) {
+    fn machines_act(&mut self, act: Act) -> bool {
         let n = self.machine_count();
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+        match act {
+            Act::Down => {
                 self.machines_selected = (self.machines_selected + 1).min(n.saturating_sub(1));
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            Act::Up => {
                 self.machines_selected = self.machines_selected.saturating_sub(1);
             }
-            KeyCode::Char('h') | KeyCode::Left => self.focus = self.focus.shifted(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.focus = self.focus.shifted(1),
-            KeyCode::Enter => {
+            Act::Preview => {
                 let Some(name) = self
                     .registry
                     .as_ref()
                     .and_then(|r| r.machines.get(self.machines_selected))
                     .map(|l| l.machine.name.clone())
                 else {
-                    return;
+                    return true;
                 };
                 self.machine_preview = Some((name.clone(), Load::Loading));
                 let store = Arc::clone(&self.store);
@@ -1416,8 +1493,9 @@ impl App {
                     Payload::MachinePreview { name, text }
                 });
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// Changes shown in the active tab.
@@ -1472,39 +1550,43 @@ impl App {
         });
     }
 
-    fn changes_key(&mut self, key: KeyEvent) {
+    fn changes_act(&mut self, act: Act) -> bool {
         let rows = self.change_rows().len();
         let before = (self.changes_tab, self.changes_selected);
         let tab = self.changes_tab;
         let selected = self.selected_change().cloned();
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+        match act {
+            Act::Down => {
                 self.changes_selected = (self.changes_selected + 1).min(rows.saturating_sub(1));
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            Act::Up => {
                 self.changes_selected = self.changes_selected.saturating_sub(1);
             }
-            KeyCode::Char('[') => {
+            Act::PrevTab => {
                 self.changes_tab = (tab + TABS.len() - 1) % TABS.len();
                 self.changes_selected = 0;
             }
-            KeyCode::Char(']') => {
+            Act::NextTab => {
                 self.changes_tab = (tab + 1) % TABS.len();
                 self.changes_selected = 0;
             }
-            KeyCode::Char('h') | KeyCode::Left => self.focus = self.focus.shifted(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.focus = self.focus.shifted(1),
-            KeyCode::Char('H') => {
+            Act::History => {
                 if let Some(c) = selected {
-                    return self.open_history(c.path);
+                    self.open_history(c.path);
                 }
+                return true;
             }
-            KeyCode::Enter if tab == 2 => {
+            Act::Apply => {
                 if let Some(c) = selected {
                     self.apply_preview(Some(vec![c.path]));
                 }
             }
-            KeyCode::Enter if tab == 3 => {
+            Act::ApplyAll => {
+                if rows > 0 {
+                    self.apply_preview(None)
+                }
+            }
+            Act::Resolve => {
                 if let Some(c) = selected {
                     if c.kind == "restore" {
                         self.message = Some("Historical restore collides or is stale: clear with `dw restore --clear PATH`, preserve edits and re-plan".into());
@@ -1513,31 +1595,28 @@ impl App {
                     }
                 }
             }
-            KeyCode::Enter => match selected {
+            Act::Lines => match selected {
                 Some(c) if c.kind == "repo" => {
                     self.message = Some("repository files are staged and unstaged whole".into())
                 }
                 Some(c) => self.open_staging(c.path, tab == 1),
                 None => {}
             },
-            KeyCode::Char(' ') => match (tab, selected) {
-                (0, Some(c)) => self.request_action(ActionReq::Stage(Some(vec![c.path]))),
-                (1, Some(c)) if c.kind == "repo" => {
+            Act::Stage => {
+                if let Some(c) = selected {
+                    self.request_action(ActionReq::Stage(Some(vec![c.path])))
+                }
+            }
+            Act::Unstage => match selected {
+                Some(c) if c.kind == "repo" => {
                     self.message = Some("repository files are unstaged together: press a".into())
                 }
-                (1, Some(c)) => self.request_action(ActionReq::Unstage(Some(vec![c.path]))),
-                (2, Some(c)) => self.apply_preview(Some(vec![c.path])),
-                (3, Some(_)) => self.message = Some(CONFLICT_BLOCKED.into()),
-                _ => {}
+                Some(c) => self.request_action(ActionReq::Unstage(Some(vec![c.path]))),
+                None => {}
             },
-            KeyCode::Char('a') => match tab {
-                0 => self.request_action(ActionReq::Stage(None)),
-                1 => self.request_action(ActionReq::Unstage(None)),
-                2 if rows > 0 => self.apply_preview(None),
-                2 => {}
-                _ => self.message = Some(CONFLICT_BLOCKED.into()),
-            },
-            KeyCode::Char('c') => {
+            Act::StageAll => self.request_action(ActionReq::Stage(None)),
+            Act::UnstageAll => self.request_action(ActionReq::Unstage(None)),
+            Act::Commit => {
                 if self.change_counts()[1] == 0 {
                     self.message = Some("nothing is staged".into());
                 } else {
@@ -1547,17 +1626,17 @@ impl App {
                     }));
                 }
             }
-            KeyCode::Char('A') => self.request_action(ActionReq::LoadAmend),
-            KeyCode::Char('t') => match selected {
+            Act::Amend => self.request_action(ActionReq::LoadAmend),
+            Act::Variant => match selected {
                 Some(c) if c.kind != "repo" => self.open_variant_picker(c.path),
                 _ => {}
             },
-            KeyCode::Char('m') => match selected {
+            Act::Assign => match selected {
                 Some(c) if c.kind != "repo" => self.open_assign_editor(vec![c.path]),
                 Some(_) => self.message = Some("repository files have no assignment".into()),
                 None => {}
             },
-            KeyCode::Char('d') => match selected {
+            Act::Discard => match selected {
                 Some(c) if c.state == State::Local => {
                     self.dialog = Some(Dialog::ConfirmDiscard(vec![c.path]))
                 }
@@ -1567,11 +1646,12 @@ impl App {
                 Some(_) => self.message = Some("only local changes can be discarded".into()),
                 None => {}
             },
-            _ => {}
+            _ => return false,
         }
         if (self.changes_tab, self.changes_selected) != before {
             self.request_diff();
         }
+        true
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -1586,75 +1666,173 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         self.message = None;
-        if self.dialog.is_some() {
-            return match key.code {
-                KeyCode::Char('c') if ctrl => self.quit = true,
-                _ => self.dialog_key(key),
-            };
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return self.quit = true;
         }
-        if self.conflict.is_some() {
-            return match key.code {
-                KeyCode::Char('c') if ctrl => self.quit = true,
-                _ => self.conflict_key(key),
-            };
-        }
-        if self.staging.is_some() {
-            return match key.code {
-                KeyCode::Char('c') if ctrl => self.quit = true,
-                _ => self.staging_key(key),
-            };
-        }
-        if self.values.is_some() {
-            return match key.code {
-                KeyCode::Char('c') if ctrl => self.quit = true,
-                _ => self.values_key(key),
-            };
-        }
-        match key.code {
-            KeyCode::Char('c') if ctrl => return self.quit = true,
-            KeyCode::Char('q') => return self.quit = true,
-            KeyCode::Char('?') => return self.show_help = !self.show_help,
-            KeyCode::Esc if self.show_help => return self.show_help = false,
-            _ if self.show_help => return,
-            KeyCode::Tab => return self.focus = self.focus.shifted(1),
-            KeyCode::BackTab => return self.focus = self.focus.shifted(-1),
-            KeyCode::Char(c @ '1'..='5') => {
-                self.focus = Panel::ALL[c as usize - '1' as usize];
-                return;
+        match actions::resolve(self.scope(), &key) {
+            Some((scope, act)) => {
+                self.act(scope, act);
             }
-            KeyCode::Char('0') => return self.focus = Panel::Pending,
-            KeyCode::Char('W') => return self.open_review(),
-            KeyCode::Char('V') => {
+            None => self.type_char(key),
+        }
+    }
+
+    /// The action table that takes keys now: the open dialog, the menu, help,
+    /// a full screen, or the focused panel (per tab).
+    pub fn scope(&self) -> Scope {
+        if let Some(d) = &self.dialog {
+            return d.scope();
+        }
+        if self.menu.is_some() {
+            return Scope::Menu;
+        }
+        if self.show_help {
+            return Scope::Help;
+        }
+        self.base_scope()
+    }
+
+    /// The scope under help and the menu: a full screen or the focused panel.
+    pub fn base_scope(&self) -> Scope {
+        if let Some(c) = &self.conflict {
+            return if c.confirm.is_some() {
+                Scope::ConflictConfirm
+            } else {
+                Scope::Conflict
+            };
+        }
+        if let Some(sc) = &self.staging {
+            return match sc.side {
+                crate::hunks::Side::Stage => Scope::Staging,
+                crate::hunks::Side::Unstage => Scope::Unstaging,
+            };
+        }
+        if let Some(v) = &self.values {
+            return if v.input.is_some() {
+                Scope::ValueInput
+            } else {
+                Scope::Values
+            };
+        }
+        match self.focus {
+            Panel::Status => Scope::Status,
+            Panel::Files => Scope::Files,
+            Panel::Changes => [
+                Scope::ChangesLocal,
+                Scope::ChangesStaged,
+                Scope::ChangesIncoming,
+                Scope::ChangesConflicts,
+            ][self.changes_tab.min(3)],
+            Panel::Git => match (self.git_tab, self.commit_level) {
+                (0, 2) => Scope::CommitDiff,
+                (0, 1) => Scope::CommitFiles,
+                (0, _) => Scope::Commits,
+                (1, _) => Scope::Branches,
+                (2, _) => Scope::Remotes,
+                _ => Scope::Stash,
+            },
+            Panel::Machines => Scope::Machines,
+            Panel::Pending => Scope::Pending,
+        }
+    }
+
+    /// Run an action of `scope` (from a key or the `x` menu). Panels and
+    /// screens fall back to the global actions. False when nothing handles it.
+    pub fn act(&mut self, scope: Scope, act: Act) -> bool {
+        let done = match scope {
+            Scope::Global | Scope::Status => false,
+            Scope::Files => self.files_act(act),
+            Scope::ChangesLocal
+            | Scope::ChangesStaged
+            | Scope::ChangesIncoming
+            | Scope::ChangesConflicts => self.changes_act(act),
+            Scope::Commits => self.commits_act(act),
+            Scope::CommitFiles => self.commit_files_act(act),
+            Scope::CommitDiff => self.commit_diff_act(act),
+            Scope::Branches | Scope::Remotes | Scope::Stash => self.git_list_act(act),
+            Scope::Machines => self.machines_act(act),
+            Scope::Pending => self.pending_act(act),
+            Scope::Values => self.values_act(act),
+            Scope::ValueInput => self.value_input_act(act),
+            Scope::Conflict | Scope::ConflictConfirm => self.conflict_act(act),
+            Scope::Staging | Scope::Unstaging => self.staging_act(act),
+            Scope::Help => self.help_act(act),
+            Scope::Menu => self.menu_act(act),
+            _ => self.dialog_act(act),
+        };
+        done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
+            && self.global_act(act))
+    }
+
+    fn global_act(&mut self, act: Act) -> bool {
+        match act {
+            Act::Quit => self.quit = true,
+            Act::Help => {
+                self.show_help = true;
+                self.help_scroll = 0;
+            }
+            Act::Menu => {
+                let scope = self.base_scope();
+                if scope.is_panel() {
+                    self.menu = Some(Menu { scope, cursor: 0 });
+                }
+            }
+            Act::NextPanel | Act::Right => self.focus = self.focus.shifted(1),
+            Act::PrevPanel | Act::Left => self.focus = self.focus.shifted(-1),
+            Act::Focus(p) => self.focus = p,
+            Act::Review => self.open_review(),
+            Act::Values => {
                 self.values = Some(ValuesScreen::default());
-                return self.reload_values();
+                self.reload_values();
             }
-            KeyCode::Char('f') => return self.request_action(ActionReq::Fetch),
-            KeyCode::Char('z') => return self.request_action(ActionReq::Undo),
-            KeyCode::Char('p') => return self.request_action(ActionReq::Pull),
-            KeyCode::Char('P') => return self.dialog = Some(Dialog::ConfirmPush),
-            KeyCode::Char('S') => return self.request_action(ActionReq::SyncPlan),
-            KeyCode::Char('r') if self.focus != Panel::Git => {
+            Act::Fetch => self.request_action(ActionReq::Fetch),
+            Act::Undo => self.request_action(ActionReq::Undo),
+            Act::Pull => self.request_action(ActionReq::Pull),
+            Act::Push => self.dialog = Some(Dialog::ConfirmPush),
+            Act::Sync => self.request_action(ActionReq::SyncPlan),
+            Act::Refresh => {
                 self.refresh_tracking();
                 self.refresh_hide();
                 self.refresh_status();
-                return self.reload_listing(None);
+                self.reload_listing(None);
             }
-            _ => {}
+            _ => return false,
         }
-        match self.focus {
-            Panel::Files => self.files_key(key),
-            Panel::Pending => self.pending_key(key),
-            Panel::Changes => self.changes_key(key),
-            Panel::Machines => self.machines_key(key),
-            Panel::Git => self.git_key(key),
-            _ => match key.code {
-                KeyCode::Char('h') | KeyCode::Left => self.focus = self.focus.shifted(-1),
-                KeyCode::Char('l') | KeyCode::Right => self.focus = self.focus.shifted(1),
-                _ => {}
-            },
+        true
+    }
+
+    fn help_act(&mut self, act: Act) -> bool {
+        match act {
+            Act::Close => self.show_help = false,
+            Act::Down => self.help_scroll = self.help_scroll.saturating_add(1),
+            Act::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+            Act::PageDown => self.help_scroll = self.help_scroll.saturating_add(10),
+            Act::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
+            _ => return false,
         }
+        true
+    }
+
+    fn menu_act(&mut self, act: Act) -> bool {
+        let Some(m) = &mut self.menu else {
+            return false;
+        };
+        let n = actions::menu(m.scope).len();
+        match act {
+            Act::Close => self.menu = None,
+            Act::Down => m.cursor = (m.cursor + 1).min(n.saturating_sub(1)),
+            Act::Up => m.cursor = m.cursor.saturating_sub(1),
+            Act::Run => {
+                let (scope, cursor) = (m.scope, m.cursor);
+                self.menu = None;
+                if let Some(a) = actions::menu(scope).get(cursor) {
+                    self.act(scope, a.act);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub fn take_handoff(&mut self) -> Option<Handoff> {
@@ -1768,139 +1946,136 @@ impl App {
             .min(last as u16);
     }
 
-    /// j/k/PgUp/PgDn/Home/End while the diff of a commit file has focus.
-    fn commit_diff_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => self.scroll_main(1),
-            KeyCode::Char('k') | KeyCode::Up => self.scroll_main(-1),
-            KeyCode::PageDown => self.scroll_main(10),
-            KeyCode::PageUp => self.scroll_main(-10),
-            KeyCode::Char('<') | KeyCode::Home => self.main_scroll = 0,
-            KeyCode::Char('>') | KeyCode::End => self.scroll_main(isize::MAX),
-            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => self.commit_level = 1,
-            _ => {}
+    /// The diff of a commit file has focus.
+    fn commit_diff_act(&mut self, act: Act) -> bool {
+        match act {
+            Act::Down => self.scroll_main(1),
+            Act::Up => self.scroll_main(-1),
+            Act::PageDown => self.scroll_main(10),
+            Act::PageUp => self.scroll_main(-10),
+            Act::First => self.main_scroll = 0,
+            Act::Last => self.scroll_main(isize::MAX),
+            Act::Back => self.commit_level = 1,
+            _ => return false,
         }
+        true
     }
 
-    /// j/k/Enter/Esc while the files of a commit have focus.
-    fn commit_files_key(&mut self, key: KeyEvent) {
+    /// The files of a commit have focus.
+    fn commit_files_act(&mut self, act: Act) -> bool {
         let last = self.commit_files.len().saturating_sub(1);
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+        match act {
+            Act::Down => {
                 self.commit_file_selected = (self.commit_file_selected + 1).min(last);
                 self.commit_diff();
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            Act::Up => {
                 self.commit_file_selected = self.commit_file_selected.saturating_sub(1);
                 self.commit_diff();
             }
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.commit_level = 2,
-            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => {
+            Act::Diff => self.commit_level = 2,
+            Act::Back => {
                 self.commit_level = 0;
                 self.commit_diff();
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
-    fn git_key(&mut self, key: KeyEvent) {
-        if self.git_tab == 0 && self.commit_level == 2 {
-            return self.commit_diff_key(key);
+    /// `[` / `]` on the Git panel.
+    fn git_tab_step(&mut self, act: Act) -> bool {
+        let n = GIT_TABS.len();
+        self.git_tab = match act {
+            Act::NextTab => (self.git_tab + 1) % n,
+            Act::PrevTab => (self.git_tab + n - 1) % n,
+            _ => return false,
+        };
+        self.git_selected = 0;
+        self.commit_diff();
+        true
+    }
+
+    /// Branches, Remotes and Stash tabs.
+    fn git_list_act(&mut self, act: Act) -> bool {
+        if self.git_tab_step(act) {
+            return true;
         }
-        if self.git_tab == 0 && self.commit_level == 1 {
-            return self.commit_files_key(key);
-        }
-        match key.code {
-            KeyCode::Char('[') | KeyCode::Char(']') => {
-                let n = GIT_TABS.len();
-                self.git_tab = (self.git_tab
-                    + if key.code == KeyCode::Char(']') {
-                        1
-                    } else {
-                        n - 1
-                    })
-                    % n;
-                self.git_selected = 0;
-                self.commit_diff();
-                return;
+        let n = match self.git_tab {
+            1 => self.branches.len(),
+            2 => self.remotes.len(),
+            _ => self.stashes.len(),
+        };
+        let branch = self.branches.get(self.git_selected).map(|b| b.name.clone());
+        let remote = self.remotes.get(self.git_selected).map(|r| r.name.clone());
+        let stash = self.stashes.get(self.git_selected).map(|s| s.id.clone());
+        match act {
+            Act::Down => self.git_selected = (self.git_selected + 1).min(n.saturating_sub(1)),
+            Act::Up => self.git_selected = self.git_selected.saturating_sub(1),
+            Act::NewBranch => self.dialog = Some(Dialog::GitCreate(String::new())),
+            Act::Switch => {
+                if let Some(b) = branch {
+                    self.git_preview(GitOp::Switch(b));
+                }
             }
-            KeyCode::Char('R') if self.git_tab == 0 => {
+            Act::Delete | Act::ForceDelete => {
+                if let Some(b) = branch {
+                    self.git_preview(GitOp::Delete(b, act == Act::ForceDelete));
+                }
+            }
+            Act::AddRemote => {
+                // The first remote is almost always `origin`.
+                let name = if self.remotes.is_empty() {
+                    "origin"
+                } else {
+                    ""
+                };
+                self.dialog = Some(Dialog::RemoteAdd {
+                    name: name.into(),
+                    url: None,
+                })
+            }
+            Act::RemoveRemote => {
+                if let Some(r) = remote {
+                    self.git_preview(GitOp::RemoteRemove(r));
+                }
+            }
+            Act::StashPush => self.git_preview(GitOp::StashPush),
+            Act::StashPop => {
+                if let Some(s) = stash {
+                    self.git_preview(GitOp::StashPop(s));
+                }
+            }
+            Act::StashDrop => {
+                if let Some(s) = stash {
+                    self.git_preview(GitOp::StashDrop(s));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The Commits tab.
+    fn commits_act(&mut self, act: Act) -> bool {
+        if self.git_tab_step(act) {
+            return true;
+        }
+        match act {
+            Act::Restore => {
                 if let Some(c) = self.commits.get(self.commit_selected) {
                     self.git_preview(GitOp::Restore(c.hash.clone()));
                 }
-                return;
             }
-            KeyCode::Esc if self.git_tab == 0 && self.commit_path.is_some() => {
-                self.commit_path = None;
-                self.commit_selected = 0;
-                self.commit_limit = 50;
-                return self.refresh_commits();
+            Act::AllHistory => {
+                if self.commit_path.is_some() {
+                    self.commit_path = None;
+                    self.commit_selected = 0;
+                    self.commit_limit = 50;
+                    self.refresh_commits();
+                }
             }
-            _ => {}
-        }
-        if self.git_tab != 0 {
-            let n = match self.git_tab {
-                1 => self.branches.len(),
-                2 => self.remotes.len(),
-                _ => self.stashes.len(),
-            };
-            let branch = self.branches.get(self.git_selected).map(|b| b.name.clone());
-            let remote = self.remotes.get(self.git_selected).map(|r| r.name.clone());
-            let stash = self.stashes.get(self.git_selected).map(|s| s.id.clone());
-            match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.git_selected = (self.git_selected + 1).min(n.saturating_sub(1))
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.git_selected = self.git_selected.saturating_sub(1)
-                }
-                KeyCode::Char('n') if self.git_tab == 1 => {
-                    self.dialog = Some(Dialog::GitCreate(String::new()))
-                }
-                KeyCode::Enter if self.git_tab == 1 => {
-                    if let Some(b) = branch {
-                        self.git_preview(GitOp::Switch(b));
-                    }
-                }
-                KeyCode::Char('d' | 'D') if self.git_tab == 1 => {
-                    if let Some(b) = branch {
-                        self.git_preview(GitOp::Delete(b, key.code == KeyCode::Char('D')));
-                    }
-                }
-                KeyCode::Char('n') if self.git_tab == 2 => {
-                    // The first remote is almost always `origin`.
-                    let name = if self.remotes.is_empty() {
-                        "origin"
-                    } else {
-                        ""
-                    };
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name: name.into(),
-                        url: None,
-                    })
-                }
-                KeyCode::Char('d') if self.git_tab == 2 => {
-                    if let Some(r) = remote {
-                        self.git_preview(GitOp::RemoteRemove(r));
-                    }
-                }
-                KeyCode::Char('s') if self.git_tab == 3 => self.git_preview(GitOp::StashPush),
-                KeyCode::Enter if self.git_tab == 3 => {
-                    if let Some(s) = stash {
-                        self.git_preview(GitOp::StashPop(s));
-                    }
-                }
-                KeyCode::Char('d') if self.git_tab == 3 => {
-                    if let Some(s) = stash {
-                        self.git_preview(GitOp::StashDrop(s));
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+            Act::Down => {
                 self.commit_selected =
                     (self.commit_selected + 1).min(self.commits.len().saturating_sub(1));
                 if self.commit_selected + 1 == self.commits.len()
@@ -1911,23 +2086,22 @@ impl App {
                 }
                 self.commit_diff();
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            Act::Up => {
                 self.commit_selected = self.commit_selected.saturating_sub(1);
                 self.commit_diff();
             }
-            KeyCode::Enter => self.open_commit_files(),
-            KeyCode::Char('r') => {
+            Act::CommitFiles => self.open_commit_files(),
+            Act::Revert => {
                 if let Some(c) = self.commits.get(self.commit_selected) {
                     self.dialog = Some(Dialog::ConfirmRevert(c.hash.clone()));
                 }
             }
-            KeyCode::Char('M') => self.request_action(ActionReq::MergePull),
-            KeyCode::Char('C') => self.request_action(ActionReq::ContinuePull),
-            KeyCode::Char('X') => self.request_action(ActionReq::AbortPull),
-            KeyCode::Char('h') | KeyCode::Left => self.focus = self.focus.shifted(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.focus = self.focus.shifted(1),
-            _ => {}
+            Act::Merge => self.request_action(ActionReq::MergePull),
+            Act::Continue => self.request_action(ActionReq::ContinuePull),
+            Act::Abort => self.request_action(ActionReq::AbortPull),
+            _ => return false,
         }
+        true
     }
 
     fn apply_preview(&mut self, sel: Option<Vec<String>>) {
@@ -2002,32 +2176,44 @@ impl App {
         });
     }
 
-    fn staging_key(&mut self, key: KeyEvent) {
-        let Some(sc) = &mut self.staging else { return };
+    fn staging_act(&mut self, act: Act) -> bool {
+        if !matches!(
+            act,
+            Act::Close
+                | Act::Down
+                | Act::Up
+                | Act::NextHunk
+                | Act::PrevHunk
+                | Act::LineAct
+                | Act::HunkAct
+        ) {
+            return false;
+        }
+        if act == Act::Close {
+            self.staging = None;
+            return true;
+        }
+        let Some(sc) = &mut self.staging else {
+            return false;
+        };
         let Load::Ready(view) = &sc.view else {
-            if key.code == KeyCode::Esc {
-                self.staging = None;
-            }
-            return;
+            return true;
         };
         let rows = staging_rows(view);
         let at = rows.get(sc.cursor).copied();
         let hunk_of = |r: StagingRow| match r {
             StagingRow::Header(h) | StagingRow::Line(h, _) => h,
         };
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.staging = None,
-            KeyCode::Char('j') | KeyCode::Down => {
-                sc.cursor = (sc.cursor + 1).min(rows.len().saturating_sub(1))
-            }
-            KeyCode::Char('k') | KeyCode::Up => sc.cursor = sc.cursor.saturating_sub(1),
-            KeyCode::Char(']') | KeyCode::Tab => {
+        match act {
+            Act::Down => sc.cursor = (sc.cursor + 1).min(rows.len().saturating_sub(1)),
+            Act::Up => sc.cursor = sc.cursor.saturating_sub(1),
+            Act::NextHunk => {
                 let h = at.map_or(0, hunk_of);
                 if let Some(i) = rows.iter().position(|r| *r == StagingRow::Header(h + 1)) {
                     sc.cursor = i;
                 }
             }
-            KeyCode::Char('[') | KeyCode::BackTab => {
+            Act::PrevHunk => {
                 let h = at.map_or(0, hunk_of);
                 let to = match at {
                     Some(StagingRow::Line(..)) => h,
@@ -2037,14 +2223,14 @@ impl App {
                     sc.cursor = i;
                 }
             }
-            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Char('a') => {
+            _ => {
                 if let Some(why) = &view.readonly {
                     self.message = Some(format!("read-only: {why}"));
-                    return;
+                    return true;
                 }
                 let mut sel = crate::hunks::Selection::default();
                 match at {
-                    Some(StagingRow::Line(h, _)) if key.code == KeyCode::Char('a') => {
+                    Some(StagingRow::Line(h, _)) if act == Act::HunkAct => {
                         sel.hunks.push(view.hunks[h].number)
                     }
                     Some(StagingRow::Line(h, l)) => match view.hunks[h].lines[l].id {
@@ -2052,11 +2238,11 @@ impl App {
                         None => {
                             self.message =
                                 Some("that line is context; move to a + or - line".into());
-                            return;
+                            return true;
                         }
                     },
                     Some(StagingRow::Header(h)) => sel.hunks.push(view.hunks[h].number),
-                    None => return,
+                    None => return true,
                 }
                 let req = ActionReq::Hunks {
                     path: sc.path.clone(),
@@ -2066,8 +2252,8 @@ impl App {
                 };
                 self.request_action(req);
             }
-            _ => {}
         }
+        true
     }
 
     fn open_conflict(&mut self, path: String) {
@@ -2099,37 +2285,50 @@ impl App {
         });
     }
 
-    fn conflict_key(&mut self, key: KeyEvent) {
-        let Some(c) = &mut self.conflict else { return };
-        if let Some(text) = c.confirm.take() {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => {
+    fn conflict_act(&mut self, act: Act) -> bool {
+        let Some(c) = &mut self.conflict else {
+            return false;
+        };
+        if c.confirm.is_some() {
+            match act {
+                Act::Yes => {
+                    let text = c.confirm.take().expect("checked");
                     let path = c.path.clone();
                     self.conflict = None;
-                    return self.request_action(ActionReq::Resolve(path, text));
+                    self.request_action(ActionReq::Resolve(path, text));
                 }
-                KeyCode::Char('n') | KeyCode::Esc => {}
-                _ => c.confirm = Some(text),
+                Act::Cancel => c.confirm = None,
+                _ => return false,
             }
-            return;
+            return true;
+        }
+        if act == Act::Close {
+            self.conflict = None;
+            return true;
+        }
+        if !matches!(
+            act,
+            Act::Down
+                | Act::Up
+                | Act::PickLocal
+                | Act::PickIncoming
+                | Act::PickBoth
+                | Act::Editor
+                | Act::Write
+        ) {
+            return false;
         }
         let Load::Ready(data) = &c.data else {
-            if key.code == KeyCode::Esc {
-                self.conflict = None;
-            }
-            return;
+            return true;
         };
         let n = data.shown.len();
-        match key.code {
-            KeyCode::Esc => self.conflict = None,
-            KeyCode::Char('j') | KeyCode::Down => {
-                c.cursor = (c.cursor + 1).min(n.saturating_sub(1))
-            }
-            KeyCode::Char('k') | KeyCode::Up => c.cursor = c.cursor.saturating_sub(1),
-            KeyCode::Char(ch @ ('l' | 'i' | 'b')) if n > 0 => {
-                c.picks[c.cursor] = Some(match ch {
-                    'l' => Pick::Local,
-                    'i' => Pick::Incoming,
+        match act {
+            Act::Down => c.cursor = (c.cursor + 1).min(n.saturating_sub(1)),
+            Act::Up => c.cursor = c.cursor.saturating_sub(1),
+            Act::PickLocal | Act::PickIncoming | Act::PickBoth if n > 0 => {
+                c.picks[c.cursor] = Some(match act {
+                    Act::PickLocal => Pick::Local,
+                    Act::PickIncoming => Pick::Incoming,
                     _ => Pick::Both,
                 });
                 if let Some(next) = (0..n)
@@ -2139,7 +2338,7 @@ impl App {
                     c.cursor = next;
                 }
             }
-            KeyCode::Char('e') => {
+            Act::Editor => {
                 match crate::conflicts::EditSession::new(&self.store, &data.loaded, &c.picks) {
                     Ok(session) => {
                         let command = session.command(&self.store);
@@ -2148,14 +2347,13 @@ impl App {
                     Err(e) => self.message = Some(format!("{e:#}")),
                 }
             }
-            KeyCode::Char('w') | KeyCode::Enter => {
-                match crate::conflicts::result(&data.loaded.chunks, &c.picks) {
-                    Some(text) => c.confirm = Some(Secret(text)),
-                    None => self.message = Some("choose l / i / b for every hunk first".into()),
-                }
-            }
+            Act::Write => match crate::conflicts::result(&data.loaded.chunks, &c.picks) {
+                Some(text) => c.confirm = Some(Secret(text)),
+                None => self.message = Some("choose l / i / b for every hunk first".into()),
+            },
             _ => {}
         }
+        true
     }
 
     /// Re-read the variables for the open Values screen.
@@ -2178,22 +2376,24 @@ impl App {
         });
     }
 
-    fn values_key(&mut self, key: KeyEvent) {
-        let Some(v) = &mut self.values else { return };
+    fn value_input_act(&mut self, act: Act) -> bool {
+        let Some(v) = &mut self.values else {
+            return false;
+        };
         if let Some(input) = &mut v.input {
-            match key.code {
-                KeyCode::Esc => v.input = None,
-                KeyCode::Backspace => {
+            match act {
+                Act::Cancel => v.input = None,
+                Act::DeleteChar => {
                     input.text.pop();
                 }
-                KeyCode::Char(c) => input.text.push(c),
-                KeyCode::Enter => {
+                Act::Submit => {
                     let input = v.input.take().expect("checked");
                     let text = input.text.trim().to_string();
                     let secret_req = match &input.edit {
                         ValueEdit::Unlock => {
                             // The passphrase is not trimmed.
-                            return self.request_action(ActionReq::Unlock(Secret(input.text)));
+                            self.request_action(ActionReq::Unlock(Secret(input.text)));
+                            return true;
                         }
                         ValueEdit::SecretDefault(n) => Some((n.clone(), None, text.clone())),
                         ValueEdit::SecretOverride(n) => text.split_once(' ').map(|(t, val)| {
@@ -2210,7 +2410,7 @@ impl App {
                             | ValueEdit::SecretOverride(_)
                             | ValueEdit::NewSecret
                     ) {
-                        return match secret_req {
+                        match secret_req {
                             Some((name, target, value)) => {
                                 self.request_action(ActionReq::SecretSet {
                                     name,
@@ -2219,7 +2419,8 @@ impl App {
                                 })
                             }
                             None => self.message = Some("type: TARGET VALUE or NAME VALUE".into()),
-                        };
+                        }
+                        return true;
                     }
                     let req = match &input.edit {
                         ValueEdit::Default(name) => Some((name.clone(), None, text)),
@@ -2247,50 +2448,57 @@ impl App {
                         }
                     }
                 }
-                _ => {}
+                _ => return false,
             }
-            return;
+            return true;
         }
+        false
+    }
+
+    fn values_act(&mut self, act: Act) -> bool {
+        let Some(v) = &mut self.values else {
+            return false;
+        };
         let last = v.rows.len().saturating_sub(1);
-        match key.code {
-            KeyCode::Esc => self.values = None,
-            KeyCode::Char('j') | KeyCode::Down => {
+        match act {
+            Act::Close => self.values = None,
+            Act::Down => {
                 v.shown = None;
                 v.selected = (v.selected + 1).min(last);
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            Act::Up => {
                 v.shown = None;
                 v.selected = v.selected.saturating_sub(1);
             }
-            KeyCode::Char(' ') => {
+            Act::Show => {
                 let name = v.rows.get(v.selected).map(|r| r.name.clone());
                 v.shown = match name {
                     Some(n) if v.shown.as_ref() != Some(&n) && v.reveal.contains_key(&n) => Some(n),
                     _ => None,
                 };
             }
-            KeyCode::Char('n') => {
+            Act::NewVariable => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::New,
                     text: String::new(),
                 })
             }
-            KeyCode::Char('s') => {
+            Act::NewSecret => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::NewSecret,
                     text: String::new(),
                 })
             }
-            KeyCode::Char('u') => {
+            Act::Unlock => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::Unlock,
                     text: String::new(),
                 })
             }
-            KeyCode::Char('L') => self.request_action(ActionReq::Lock),
-            KeyCode::Enter | KeyCode::Char('e') | KeyCode::Char('o') => {
+            Act::Lock => self.request_action(ActionReq::Lock),
+            Act::Edit | Act::Override => {
                 if let Some(row) = v.rows.get(v.selected) {
-                    let over = key.code == KeyCode::Char('o');
+                    let over = act == Act::Override;
                     let secret = row.kind == "secret";
                     v.input = Some(ValueInput {
                         edit: match (secret, over) {
@@ -2307,39 +2515,39 @@ impl App {
                     });
                 }
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
-    fn pending_key(&mut self, key: KeyEvent) {
+    fn pending_act(&mut self, act: Act) -> bool {
         let n = self.pending.items.len();
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+        match act {
+            Act::Down => {
                 self.pending_selected = (self.pending_selected + 1).min(n.saturating_sub(1));
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            Act::Up => {
                 self.pending_selected = self.pending_selected.saturating_sub(1);
             }
-            KeyCode::Char('h') | KeyCode::Left => self.focus = self.focus.shifted(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.focus = self.focus.shifted(1),
-            KeyCode::Char(' ') => {
+            Act::Check => {
                 if let Some(id) = self.selected_item().and_then(|i| i.id)
                     && !self.unchecked.remove(&id)
                 {
                     self.unchecked.insert(id);
                 }
             }
-            KeyCode::Char('d') => {
+            Act::Drop => {
                 if let Some(id) = self.selected_item().and_then(|i| i.id) {
                     self.request_action(ActionReq::Drop(id));
                 }
             }
-            KeyCode::Enter if self.checked_items().is_empty() => {
+            Act::Review if self.checked_items().is_empty() => {
                 self.message = Some("no pending items selected".into());
             }
-            KeyCode::Enter => self.open_review(),
-            _ => {}
+            Act::Review => self.open_review(),
+            _ => return false,
         }
+        true
     }
 
     /// Open the review of the whole pending list; what a push would send is
@@ -2410,40 +2618,36 @@ impl App {
         });
     }
 
-    fn files_key(&mut self, key: KeyEvent) {
+    fn files_act(&mut self, act: Act) -> bool {
         let before = self.files.selected_path();
-        match key.code {
-            KeyCode::Char(' ') => return self.toggle_selection(),
-            KeyCode::Char('a') => return self.bulk_selection(false),
-            KeyCode::Char('A') => return self.bulk_selection(true),
-            KeyCode::Char('H') => {
+        match act {
+            Act::Track => self.toggle_selection(),
+            Act::TrackAll => self.bulk_selection(false),
+            Act::DropAll => self.bulk_selection(true),
+            Act::History => {
                 if let Some(p) = before {
                     self.open_history(p.to_string_lossy().into_owned());
                 }
-                return;
             }
-            KeyCode::Char('i') => {
+            Act::Hide => {
                 if let Some(e) = self.files.selected_entry() {
                     let (path, is_dir) = (self.files.cwd.join(&e.name), e.is_dir);
                     self.request_action(ActionReq::Hide(path, is_dir));
                 }
-                return;
             }
-            KeyCode::Char('t') => {
+            Act::Variant => {
                 if let Some(e) = self.files.selected_entry() {
                     let rel = self.files.rel_of(e);
-                    return self.open_variant_picker(rel);
+                    self.open_variant_picker(rel);
                 }
-                return;
             }
-            KeyCode::Char('E') => {
+            Act::Encrypt => {
                 if let Some(e) = self.files.selected_entry() {
                     let rel = self.files.rel_of(e);
-                    return self.request_action(ActionReq::Encrypt(rel));
+                    self.request_action(ActionReq::Encrypt(rel));
                 }
-                return;
             }
-            KeyCode::Char('m') => {
+            Act::Assign => {
                 let visible = self.files.visible();
                 let (lo, hi) = self
                     .range_rows()
@@ -2453,45 +2657,48 @@ impl App {
                     .map(|e| self.files.rel_of(e))
                     .collect();
                 self.range_anchor = None;
-                return self.open_assign_editor(paths);
+                self.open_assign_editor(paths);
             }
-            KeyCode::Char('v') => {
+            Act::Range => {
                 self.range_anchor = match self.range_anchor {
                     Some(_) => None,
                     None => Some(self.files.selected),
                 };
-                return;
             }
-            KeyCode::Esc if self.range_anchor.is_some() => return self.range_anchor = None,
-            KeyCode::Char('j') | KeyCode::Down => self.files.move_by(1),
-            KeyCode::Char('k') | KeyCode::Up => self.files.move_by(-1),
-            KeyCode::PageDown => self.files.move_by(10),
-            KeyCode::PageUp => self.files.move_by(-10),
-            // lazygit's top/bottom keys; `G` is reserved for the lazygit handoff.
-            KeyCode::Char('<') | KeyCode::Home => self.files.select_first(),
-            KeyCode::Char('>') | KeyCode::End => self.files.select_last(),
-            KeyCode::Char('.') => {
+            Act::CancelRange => self.range_anchor = None,
+            Act::ShowHidden => {
                 self.files.toggle_hidden();
-                return self.request_preview();
+                self.request_preview();
             }
-            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => {
+            Act::Open => {
                 if self.files.enter() {
                     self.range_anchor = None;
-                    return self.reload_listing(None);
+                    self.reload_listing(None);
                 }
             }
-            KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
+            Act::Leave => {
                 let left = self.files.cwd.file_name().map(std::ffi::OsString::from);
                 if self.files.leave() {
                     self.range_anchor = None;
-                    return self.reload_listing(left);
+                    self.reload_listing(left);
                 }
             }
-            _ => {}
+            Act::Down | Act::Up | Act::PageDown | Act::PageUp | Act::First | Act::Last => {
+                match act {
+                    Act::Down => self.files.move_by(1),
+                    Act::Up => self.files.move_by(-1),
+                    Act::PageDown => self.files.move_by(10),
+                    Act::PageUp => self.files.move_by(-10),
+                    Act::First => self.files.select_first(),
+                    _ => self.files.select_last(),
+                }
+                if self.files.selected_path() != before {
+                    self.request_preview();
+                }
+            }
+            _ => return false,
         }
-        if self.files.selected_path() != before {
-            self.request_preview();
-        }
+        true
     }
 }
 
@@ -2520,9 +2727,6 @@ fn done_message(verb: &str, d: &changes::Done) -> String {
     }
     m
 }
-
-const CONFLICT_BLOCKED: &str =
-    "conflicts are not applied: they changed here and in the repository; Enter resolves them";
 
 /// How often the background fetch repeats (the preference comes later).
 const FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
@@ -3264,6 +3468,325 @@ mod tests {
             },
         }));
         assert!(a.files.loading);
+    }
+
+    fn plan(locked: bool) -> Box<crate::sync::Plan> {
+        Box::new(crate::sync::Plan {
+            dry_run: true,
+            machine: "m".into(),
+            branch: "main".into(),
+            remote: Some("origin".into()),
+            pull: String::new(),
+            apply: Vec::new(),
+            replaced_existing: Vec::new(),
+            stage: Vec::new(),
+            new_files: Vec::new(),
+            skipped: Vec::new(),
+            vault_locked: if locked {
+                vec![".netrc".into()]
+            } else {
+                Vec::new()
+            },
+            staged_before: Vec::new(),
+            notes: Vec::new(),
+            message: None,
+            edit: false,
+            push_commits: 0,
+            push_pending: false,
+            stop: None,
+        })
+    }
+
+    /// Put the app where `scope`'s table takes the keys.
+    fn put_in(a: &mut App, scope: Scope) {
+        let tab = |a: &mut App, panel, git_tab, level, changes_tab| {
+            a.focus = panel;
+            a.git_tab = git_tab;
+            a.commit_level = level;
+            a.changes_tab = changes_tab;
+        };
+        let dialog = match scope {
+            Scope::Global | Scope::Status => {
+                a.focus = Panel::Status;
+                None
+            }
+            Scope::Files => {
+                a.focus = Panel::Files;
+                None
+            }
+            Scope::ChangesLocal => {
+                tab(a, Panel::Changes, 0, 0, 0);
+                None
+            }
+            Scope::ChangesStaged => {
+                tab(a, Panel::Changes, 0, 0, 1);
+                None
+            }
+            Scope::ChangesIncoming => {
+                tab(a, Panel::Changes, 0, 0, 2);
+                None
+            }
+            Scope::ChangesConflicts => {
+                tab(a, Panel::Changes, 0, 0, 3);
+                None
+            }
+            Scope::Commits => {
+                tab(a, Panel::Git, 0, 0, 0);
+                None
+            }
+            Scope::CommitFiles => {
+                tab(a, Panel::Git, 0, 1, 0);
+                None
+            }
+            Scope::CommitDiff => {
+                tab(a, Panel::Git, 0, 2, 0);
+                None
+            }
+            Scope::Branches => {
+                tab(a, Panel::Git, 1, 0, 0);
+                None
+            }
+            Scope::Remotes => {
+                tab(a, Panel::Git, 2, 0, 0);
+                None
+            }
+            Scope::Stash => {
+                tab(a, Panel::Git, 3, 0, 0);
+                None
+            }
+            Scope::Machines => {
+                a.focus = Panel::Machines;
+                None
+            }
+            Scope::Pending => {
+                a.focus = Panel::Pending;
+                None
+            }
+            Scope::Values | Scope::ValueInput => {
+                a.values = Some(ValuesScreen::default());
+                if scope == Scope::ValueInput {
+                    a.values.as_mut().unwrap().input = Some(ValueInput {
+                        edit: ValueEdit::New,
+                        text: String::new(),
+                    });
+                }
+                None
+            }
+            Scope::Conflict | Scope::ConflictConfirm => {
+                a.conflict = Some(ConflictScreen {
+                    stored: false,
+                    path: ".zshrc".into(),
+                    data: Load::Loading,
+                    cursor: 0,
+                    picks: Vec::new(),
+                    confirm: (scope == Scope::ConflictConfirm).then(|| Secret(String::new())),
+                });
+                None
+            }
+            Scope::Staging | Scope::Unstaging => {
+                a.staging = Some(StagingScreen {
+                    path: ".zshrc".into(),
+                    side: if scope == Scope::Staging {
+                        crate::hunks::Side::Stage
+                    } else {
+                        crate::hunks::Side::Unstage
+                    },
+                    view: Load::Loading,
+                    cursor: 0,
+                });
+                None
+            }
+            Scope::Help => {
+                a.show_help = true;
+                None
+            }
+            Scope::Menu => {
+                a.focus = Panel::Files;
+                a.menu = Some(Menu {
+                    scope: Scope::Files,
+                    cursor: 0,
+                });
+                None
+            }
+            Scope::Review => Some(Dialog::Review(Review {
+                items: Vec::new(),
+                now: BTreeMap::new(),
+                cursor: 0,
+            })),
+            Scope::Result => Some(Dialog::Result(Vec::new())),
+            Scope::Details => Some(Dialog::Details {
+                text: "failed".into(),
+                scroll: 0,
+            }),
+            Scope::Commit => Some(Dialog::Commit(CommitBox {
+                text: String::new(),
+                amend: false,
+            })),
+            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(vec![".zshrc".into()])),
+            Scope::ConfirmApply => Some(Dialog::ConfirmApply {
+                sel: None,
+                replaced: Vec::new(),
+            }),
+            Scope::ConfirmPush => Some(Dialog::ConfirmPush),
+            Scope::ConfirmRevert => Some(Dialog::ConfirmRevert("abc123".into())),
+            Scope::GitConfirm => Some(Dialog::GitConfirm {
+                op: GitOp::StashPush,
+                preview: "Stash 1 path".into(),
+                guard: String::new(),
+            }),
+            Scope::Sync => Some(Dialog::Sync(plan(false))),
+            Scope::SyncLocked => Some(Dialog::Sync(plan(true))),
+            Scope::SyncUnlock => Some(Dialog::SyncUnlock {
+                plan: plan(true),
+                text: String::new(),
+            }),
+            Scope::NewBranch => Some(Dialog::GitCreate(String::new())),
+            Scope::RemoteName => Some(Dialog::RemoteAdd {
+                name: "origin".into(),
+                url: None,
+            }),
+            Scope::RemoteUrl => Some(Dialog::RemoteAdd {
+                name: "origin".into(),
+                url: Some(String::new()),
+            }),
+            Scope::Assign | Scope::Variant => {
+                let mut e = AssignEditor::new(vec![".zshrc".into()], Vec::new());
+                e.variant = scope == Scope::Variant;
+                Some(Dialog::Assign(e))
+            }
+        };
+        a.dialog = dialog;
+        if scope != Scope::Global {
+            assert_eq!(a.scope(), scope);
+        }
+    }
+
+    fn screen(a: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| crate::tui::ui::draw(f, a)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// The table and the handlers cannot drift apart: every action a table
+    /// lists is handled in its scope (keys reach handlers only through the table).
+    #[test]
+    fn every_action_in_the_table_is_handled_where_it_is_listed() {
+        for scope in Scope::ALL {
+            for action in actions::table(scope) {
+                let (mut a, _rx, _h) = app();
+                put_in(&mut a, scope);
+                assert!(
+                    a.act(scope, action.act),
+                    "{scope:?}: {} ({:?}) is listed but not handled",
+                    action.name,
+                    action.act
+                );
+            }
+        }
+    }
+
+    /// R6 at 80×24 and in single-panel mode at 45×14: every panel's and
+    /// screen's footer fits, ends with `? help`, and each entry is a whole
+    /// entry of that scope's table (or a global one) whose key runs it there.
+    #[test]
+    fn every_footer_fits_ends_with_help_and_names_keys_that_work_there() {
+        for (w, h) in [(80, 24), (45, 14)] {
+            for scope in Scope::ALL
+                .into_iter()
+                .filter(|s| s.is_panel() || s.is_screen())
+            {
+                let (mut a, _rx, _h) = app();
+                put_in(&mut a, scope);
+                let rows = screen(&mut a, w, h);
+                let footer = rows.last().unwrap().clone();
+                assert!(footer.chars().count() <= usize::from(w), "{footer}");
+                assert!(footer.ends_with("? help"), "{scope:?} at {w}: {footer}");
+                let entries: Vec<&str> = footer.trim_start().split(" · ").collect();
+                assert!(entries.len() > 1, "{scope:?} at {w}: {footer}");
+                for entry in entries {
+                    let listed = [scope, Scope::Global].into_iter().any(|s| {
+                        actions::table(s).iter().any(|x| {
+                            format!("{} {}", actions::key_label(x), x.name) == entry
+                                && actions::resolve(
+                                    scope,
+                                    &KeyEvent::new(x.keys[0].code, x.keys[0].mods),
+                                ) == Some((s, x.act))
+                        })
+                    });
+                    assert!(listed, "{scope:?} at {w}: {entry:?} in {footer}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_help_entry_is_reachable_by_scrolling() {
+        for (w, h) in [(80, 24), (45, 14)] {
+            let (mut a, _rx, _h) = app();
+            a.handle_key(key(KeyCode::Char('?')));
+            let before = screen(&mut a, w, h);
+            for _ in 0..100 {
+                a.handle_key(key(KeyCode::PageDown));
+            }
+            let rows = screen(&mut a, w, h);
+            // The help box ends above the footer: its last inner row is h - 3.
+            let lines = crate::tui::ui::help_lines(a.base_scope(), usize::from(w - 4 - 2));
+            let want = lines.last().unwrap().to_string();
+            let last = &rows[usize::from(h) - 3];
+            assert!(last.contains(want.trim()), "{w}×{h}:\n{}", rows.join("\n"));
+            assert_ne!(before, rows, "help scrolled");
+        }
+    }
+
+    #[test]
+    fn the_result_dialog_closes_only_on_enter_or_esc() {
+        let (mut a, _rx, _h) = app();
+        a.dialog = Some(Dialog::Result(Vec::new()));
+        for c in ['q', 'x'] {
+            a.handle_key(key(KeyCode::Char(c)));
+            assert!(matches!(a.dialog, Some(Dialog::Result(_))), "{c} closed it");
+        }
+        assert!(!a.quit, "a q typed too early does not quit");
+        a.handle_key(key(KeyCode::Enter));
+        assert!(a.dialog.is_none());
+    }
+
+    /// R4: a dialog's border title names the action, never its keys; the keys
+    /// are the dialog's last line.
+    #[test]
+    fn no_dialog_shows_keys_in_its_border_title() {
+        for scope in Scope::ALL {
+            let (mut a, _rx, _h) = app();
+            put_in(&mut a, scope);
+            let Some(d) = &a.dialog else { continue };
+            let keys = actions::footer(d.scope(), 74);
+            let rows = screen(&mut a, 80, 24);
+            let borders: Vec<&String> = rows.iter().filter(|r| r.contains('┌')).collect();
+            for x in actions::table(scope) {
+                let hint = format!("{} {}", actions::key_label(x), x.name);
+                for b in &borders {
+                    assert!(!b.contains(&hint), "{scope:?}: {hint:?} in {b}");
+                }
+            }
+            let last = rows
+                .iter()
+                .position(|r| r.contains(keys.trim()))
+                .unwrap_or_else(|| panic!("{scope:?}: no keys line:\n{}", rows.join("\n")));
+            assert!(
+                rows[last + 1].contains('└'),
+                "{scope:?}:\n{}",
+                rows.join("\n")
+            );
+        }
     }
 
     #[test]

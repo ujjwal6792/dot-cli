@@ -8,6 +8,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 
 use std::collections::BTreeSet;
 
+use super::actions::{self, Scope};
 use super::app::{App, Dialog, Load, Panel, Review, TABS};
 use crate::paths::tilde;
 use crate::source::TrackState;
@@ -20,84 +21,6 @@ pub const SHORT_HEIGHT: u16 = 16;
 pub fn is_single_panel(area: Rect) -> bool {
     area.width < NARROW_WIDTH || area.height < SHORT_HEIGHT
 }
-
-const FOOTER: &str =
-    " q quit · ? help · 1-5 · 0 pending · Space track · a all · m assign · V values · r refresh";
-
-const HELP: &[(&str, &str)] = &[
-    ("?", "toggle this help"),
-    ("q / Ctrl-C", "quit"),
-    ("1-5", "focus panel Status/Files/Changes/Git/Machines"),
-    ("Tab / Shift-Tab", "next / previous panel"),
-    ("0", "focus the Pending pane (also Tab after Machines)"),
-    ("j / k, ↓ / ↑", "move selection"),
-    (
-        "Space / a (Files)",
-        "track / untrack; a = all in folder, A = drop its pending",
-    ),
-    ("v", "Files: start / end a range selection, then Space"),
-    ("m / t", "Files/Changes: assign (m), add a variant ◆ (t)"),
-    (
-        "i",
-        "Files: hide (or un-hide) the path through a pending hide item",
-    ),
-    (
-        "Space/a (Changes)",
-        "stage, unstage, apply incoming (y/n); a = all; [ ] tabs",
-    ),
-    (
-        "c A d (Changes)",
-        "commit, amend (Ctrl+J: new line), discard; Enter diff",
-    ),
-    (
-        "f p P S z",
-        "fetch, pull, push (y/n), S sync (plan, y/n); z undo",
-    ),
-    ("Space (Pending)", "check / uncheck the item for the review"),
-    ("d (Pending)", "drop the selected pending item"),
-    (
-        "W, Enter (Pending)",
-        "review and apply the checked items (W from any panel)",
-    ),
-    (
-        "markers",
-        "✓ tracked ▣ folder ◇ holds tracked ? new +/- pending",
-    ),
-    ("l / → / Enter", "open folder (Files)"),
-    (
-        "h / ← / Backspace",
-        "leave folder (Files); other panels: previous panel",
-    ),
-    ("< / >, Home / End", "first / last item"),
-    (".", "show or hide items matched by hide rules"),
-    ("r", "Git: revert (y/n); elsewhere: refresh"),
-    ("Git M C X", "merge pull, continue merge, abort merge"),
-    (
-        "Git [ ] R Enter",
-        "tabs; restore; Enter: files, diff (j/k scroll)",
-    ),
-    (
-        "Branches n Enter d D",
-        "create, switch, delete, force delete (y/n)",
-    ),
-    (
-        "Remotes n d",
-        "add (name, then URL), remove (preview then y/n)",
-    ),
-    ("Stash s Enter d", "push, pop, drop (path preview then y/n)"),
-    (
-        "H (Files, Changes)",
-        "history of the selected file in Git Commits; Esc there shows all",
-    ),
-    (
-        "E",
-        "Files: store the selected tracked file encrypted (pending item)",
-    ),
-    (
-        "V, u / L",
-        "Values: u unlock (masked prompt), L lock, s new secret, Space show or hide the selected secret",
-    ),
-];
 
 fn border(focused: bool) -> Style {
     if focused {
@@ -185,11 +108,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
     f.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Values · Enter edit · o override · n variable · s secret · Space show/hide · u unlock · L lock · Esc "),
-        ),
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Values ")),
         table,
     );
     if let Some(i) = &v.input {
@@ -216,7 +135,7 @@ fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
     use crate::conflicts::Pick;
     let Some(c) = &app.conflict else { return };
     let title = format!(
-        " Conflict {}{} · j/k hunk · l local · i incoming · b both · e editor · w write · Esc cancel ",
+        " Conflict {}{} ",
         if c.stored { "repo:" } else { "~/" },
         c.path
     );
@@ -312,10 +231,7 @@ fn draw_staging(f: &mut Frame, app: &App, area: Rect) {
         crate::hunks::Side::Stage => "stage",
         crate::hunks::Side::Unstage => "unstage",
     };
-    let title = format!(
-        " ~/{} · j/k line · [ ] hunk · Space {verb} line · a {verb} hunk · Esc back ",
-        sc.path
-    );
+    let title = format!(" {verb} lines of ~/{} ", sc.path);
     let block = Block::default().borders(Borders::ALL).title(title);
     let Load::Ready(view) = &sc.view else {
         let text = match &sc.view {
@@ -409,19 +325,22 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_pending(f, app, pending);
     }
 
-    let hint = if is_single_panel(area) {
-        " 0-5 panel · ? help · q quit"
-    } else {
-        FOOTER
+    // A dialog shows its keys on its own last line (R4).
+    let hint = match &app.dialog {
+        Some(_) => String::new(),
+        None => actions::footer(app.scope(), usize::from(area.width)),
     };
     let (text, style) = match &app.message {
         Some(m) => (format!(" {m}"), Style::default().fg(Color::Yellow)),
         None if app.actions_busy() => (" working…".to_string(), Style::default().fg(Color::Yellow)),
-        None => (hint.to_string(), Style::default().fg(Color::DarkGray)),
+        None => (hint, Style::default().fg(Color::DarkGray)),
     };
     f.render_widget(Paragraph::new(text).style(style), footer);
     if app.show_help {
-        draw_help(f, area);
+        draw_help(f, app, area);
+    }
+    if app.menu.is_some() {
+        draw_menu(f, app, area);
     }
     if let Some(d) = &app.dialog {
         draw_dialog(f, d, area, &app.unchecked);
@@ -478,7 +397,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
             if app.git_tab != 0 {
                 let (title, rows): (&str, Vec<String>) = if app.git_tab == 2 {
                     (
-                        " 4 Git · Remotes · [ ] tabs ",
+                        " 4 Git · Remotes ",
                         app.remotes
                             .iter()
                             .map(|r| format!("{} {} ({})", r.name, r.url, r.visibility))
@@ -486,7 +405,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                     )
                 } else if app.git_tab == 1 {
                     (
-                        " 4 Git · Branches · [ ] tabs ",
+                        " 4 Git · Branches ",
                         app.branches
                             .iter()
                             .map(|b| {
@@ -507,7 +426,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                     )
                 } else {
                     (
-                        " 4 Git · Stash · [ ] tabs ",
+                        " 4 Git · Stash ",
                         app.stashes
                             .iter()
                             .map(|s| {
@@ -539,14 +458,9 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                     .map_or(String::new(), |c| c.short.clone());
                 let rows: Vec<String> = app.commit_files.iter().map(|f| f.0.clone()).collect();
                 let mut state = ListState::default().with_selected(Some(app.commit_file_selected));
-                let hint = if app.commit_level == 2 {
-                    "Esc back"
-                } else {
-                    "Enter diff · Esc back"
-                };
                 f.render_stateful_widget(
                     List::new(rows)
-                        .block(block.title(format!(" 4 Git · Files of {short} · {hint} ")))
+                        .block(block.title(format!(" 4 Git · Files of {short} ")))
                         .highlight_style(if app.commit_level == 1 {
                             Style::default().fg(Color::Yellow)
                         } else {
@@ -577,12 +491,9 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
             let title = match &app.commit_path {
                 Some(p) => {
                     let home = &app.store.dirs.home;
-                    format!(
-                        " 4 Git · History of {} · Esc all ",
-                        tilde(home, &home.join(p))
-                    )
+                    format!(" 4 Git · History of {} ", tilde(home, &home.join(p)))
                 }
-                None => " 4 Git · Commits · r revert ".to_string(),
+                None => " 4 Git · Commits ".to_string(),
             };
             let mut state = ListState::default().with_selected(Some(app.commit_selected));
             f.render_stateful_widget(
@@ -1072,7 +983,7 @@ fn draw_pending_list(f: &mut Frame, app: &mut App, block: Block<'static>, area: 
                 if checked { "x" } else { " " },
                 i.label(),
                 i.requester,
-                i.summary
+                crate::approve::title(i)
             ))
         })
         .collect();
@@ -1176,10 +1087,6 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
         lines.truncate(budget.saturating_sub(2));
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled(
-        fit("j/k move · Space check · Enter apply checked · Esc cancel".into()),
-        Style::default().fg(Color::Yellow),
-    ));
     lines
 }
 
@@ -1210,19 +1117,14 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                 }
             }
             l.push(Line::from(""));
-            l.push(Line::styled(
-                "Stale and failed items are kept in the pending list. Any key closes.",
-                Style::default().fg(Color::Yellow),
+            l.push(Line::from(
+                "Stale and failed items are kept in the pending list.",
             ));
             (" Result ", l)
         }
         Dialog::Details { text, .. } => {
             let mut l: Vec<Line> = text.lines().map(|t| Line::from(t.to_string())).collect();
             l.push(Line::from(""));
-            l.push(Line::styled(
-                "j / k scroll · Esc or Enter closes",
-                Style::default().fg(Color::Yellow),
-            ));
             (" Details ", l)
         }
         Dialog::Commit(b) => {
@@ -1236,10 +1138,6 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                     .push(Span::styled("█", Style::default().fg(Color::Yellow)));
             }
             l.push(Line::from(""));
-            l.push(Line::styled(
-                "Enter commits · Ctrl+J / Alt+Enter new line · Esc cancels",
-                Style::default().fg(Color::DarkGray),
-            ));
             (if b.amend { " Amend " } else { " Commit " }, l)
         }
         Dialog::ConfirmApply { sel, replaced } => {
@@ -1266,25 +1164,12 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                     l.push(Line::from(format!("  … and {} more", replaced.len() - 8)));
                 }
             }
-            l.push(Line::styled(
-                "y applies · n / Esc cancels",
-                Style::default().fg(Color::Yellow),
-            ));
             (" Apply ", l)
         }
-        Dialog::GitCreate(name) => (
-            " New branch ",
-            vec![
-                Line::from(format!("{name}█")),
-                Line::from("Enter preview · Esc cancel"),
-            ],
-        ),
+        Dialog::GitCreate(name) => (" New branch ", vec![Line::from(format!("{name}█"))]),
         Dialog::RemoteAdd { name, url: None } => (
             " New remote: name ",
-            vec![
-                Line::from(format!("Name: {name}█")),
-                Line::from("Enter next · Esc cancel"),
-            ],
+            vec![Line::from(format!("Name: {name}█"))],
         ),
         Dialog::RemoteAdd {
             name,
@@ -1294,31 +1179,21 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             vec![
                 Line::from(format!("Name: {name}")),
                 Line::from(format!("URL:  {url}█")),
-                Line::from("Enter preview · Esc cancel"),
             ],
         ),
         Dialog::GitConfirm { preview, .. } => {
-            let mut lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
-            lines.push(Line::from("y confirm · n cancel"));
+            let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
             (" Git preview ", lines)
         }
         Dialog::ConfirmRevert(hash) => (
             " Revert commit ",
             vec![
                 Line::from(format!("Create a revert commit for {hash}?")),
-                Line::from("y confirm · n cancel (HOME stays unchanged)"),
+                Line::from("HOME stays unchanged."),
             ],
         ),
         Dialog::Sync(plan) => {
-            let mut l: Vec<Line> = plan.lines().into_iter().map(Line::from).collect();
-            l.push(Line::styled(
-                if plan.vault_locked.is_empty() {
-                    "y syncs · n / Esc cancels"
-                } else {
-                    "y syncs without them · u unlocks the vault · n / Esc cancels"
-                },
-                Style::default().fg(Color::Yellow),
-            ));
+            let l: Vec<Line> = plan.lines().into_iter().map(Line::from).collect();
             (" Sync ", l)
         }
         Dialog::SyncUnlock { plan, text } => {
@@ -1331,10 +1206,6 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                 "Vault passphrase: {}",
                 "•".repeat(text.chars().count())
             )));
-            l.push(Line::styled(
-                "Enter unlocks and makes the plan again · Esc back to the plan",
-                Style::default().fg(Color::Yellow),
-            ));
             (" Sync: unlock the vault ", l)
         }
         Dialog::ConfirmPush => (
@@ -1342,10 +1213,6 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             vec![
                 Line::from("Push the branch to its remote?"),
                 Line::from("Public remotes are refused."),
-                Line::styled(
-                    "y pushes · n / Esc cancels",
-                    Style::default().fg(Color::Yellow),
-                ),
             ],
         ),
         Dialog::Assign(e) => {
@@ -1398,14 +1265,6 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             )];
             l.extend(body);
             l.push(Line::from(""));
-            l.push(Line::styled(
-                if e.variant {
-                    "j/k move · Enter add variant item · Esc"
-                } else {
-                    "Space cycle · i incl · x excl · - none · Enter add item · Esc"
-                },
-                Style::default().fg(Color::Yellow),
-            ));
             (if e.variant { " Variant " } else { " Assign " }, l)
         }
         Dialog::ConfirmDiscard(paths) => (
@@ -1420,14 +1279,15 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
                     }
                 )),
                 Line::from("A snapshot is taken first."),
-                Line::styled(
-                    "y discards · n / Esc cancels",
-                    Style::default().fg(Color::Yellow),
-                ),
             ],
         ),
     };
     let w = area.width.saturating_sub(4).min(90);
+    let mut lines = lines;
+    lines.push(Line::styled(
+        dialog_keys(dialog, w),
+        Style::default().fg(Color::Yellow),
+    ));
     let rows = if matches!(dialog, Dialog::Details { .. }) {
         let inner = usize::from(w.saturating_sub(2).max(1));
         lines
@@ -1458,30 +1318,120 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
     );
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let w = area.width.saturating_sub(4).min(76);
-    let h = (HELP.len() as u16 + 2).min(area.height);
+/// The keys of a dialog, for its last line (R4): from the action table.
+fn dialog_keys(dialog: &Dialog, width: u16) -> String {
+    actions::footer(dialog.scope(), usize::from(width.saturating_sub(2)))
+        .trim_start()
+        .to_string()
+}
+
+/// Width of the key column in help.
+const HELP_KEYS: usize = 12;
+
+/// Help: every action of the table grouped by scope, the one in use first,
+/// wrapped to `width` so nothing is cut.
+pub fn help_lines(first: Scope, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(HELP_KEYS + 10);
+    let mut out = Vec::new();
+    for (title, rows) in actions::help(first) {
+        if !out.is_empty() {
+            out.push(Line::from(""));
+        }
+        out.push(Line::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+        for (keys, text) in rows {
+            let mut key_col = format!("{keys:<HELP_KEYS$} ");
+            let mut line = String::new();
+            let mut first_line = true;
+            for word in text.split(' ') {
+                let indent = if first_line {
+                    key_col.chars().count()
+                } else {
+                    HELP_KEYS + 1
+                };
+                if !line.is_empty()
+                    && indent + line.chars().count() + 1 + word.chars().count() > width
+                {
+                    out.push(help_row(&key_col, &line));
+                    key_col = " ".repeat(HELP_KEYS + 1);
+                    first_line = false;
+                    line.clear();
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+            out.push(help_row(&key_col, &line));
+        }
+    }
+    out
+}
+
+fn help_row(keys: &str, text: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(keys.to_string(), Style::default().fg(Color::Yellow)),
+        Span::raw(text.to_string()),
+    ])
+}
+
+fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
+    let w = area.width.saturating_sub(4).min(90);
+    let h = area.height.saturating_sub(1);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
+        y: area.y,
         width: w,
         height: h,
     };
-    let lines: Vec<Line> = HELP
-        .iter()
-        .map(|(k, d)| {
-            Line::from(vec![
-                Span::styled(format!("{k:<18}"), Style::default().fg(Color::Yellow)),
-                Span::raw(*d),
-            ])
-        })
-        .collect();
+    let lines = help_lines(app.base_scope(), usize::from(w.saturating_sub(2)));
+    let last = lines.len().saturating_sub(usize::from(h.saturating_sub(2)));
+    app.help_scroll = app.help_scroll.min(last as u16);
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Paragraph::new(lines)
+            .scroll((app.help_scroll, 0))
+            .block(Block::default().borders(Borders::ALL).title(" Help ")),
+        rect,
+    );
+}
+
+/// The `x` menu: the focused panel's actions; Enter runs the selected one.
+fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
+    let Some(m) = &app.menu else { return };
+    let entries = actions::menu(m.scope);
+    let w = area.width.saturating_sub(4).min(44);
+    let h = (entries.len() as u16 + 2).min(area.height.saturating_sub(1));
+    let inner_h = usize::from(h.saturating_sub(2)).max(1);
+    let top = m.cursor.saturating_sub(inner_h - 1);
+    let lines: Vec<Line> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let style = if i == m.cursor {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            Line::styled(format!("{:<9} {}", actions::key_label(a), a.name), style)
+        })
+        .collect();
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines).scroll((top as u16, 0)).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Help (Esc to close) "),
+                .title(format!(" {} ", m.scope.title())),
         ),
         rect,
     );

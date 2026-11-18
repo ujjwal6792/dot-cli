@@ -1,0 +1,1833 @@
+//! The action table (spec §10, R5, R6): every key of every panel, screen and
+//! dialog with its action name and one line of help. Keys reach the handlers in
+//! `app.rs` only through this table, footers, help and the `x` menu are made
+//! from it, and preferences will remap keys by these names (T14), so the names
+//! stay stable.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::app::Panel;
+
+/// A key binding; Shift is ignored for characters (`A` arrives either way).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub code: KeyCode,
+    pub mods: KeyModifiers,
+}
+
+const fn ch(c: char) -> Key {
+    Key {
+        code: KeyCode::Char(c),
+        mods: KeyModifiers::NONE,
+    }
+}
+
+const fn code(code: KeyCode) -> Key {
+    Key {
+        code,
+        mods: KeyModifiers::NONE,
+    }
+}
+
+const fn with(code: KeyCode, mods: KeyModifiers) -> Key {
+    Key { code, mods }
+}
+
+impl Key {
+    pub fn matches(&self, ev: &KeyEvent) -> bool {
+        let mut mask = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        if !matches!(self.code, KeyCode::Char(_) | KeyCode::BackTab) {
+            mask |= KeyModifiers::SHIFT;
+        }
+        self.code == ev.code && (self.mods & mask) == (ev.modifiers & mask)
+    }
+
+    pub fn label(&self) -> String {
+        let base = match self.code {
+            KeyCode::Char(' ') => "Space".to_string(),
+            KeyCode::Char(c) if self.mods.is_empty() => c.to_string(),
+            KeyCode::Char(c) => c.to_ascii_uppercase().to_string(),
+            KeyCode::Enter => "Enter".into(),
+            KeyCode::Esc => "Esc".into(),
+            KeyCode::Tab => "Tab".into(),
+            KeyCode::BackTab => "Shift-Tab".into(),
+            KeyCode::Backspace => "Backspace".into(),
+            KeyCode::Up => "↑".into(),
+            KeyCode::Down => "↓".into(),
+            KeyCode::Left => "←".into(),
+            KeyCode::Right => "→".into(),
+            KeyCode::PageUp => "PgUp".into(),
+            KeyCode::PageDown => "PgDn".into(),
+            KeyCode::Home => "Home".into(),
+            KeyCode::End => "End".into(),
+            other => format!("{other:?}"),
+        };
+        let prefix = if self.mods.contains(KeyModifiers::CONTROL) {
+            "Ctrl-"
+        } else if self.mods.contains(KeyModifiers::ALT) {
+            "Alt-"
+        } else if self.mods.contains(KeyModifiers::SHIFT) {
+            "Shift-"
+        } else {
+            ""
+        };
+        format!("{prefix}{base}")
+    }
+}
+
+/// What a key does. The same act can carry a different name in different
+/// scopes (Enter is "stage lines" in Local and "unstage lines" in Staged).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    // Everywhere in the panels.
+    Quit,
+    Help,
+    Menu,
+    NextPanel,
+    PrevPanel,
+    Focus(Panel),
+    Review,
+    Values,
+    Fetch,
+    Pull,
+    Push,
+    Sync,
+    Undo,
+    Refresh,
+    // Movement.
+    Down,
+    Up,
+    PageDown,
+    PageUp,
+    First,
+    Last,
+    Left,
+    Right,
+    NextTab,
+    PrevTab,
+    // Files.
+    Track,
+    TrackAll,
+    DropAll,
+    Assign,
+    Hide,
+    Variant,
+    Encrypt,
+    Range,
+    CancelRange,
+    History,
+    ShowHidden,
+    Open,
+    Leave,
+    // Changes.
+    Stage,
+    StageAll,
+    Unstage,
+    UnstageAll,
+    Lines,
+    Apply,
+    ApplyAll,
+    Resolve,
+    Commit,
+    Amend,
+    Discard,
+    // Git.
+    CommitFiles,
+    Revert,
+    Restore,
+    Merge,
+    Continue,
+    Abort,
+    AllHistory,
+    Diff,
+    Back,
+    NewBranch,
+    Switch,
+    Delete,
+    ForceDelete,
+    AddRemote,
+    RemoveRemote,
+    StashPush,
+    StashPop,
+    StashDrop,
+    // Machines and Pending.
+    Preview,
+    Check,
+    Drop,
+    // Values.
+    Edit,
+    Override,
+    NewVariable,
+    NewSecret,
+    Show,
+    Unlock,
+    Lock,
+    // Conflict view.
+    PickLocal,
+    PickIncoming,
+    PickBoth,
+    Editor,
+    Write,
+    // Staging view.
+    NextHunk,
+    PrevHunk,
+    LineAct,
+    HunkAct,
+    // Dialogs.
+    Yes,
+    Cancel,
+    Close,
+    Submit,
+    NewLine,
+    DeleteChar,
+    Run,
+    Cycle,
+    Include,
+    Exclude,
+    Unset,
+}
+
+/// Where an action is offered: in the footer (and the `x` menu and help), in
+/// the menu and help, or in help only (movement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    Footer,
+    Menu,
+    Help,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Action {
+    pub act: Act,
+    pub keys: &'static [Key],
+    pub name: &'static str,
+    pub help: &'static str,
+    pub show: Show,
+}
+
+macro_rules! a {
+    ($act:expr, $keys:expr, $name:expr, $help:expr, $show:expr $(,)?) => {
+        Action {
+            act: $act,
+            keys: $keys,
+            name: $name,
+            help: $help,
+            show: $show,
+        }
+    };
+}
+
+use Show::{Footer as F, Help as H, Menu as M};
+
+/// Every context that takes keys: the panels (Changes and Git per tab), the
+/// full screens, the overlays and the dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Status,
+    Files,
+    ChangesLocal,
+    ChangesStaged,
+    ChangesIncoming,
+    ChangesConflicts,
+    Commits,
+    CommitFiles,
+    CommitDiff,
+    Branches,
+    Remotes,
+    Stash,
+    Machines,
+    Pending,
+    Values,
+    ValueInput,
+    Conflict,
+    ConflictConfirm,
+    Staging,
+    Unstaging,
+    Help,
+    Menu,
+    Review,
+    Result,
+    Details,
+    Commit,
+    ConfirmDiscard,
+    ConfirmApply,
+    ConfirmPush,
+    ConfirmRevert,
+    GitConfirm,
+    Sync,
+    SyncLocked,
+    SyncUnlock,
+    NewBranch,
+    RemoteName,
+    RemoteUrl,
+    Assign,
+    Variant,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 40] = [
+        Scope::Global,
+        Scope::Status,
+        Scope::Files,
+        Scope::ChangesLocal,
+        Scope::ChangesStaged,
+        Scope::ChangesIncoming,
+        Scope::ChangesConflicts,
+        Scope::Commits,
+        Scope::CommitFiles,
+        Scope::CommitDiff,
+        Scope::Branches,
+        Scope::Remotes,
+        Scope::Stash,
+        Scope::Machines,
+        Scope::Pending,
+        Scope::Values,
+        Scope::ValueInput,
+        Scope::Conflict,
+        Scope::ConflictConfirm,
+        Scope::Staging,
+        Scope::Unstaging,
+        Scope::Help,
+        Scope::Menu,
+        Scope::Review,
+        Scope::Result,
+        Scope::Details,
+        Scope::Commit,
+        Scope::ConfirmDiscard,
+        Scope::ConfirmApply,
+        Scope::ConfirmPush,
+        Scope::ConfirmRevert,
+        Scope::GitConfirm,
+        Scope::Sync,
+        Scope::SyncLocked,
+        Scope::SyncUnlock,
+        Scope::NewBranch,
+        Scope::RemoteName,
+        Scope::RemoteUrl,
+        Scope::Assign,
+        Scope::Variant,
+    ];
+
+    /// A panel of the main screen: global keys apply after its own.
+    pub fn is_panel(self) -> bool {
+        matches!(
+            self,
+            Scope::Status
+                | Scope::Files
+                | Scope::ChangesLocal
+                | Scope::ChangesStaged
+                | Scope::ChangesIncoming
+                | Scope::ChangesConflicts
+                | Scope::Commits
+                | Scope::CommitFiles
+                | Scope::CommitDiff
+                | Scope::Branches
+                | Scope::Remotes
+                | Scope::Stash
+                | Scope::Machines
+                | Scope::Pending
+        )
+    }
+
+    /// A full screen over the panels (its footer also ends with `? help`).
+    pub fn is_screen(self) -> bool {
+        matches!(
+            self,
+            Scope::Values | Scope::Conflict | Scope::Staging | Scope::Unstaging
+        )
+    }
+
+    /// Heading of the scope's group in help.
+    pub fn title(self) -> &'static str {
+        match self {
+            Scope::Global => "All panels",
+            Scope::Status => "Status",
+            Scope::Files => "Files",
+            Scope::ChangesLocal => "Changes · Local",
+            Scope::ChangesStaged => "Changes · Staged",
+            Scope::ChangesIncoming => "Changes · Incoming",
+            Scope::ChangesConflicts => "Changes · Conflicts",
+            Scope::Commits => "Git · Commits",
+            Scope::CommitFiles => "Git · Files of a commit",
+            Scope::CommitDiff => "Git · Diff of a commit file",
+            Scope::Branches => "Git · Branches",
+            Scope::Remotes => "Git · Remotes",
+            Scope::Stash => "Git · Stash",
+            Scope::Machines => "Machines",
+            Scope::Pending => "Pending",
+            Scope::Values => "Values",
+            Scope::ValueInput => "Values · typing a value",
+            Scope::Conflict => "Conflict",
+            Scope::ConflictConfirm => "Conflict · write",
+            Scope::Staging => "Stage lines",
+            Scope::Unstaging => "Unstage lines",
+            Scope::Help => "Help",
+            Scope::Menu => "Menu",
+            Scope::Review => "Review",
+            Scope::Result => "Result",
+            Scope::Details => "Details",
+            Scope::Commit => "Commit",
+            Scope::ConfirmDiscard => "Discard",
+            Scope::ConfirmApply => "Apply",
+            Scope::ConfirmPush => "Push",
+            Scope::ConfirmRevert => "Revert",
+            Scope::GitConfirm => "Git preview",
+            Scope::Sync | Scope::SyncLocked => "Sync",
+            Scope::SyncUnlock => "Sync: unlock the vault",
+            Scope::NewBranch => "New branch",
+            Scope::RemoteName | Scope::RemoteUrl => "New remote",
+            Scope::Assign => "Assign",
+            Scope::Variant => "Variant",
+        }
+    }
+}
+
+const J: Key = ch('j');
+const K: Key = ch('k');
+const DOWN: Action = a!(Act::Down, &[J, code(KeyCode::Down)], "down", "Move down", H);
+const UP: Action = a!(Act::Up, &[K, code(KeyCode::Up)], "up", "Move up", H);
+const LEFT: Action = a!(
+    Act::Left,
+    &[ch('h'), code(KeyCode::Left)],
+    "previous panel",
+    "Focus the panel before this one",
+    H,
+);
+const RIGHT: Action = a!(
+    Act::Right,
+    &[ch('l'), code(KeyCode::Right)],
+    "next panel",
+    "Focus the panel after this one",
+    H,
+);
+const NEXT_TAB: Action = a!(Act::NextTab, &[ch(']')], "next tab", "Show the next tab", F);
+const PREV_TAB: Action = a!(
+    Act::PrevTab,
+    &[ch('[')],
+    "previous tab",
+    "Show the previous tab",
+    M,
+);
+const PAGE_DOWN: Action = a!(
+    Act::PageDown,
+    &[code(KeyCode::PageDown)],
+    "page down",
+    "Move down a page",
+    H,
+);
+const PAGE_UP: Action = a!(
+    Act::PageUp,
+    &[code(KeyCode::PageUp)],
+    "page up",
+    "Move up a page",
+    H,
+);
+const HELP: Action = a!(Act::Help, &[ch('?')], "help", "Show every key", H);
+const ASSIGN: Action = a!(
+    Act::Assign,
+    &[ch('m')],
+    "assign",
+    "Choose the machines that receive the selected file",
+    M,
+);
+const VARIANT: Action = a!(
+    Act::Variant,
+    &[ch('t')],
+    "variant",
+    "Add a variant of the selected file for one target",
+    M,
+);
+const HISTORY: Action = a!(
+    Act::History,
+    &[ch('H')],
+    "history",
+    "Show the commits of the selected file on the Git Commits tab",
+    M,
+);
+const COMMIT: Action = a!(
+    Act::Commit,
+    &[ch('c')],
+    "commit",
+    "Commit the staged changes (message box)",
+    F,
+);
+const AMEND: Action = a!(
+    Act::Amend,
+    &[ch('A')],
+    "amend",
+    "Replace the last commit with the staged changes",
+    M,
+);
+const FETCH: Action = a!(Act::Fetch, &[ch('f')], "fetch", "Fetch from the remote", F,);
+const PULL: Action = a!(
+    Act::Pull,
+    &[ch('p')],
+    "pull",
+    "Bring the branch up to the remote's; HOME is not touched",
+    F,
+);
+const PUSH: Action = a!(
+    Act::Push,
+    &[ch('P')],
+    "push",
+    "Push the branch to its remote (y/n)",
+    F,
+);
+const SYNC: Action = a!(
+    Act::Sync,
+    &[ch('S')],
+    "sync",
+    "Pull, apply, stage, commit and push in one plan (y/n)",
+    F,
+);
+const UNDO: Action = a!(
+    Act::Undo,
+    &[ch('z')],
+    "undo",
+    "Undo the last local action",
+    F
+);
+const REVIEW: Action = a!(
+    Act::Review,
+    &[ch('W')],
+    "review",
+    "Review the pending list and apply the checked items",
+    F,
+);
+const CANCEL: Action = a!(
+    Act::Cancel,
+    &[ch('n'), code(KeyCode::Esc)],
+    "cancel",
+    "Close without doing anything",
+    F,
+);
+const ESC_CANCEL: Action = a!(
+    Act::Cancel,
+    &[code(KeyCode::Esc)],
+    "cancel",
+    "Close without doing anything",
+    F,
+);
+const DELETE_CHAR: Action = a!(
+    Act::DeleteChar,
+    &[code(KeyCode::Backspace)],
+    "delete",
+    "Delete the last character",
+    H,
+);
+
+/// The actions of one scope, most useful first: the footer shows them in this
+/// order and drops whole entries from the end until it fits.
+pub fn table(scope: Scope) -> &'static [Action] {
+    match scope {
+        Scope::Global => {
+            const {
+                &[
+                    a!(
+                        Act::Quit,
+                        &[ch('q'), with(KeyCode::Char('c'), KeyModifiers::CONTROL)],
+                        "quit",
+                        "Quit dotwarden (Ctrl-C also in dialogs)",
+                        H,
+                    ),
+                    a!(
+                        Act::Help,
+                        &[ch('?')],
+                        "help",
+                        "Show every key; j/k scroll",
+                        H
+                    ),
+                    a!(
+                        Act::Menu,
+                        &[ch('x')],
+                        "menu",
+                        "List the focused panel's actions; Enter runs one",
+                        H,
+                    ),
+                    REVIEW,
+                    SYNC,
+                    FETCH,
+                    PULL,
+                    PUSH,
+                    UNDO,
+                    a!(
+                        Act::Values,
+                        &[ch('V')],
+                        "values",
+                        "Open the Values screen (variables and secrets)",
+                        M,
+                    ),
+                    a!(
+                        Act::Refresh,
+                        &[ch('r')],
+                        "refresh",
+                        "Re-read the files, the hide rules and the status",
+                        M,
+                    ),
+                    a!(
+                        Act::NextPanel,
+                        &[code(KeyCode::Tab)],
+                        "next panel",
+                        "Focus the next panel",
+                        H
+                    ),
+                    a!(
+                        Act::PrevPanel,
+                        &[code(KeyCode::BackTab)],
+                        "previous panel",
+                        "Focus the previous panel",
+                        H,
+                    ),
+                    a!(
+                        Act::Focus(Panel::Status),
+                        &[ch('1')],
+                        "status",
+                        "Focus Status",
+                        H
+                    ),
+                    a!(
+                        Act::Focus(Panel::Files),
+                        &[ch('2')],
+                        "files",
+                        "Focus Files",
+                        H
+                    ),
+                    a!(
+                        Act::Focus(Panel::Changes),
+                        &[ch('3')],
+                        "changes",
+                        "Focus Changes",
+                        H
+                    ),
+                    a!(Act::Focus(Panel::Git), &[ch('4')], "git", "Focus Git", H),
+                    a!(
+                        Act::Focus(Panel::Machines),
+                        &[ch('5')],
+                        "machines",
+                        "Focus Machines",
+                        H
+                    ),
+                    a!(
+                        Act::Focus(Panel::Pending),
+                        &[ch('0')],
+                        "pending",
+                        "Focus the Pending pane",
+                        H,
+                    ),
+                ]
+            }
+        }
+        Scope::Status => const { &[SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
+        Scope::Files => {
+            const {
+                &[
+                    a!(
+                        Act::Track,
+                        &[ch(' ')],
+                        "track",
+                        "Track or untrack the selected entry (or the v range) through a pending item",
+                        F,
+                    ),
+                    a!(
+                        Act::TrackAll,
+                        &[ch('a')],
+                        "track all",
+                        "Track every visible entry of the folder, or untrack them when all are",
+                        F,
+                    ),
+                    a!(
+                        Act::Assign,
+                        &[ch('m')],
+                        "assign",
+                        "Choose the machines that receive the selected file (or the v range)",
+                        F,
+                    ),
+                    a!(
+                        Act::Hide,
+                        &[ch('i')],
+                        "hide",
+                        "Hide (or un-hide) the selected path through a pending item",
+                        F,
+                    ),
+                    a!(
+                        Act::ShowHidden,
+                        &[ch('.')],
+                        "show hidden",
+                        "Show or hide the entries matched by hide rules",
+                        F,
+                    ),
+                    VARIANT,
+                    a!(
+                        Act::Encrypt,
+                        &[ch('E')],
+                        "encrypt",
+                        "Store the selected tracked file encrypted (pending item)",
+                        M,
+                    ),
+                    a!(
+                        Act::Range,
+                        &[ch('v')],
+                        "range",
+                        "Start or end a range selection; Space then acts on it",
+                        M,
+                    ),
+                    a!(
+                        Act::DropAll,
+                        &[ch('A')],
+                        "drop all",
+                        "Drop every pending item of the folder",
+                        M,
+                    ),
+                    HISTORY,
+                    a!(
+                        Act::Values,
+                        &[ch('V')],
+                        "values",
+                        "Open the Values screen (variables and secrets)",
+                        M,
+                    ),
+                    a!(
+                        Act::Open,
+                        &[ch('l'), code(KeyCode::Right), code(KeyCode::Enter)],
+                        "open",
+                        "Open the selected folder",
+                        H,
+                    ),
+                    a!(
+                        Act::Leave,
+                        &[ch('h'), code(KeyCode::Left), code(KeyCode::Backspace)],
+                        "back",
+                        "Go up to the parent folder",
+                        H,
+                    ),
+                    a!(
+                        Act::CancelRange,
+                        &[code(KeyCode::Esc)],
+                        "cancel range",
+                        "End the range selection",
+                        H,
+                    ),
+                    DOWN,
+                    UP,
+                    PAGE_DOWN,
+                    PAGE_UP,
+                    a!(
+                        Act::First,
+                        &[ch('<'), code(KeyCode::Home)],
+                        "first",
+                        "Select the first entry",
+                        H,
+                    ),
+                    a!(
+                        Act::Last,
+                        &[ch('>'), code(KeyCode::End)],
+                        "last",
+                        "Select the last entry",
+                        H,
+                    ),
+                ]
+            }
+        }
+        Scope::ChangesLocal => {
+            const {
+                &[
+                    a!(
+                        Act::Stage,
+                        &[ch(' ')],
+                        "stage",
+                        "Stage the selected change",
+                        F,
+                    ),
+                    a!(
+                        Act::StageAll,
+                        &[ch('a')],
+                        "stage all",
+                        "Stage every local change",
+                        F,
+                    ),
+                    COMMIT,
+                    NEXT_TAB,
+                    a!(
+                        Act::Discard,
+                        &[ch('d')],
+                        "discard",
+                        "Put the committed version back in HOME (y/n; snapshot first)",
+                        F,
+                    ),
+                    a!(
+                        Act::Lines,
+                        &[code(KeyCode::Enter)],
+                        "stage lines",
+                        "Stage single hunks or lines of the selected file",
+                        F,
+                    ),
+                    AMEND,
+                    ASSIGN,
+                    VARIANT,
+                    HISTORY,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::ChangesStaged => {
+            const {
+                &[
+                    a!(
+                        Act::Unstage,
+                        &[ch(' ')],
+                        "unstage",
+                        "Unstage the selected change",
+                        F,
+                    ),
+                    COMMIT,
+                    NEXT_TAB,
+                    a!(
+                        Act::UnstageAll,
+                        &[ch('a')],
+                        "unstage all",
+                        "Unstage every staged change",
+                        F,
+                    ),
+                    a!(
+                        Act::Lines,
+                        &[code(KeyCode::Enter)],
+                        "unstage lines",
+                        "Unstage single hunks or lines of the selected file",
+                        F,
+                    ),
+                    AMEND,
+                    ASSIGN,
+                    VARIANT,
+                    HISTORY,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::ChangesIncoming => {
+            const {
+                &[
+                    a!(
+                        Act::Apply,
+                        &[ch(' '), code(KeyCode::Enter)],
+                        "apply",
+                        "Write the selected incoming file to HOME (y/n; snapshot first)",
+                        F,
+                    ),
+                    a!(
+                        Act::ApplyAll,
+                        &[ch('a')],
+                        "apply all",
+                        "Write every incoming file to HOME (y/n; snapshot first)",
+                        F,
+                    ),
+                    FETCH,
+                    NEXT_TAB,
+                    ASSIGN,
+                    VARIANT,
+                    HISTORY,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::ChangesConflicts => {
+            const {
+                &[
+                    a!(
+                        Act::Resolve,
+                        &[code(KeyCode::Enter)],
+                        "resolve",
+                        "Open the conflict view of the selected file",
+                        F,
+                    ),
+                    NEXT_TAB,
+                    ASSIGN,
+                    VARIANT,
+                    HISTORY,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::Commits => {
+            const {
+                &[
+                    a!(
+                        Act::CommitFiles,
+                        &[code(KeyCode::Enter)],
+                        "files",
+                        "List the files of the selected commit",
+                        F,
+                    ),
+                    a!(
+                        Act::Revert,
+                        &[ch('r')],
+                        "revert",
+                        "Create a commit that reverts the selected one (y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::Restore,
+                        &[ch('R')],
+                        "restore",
+                        "Restore HOME files as of the selected commit (preview, y/n)",
+                        F,
+                    ),
+                    NEXT_TAB,
+                    PULL,
+                    PUSH,
+                    a!(
+                        Act::Merge,
+                        &[ch('M')],
+                        "merge",
+                        "Pull by merging the remote's commits",
+                        M,
+                    ),
+                    a!(
+                        Act::Continue,
+                        &[ch('C')],
+                        "continue",
+                        "Continue the merge once its conflicts are resolved",
+                        M,
+                    ),
+                    a!(Act::Abort, &[ch('X')], "abort", "Abort the merge", M),
+                    a!(
+                        Act::AllHistory,
+                        &[code(KeyCode::Esc)],
+                        "all history",
+                        "Show every commit again after H",
+                        M,
+                    ),
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::CommitFiles => {
+            const {
+                &[
+                    a!(
+                        Act::Diff,
+                        &[code(KeyCode::Enter), ch('l'), code(KeyCode::Right)],
+                        "diff",
+                        "Focus the diff of the selected file",
+                        F,
+                    ),
+                    a!(
+                        Act::Back,
+                        &[code(KeyCode::Esc), ch('h'), code(KeyCode::Left)],
+                        "back",
+                        "Back to the commits",
+                        F,
+                    ),
+                    DOWN,
+                    UP,
+                ]
+            }
+        }
+        Scope::CommitDiff => {
+            const {
+                &[
+                    a!(
+                        Act::Back,
+                        &[code(KeyCode::Esc), ch('h'), code(KeyCode::Left)],
+                        "back",
+                        "Back to the files of the commit",
+                        F,
+                    ),
+                    a!(
+                        Act::Down,
+                        &[J, code(KeyCode::Down)],
+                        "scroll down",
+                        "Scroll down a line",
+                        F
+                    ),
+                    a!(
+                        Act::Up,
+                        &[K, code(KeyCode::Up)],
+                        "scroll up",
+                        "Scroll up a line",
+                        F
+                    ),
+                    a!(
+                        Act::PageDown,
+                        &[code(KeyCode::PageDown)],
+                        "page down",
+                        "Scroll down a page",
+                        H,
+                    ),
+                    a!(
+                        Act::PageUp,
+                        &[code(KeyCode::PageUp)],
+                        "page up",
+                        "Scroll up a page",
+                        H,
+                    ),
+                    a!(
+                        Act::First,
+                        &[ch('<'), code(KeyCode::Home)],
+                        "top",
+                        "Scroll to the top",
+                        H,
+                    ),
+                    a!(
+                        Act::Last,
+                        &[ch('>'), code(KeyCode::End)],
+                        "bottom",
+                        "Scroll to the bottom",
+                        H,
+                    ),
+                ]
+            }
+        }
+        Scope::Branches => {
+            const {
+                &[
+                    a!(
+                        Act::Switch,
+                        &[code(KeyCode::Enter)],
+                        "switch",
+                        "Switch to the selected branch (preview, y/n); HOME never changes",
+                        F,
+                    ),
+                    a!(
+                        Act::NewBranch,
+                        &[ch('n')],
+                        "create",
+                        "Create a branch at the latest commit",
+                        F,
+                    ),
+                    a!(
+                        Act::Delete,
+                        &[ch('d')],
+                        "delete",
+                        "Delete the selected branch (preview, y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::ForceDelete,
+                        &[ch('D')],
+                        "force delete",
+                        "Delete the selected branch even when unmerged (preview, y/n)",
+                        M,
+                    ),
+                    NEXT_TAB,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::Remotes => {
+            const {
+                &[
+                    a!(
+                        Act::AddRemote,
+                        &[ch('n')],
+                        "add",
+                        "Add a remote: name, then URL (preview, y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::RemoveRemote,
+                        &[ch('d')],
+                        "remove",
+                        "Remove the selected remote (preview, y/n)",
+                        F,
+                    ),
+                    NEXT_TAB,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::Stash => {
+            const {
+                &[
+                    a!(
+                        Act::StashPush,
+                        &[ch('s')],
+                        "push",
+                        "Stash tracked HOME and index changes (preview, y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::StashPop,
+                        &[code(KeyCode::Enter)],
+                        "pop",
+                        "Restore the selected stash (preview, y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::StashDrop,
+                        &[ch('d')],
+                        "drop",
+                        "Delete the selected stash (preview, y/n)",
+                        F,
+                    ),
+                    NEXT_TAB,
+                    PREV_TAB,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::Machines => {
+            const {
+                &[
+                    a!(
+                        Act::Preview,
+                        &[code(KeyCode::Enter)],
+                        "preview",
+                        "Preview the tracked files the selected machine would receive",
+                        F,
+                    ),
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::Pending => {
+            const {
+                &[
+                    a!(
+                        Act::Review,
+                        &[code(KeyCode::Enter)],
+                        "review",
+                        "Review the checked items and apply them",
+                        F,
+                    ),
+                    a!(
+                        Act::Check,
+                        &[ch(' ')],
+                        "check",
+                        "Check or uncheck the selected item for the review",
+                        F,
+                    ),
+                    a!(
+                        Act::Drop,
+                        &[ch('d')],
+                        "drop",
+                        "Drop the selected pending item",
+                        F,
+                    ),
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
+        Scope::Values => {
+            const {
+                &[
+                    a!(
+                        Act::Edit,
+                        &[code(KeyCode::Enter), ch('e')],
+                        "edit",
+                        "Set the default of the selected variable or secret",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc)],
+                        "close",
+                        "Back to the panels",
+                        F,
+                    ),
+                    a!(
+                        Act::Show,
+                        &[ch(' ')],
+                        "show",
+                        "Show or hide the selected secret's value (unlocked vault)",
+                        F,
+                    ),
+                    a!(
+                        Act::Override,
+                        &[ch('o')],
+                        "override",
+                        "Set an override for one target: TARGET VALUE",
+                        F,
+                    ),
+                    a!(
+                        Act::NewVariable,
+                        &[ch('n')],
+                        "set variable",
+                        "Create a variable: NAME VALUE",
+                        F,
+                    ),
+                    a!(
+                        Act::NewSecret,
+                        &[ch('s')],
+                        "add secret",
+                        "Create a secret: NAME VALUE",
+                        F,
+                    ),
+                    a!(
+                        Act::Unlock,
+                        &[ch('u')],
+                        "unlock",
+                        "Unlock the vault (masked passphrase)",
+                        F,
+                    ),
+                    a!(Act::Lock, &[ch('L')], "lock", "Lock the vault", F),
+                    HELP,
+                    DOWN,
+                    UP,
+                ]
+            }
+        }
+        Scope::ValueInput => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "save",
+                        "Save what was typed",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::Conflict => {
+            const {
+                &[
+                    a!(
+                        Act::PickLocal,
+                        &[ch('l')],
+                        "local",
+                        "Keep this machine's side of the hunk",
+                        F,
+                    ),
+                    a!(
+                        Act::PickIncoming,
+                        &[ch('i')],
+                        "incoming",
+                        "Take the incoming side of the hunk",
+                        F,
+                    ),
+                    a!(Act::PickBoth, &[ch('b')], "both", "Keep both sides", F),
+                    a!(
+                        Act::Write,
+                        &[ch('w'), code(KeyCode::Enter)],
+                        "write",
+                        "Write the result and stage it (y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::Editor,
+                        &[ch('e')],
+                        "editor",
+                        "Edit the merge in $EDITOR",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc)],
+                        "cancel",
+                        "Back without writing anything",
+                        F,
+                    ),
+                    HELP,
+                    a!(
+                        Act::Down,
+                        &[J, code(KeyCode::Down)],
+                        "next hunk",
+                        "Next hunk",
+                        H
+                    ),
+                    a!(
+                        Act::Up,
+                        &[K, code(KeyCode::Up)],
+                        "previous hunk",
+                        "Previous hunk",
+                        H
+                    ),
+                ]
+            }
+        }
+        Scope::ConflictConfirm => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y'), code(KeyCode::Enter)],
+                        "write",
+                        "Write the result and stage it",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::Staging | Scope::Unstaging => {
+            if scope == Scope::Staging {
+                const {
+                    &[
+                        a!(
+                            Act::LineAct,
+                            &[ch(' '), code(KeyCode::Enter)],
+                            "stage line",
+                            "Stage the selected line (or the hunk on its header)",
+                            F,
+                        ),
+                        a!(
+                            Act::HunkAct,
+                            &[ch('a')],
+                            "stage hunk",
+                            "Stage the hunk of the selected line",
+                            F,
+                        ),
+                        NEXT_HUNK,
+                        PREV_HUNK,
+                        STAGING_BACK,
+                        HELP,
+                        DOWN,
+                        UP,
+                    ]
+                }
+            } else {
+                const {
+                    &[
+                        a!(
+                            Act::LineAct,
+                            &[ch(' '), code(KeyCode::Enter)],
+                            "unstage line",
+                            "Unstage the selected line (or the hunk on its header)",
+                            F,
+                        ),
+                        a!(
+                            Act::HunkAct,
+                            &[ch('a')],
+                            "unstage hunk",
+                            "Unstage the hunk of the selected line",
+                            F,
+                        ),
+                        NEXT_HUNK,
+                        PREV_HUNK,
+                        STAGING_BACK,
+                        HELP,
+                        DOWN,
+                        UP,
+                    ]
+                }
+            }
+        }
+        Scope::Help => {
+            const {
+                &[
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc), ch('?')],
+                        "close",
+                        "Close help",
+                        F,
+                    ),
+                    a!(
+                        Act::Down,
+                        &[J, code(KeyCode::Down)],
+                        "scroll",
+                        "Scroll down",
+                        F
+                    ),
+                    a!(
+                        Act::Up,
+                        &[K, code(KeyCode::Up)],
+                        "scroll up",
+                        "Scroll up",
+                        H
+                    ),
+                    a!(
+                        Act::PageDown,
+                        &[code(KeyCode::PageDown)],
+                        "page down",
+                        "Scroll down a page",
+                        F,
+                    ),
+                    a!(
+                        Act::PageUp,
+                        &[code(KeyCode::PageUp)],
+                        "page up",
+                        "Scroll up a page",
+                        H,
+                    ),
+                ]
+            }
+        }
+        Scope::Menu => {
+            const {
+                &[
+                    a!(
+                        Act::Run,
+                        &[code(KeyCode::Enter)],
+                        "run",
+                        "Run the selected action",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc)],
+                        "close",
+                        "Close the menu",
+                        F
+                    ),
+                    DOWN,
+                    UP,
+                ]
+            }
+        }
+        Scope::Review => {
+            const {
+                &[
+                    a!(
+                        Act::Check,
+                        &[ch(' ')],
+                        "check",
+                        "Check or uncheck the selected item",
+                        F,
+                    ),
+                    a!(
+                        Act::Apply,
+                        &[code(KeyCode::Enter)],
+                        "apply checked",
+                        "Apply the checked items",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    UP,
+                ]
+            }
+        }
+        Scope::Result => {
+            const {
+                &[a!(
+                    Act::Close,
+                    &[code(KeyCode::Enter), code(KeyCode::Esc)],
+                    "close",
+                    "Close the result",
+                    F,
+                )]
+            }
+        }
+        Scope::Details => {
+            const {
+                &[
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc), code(KeyCode::Enter), ch('q')],
+                        "close",
+                        "Close",
+                        F,
+                    ),
+                    a!(
+                        Act::Down,
+                        &[J, code(KeyCode::Down)],
+                        "scroll",
+                        "Scroll down",
+                        F
+                    ),
+                    a!(
+                        Act::Up,
+                        &[K, code(KeyCode::Up)],
+                        "scroll up",
+                        "Scroll up",
+                        H
+                    ),
+                    PAGE_DOWN,
+                    PAGE_UP,
+                ]
+            }
+        }
+        Scope::Commit => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "commit",
+                        "Commit with this message",
+                        F,
+                    ),
+                    a!(
+                        Act::NewLine,
+                        &[
+                            with(KeyCode::Char('j'), KeyModifiers::CONTROL),
+                            with(KeyCode::Enter, KeyModifiers::ALT),
+                            with(KeyCode::Enter, KeyModifiers::SHIFT),
+                        ],
+                        "new line",
+                        "Start a new line",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::ConfirmDiscard => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "discard",
+                        "Overwrite the file (snapshot first)",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::ConfirmApply => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "apply",
+                        "Write to HOME (snapshot first)",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::ConfirmPush => const { &[a!(Act::Yes, &[ch('y')], "push", "Push", F), CANCEL] },
+        Scope::ConfirmRevert => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "revert",
+                        "Create the revert commit",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::GitConfirm => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "confirm",
+                        "Do what the preview says",
+                        F
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::Sync => const { &[a!(Act::Yes, &[ch('y')], "sync", "Run the plan", F), CANCEL] },
+        Scope::SyncLocked => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "sync without them",
+                        "Run the plan without the files that need the vault",
+                        F,
+                    ),
+                    a!(
+                        Act::Unlock,
+                        &[ch('u')],
+                        "unlock",
+                        "Unlock the vault and make the plan again",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::SyncUnlock => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "unlock",
+                        "Unlock and make the plan again",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back to the plan",
+                        F,
+                    ),
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::NewBranch | Scope::RemoteUrl => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "preview",
+                        "Show what will happen",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::RemoteName => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "next",
+                        "Go on to the URL",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::Assign => {
+            const {
+                &[
+                    a!(
+                        Act::Cycle,
+                        &[ch(' ')],
+                        "cycle",
+                        "Cycle the target: include, exclude, none",
+                        F,
+                    ),
+                    a!(Act::Include, &[ch('i')], "include", "Include the target", F),
+                    a!(Act::Exclude, &[ch('x')], "exclude", "Exclude the target", F),
+                    a!(
+                        Act::Unset,
+                        &[ch('-')],
+                        "none",
+                        "Neither include nor exclude",
+                        F
+                    ),
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "add item",
+                        "Add the assignment as a pending item",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DOWN,
+                    UP,
+                ]
+            }
+        }
+        Scope::Variant => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "add variant",
+                        "Add the variant for the selected target as a pending item",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    UP,
+                ]
+            }
+        }
+    }
+}
+
+const NEXT_HUNK: Action = a!(
+    Act::NextHunk,
+    &[ch(']'), code(KeyCode::Tab)],
+    "next hunk",
+    "Jump to the next hunk",
+    M,
+);
+const PREV_HUNK: Action = a!(
+    Act::PrevHunk,
+    &[ch('['), code(KeyCode::BackTab)],
+    "previous hunk",
+    "Jump to the previous hunk",
+    M,
+);
+const STAGING_BACK: Action = a!(
+    Act::Close,
+    &[code(KeyCode::Esc), ch('q')],
+    "back",
+    "Back to Changes",
+    F,
+);
+
+/// The action a key runs in a scope, with the scope whose table bound it:
+/// panels fall back to the global keys.
+pub fn resolve(scope: Scope, key: &KeyEvent) -> Option<(Scope, Act)> {
+    let find = |s: Scope| {
+        table(s)
+            .iter()
+            .find(|a| a.keys.iter().any(|k| k.matches(key)))
+            .map(|a| (s, a.act))
+    };
+    find(scope).or_else(|| scope.is_panel().then(|| find(Scope::Global)).flatten())
+}
+
+/// The key shown for an action: the first key, and Enter or Esc when they
+/// also work (`Enter/Esc close`).
+pub fn key_label(action: &Action) -> String {
+    let mut shown = vec![action.keys[0].label()];
+    for k in &action.keys[1..] {
+        if k.mods.is_empty() && matches!(k.code, KeyCode::Enter | KeyCode::Esc) {
+            shown.push(k.label());
+        }
+    }
+    shown.join("/")
+}
+
+/// Every key of an action, for help (`j / ↓`).
+pub fn all_keys(action: &Action) -> String {
+    action
+        .keys
+        .iter()
+        .map(Key::label)
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// The actions the `x` menu offers in a scope.
+pub fn menu(scope: Scope) -> Vec<&'static Action> {
+    table(scope)
+        .iter()
+        .filter(|a| a.show != Show::Help)
+        .collect()
+}
+
+/// `key name` entries, most useful first, ending with `? help` in panels and
+/// screens; whole entries are dropped until the line fits `width` (R6).
+pub fn footer(scope: Scope, width: usize) -> String {
+    let mut tail: Vec<String> = Vec::new();
+    if scope.is_panel() {
+        tail.push("x menu".into());
+    }
+    if scope.is_panel() || scope.is_screen() {
+        tail.push("? help".into());
+    }
+    let mut entries: Vec<String> = table(scope)
+        .iter()
+        .filter(|a| a.show == Show::Footer)
+        .map(|a| format!("{} {}", key_label(a), a.name))
+        .collect();
+    let line = |e: &[String], tail: &[String]| format!(" {}", [e, tail].concat().join(" · "));
+    while !entries.is_empty() && line(&entries, &tail).chars().count() > width {
+        entries.pop();
+    }
+    if line(&entries, &tail).chars().count() > width && tail.len() > 1 {
+        tail.remove(0);
+    }
+    line(&entries, &tail)
+}
+
+/// Help lines: the scope's group first, then the global keys, then every
+/// other panel and screen. Each entry is (key column, text).
+pub fn help(first: Scope) -> Vec<(String, Vec<(String, String)>)> {
+    const ORDER: [Scope; 20] = [
+        Scope::Status,
+        Scope::Files,
+        Scope::ChangesLocal,
+        Scope::ChangesStaged,
+        Scope::ChangesIncoming,
+        Scope::ChangesConflicts,
+        Scope::Commits,
+        Scope::CommitFiles,
+        Scope::CommitDiff,
+        Scope::Branches,
+        Scope::Remotes,
+        Scope::Stash,
+        Scope::Machines,
+        Scope::Pending,
+        Scope::Values,
+        Scope::ValueInput,
+        Scope::Conflict,
+        Scope::ConflictConfirm,
+        Scope::Staging,
+        Scope::Unstaging,
+    ];
+    let mut scopes = vec![first];
+    if first != Scope::Global {
+        scopes.push(Scope::Global);
+    }
+    scopes.extend(
+        ORDER
+            .iter()
+            .filter(|s| !scopes.contains(s))
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    scopes
+        .into_iter()
+        .map(|s| {
+            let rows = table(s)
+                .iter()
+                .map(|a| (all_keys(a), format!("{}: {}", a.name, a.help)))
+                .collect();
+            (s.title().to_string(), rows)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One key runs one action per scope, so a later entry is never shadowed.
+    #[test]
+    fn no_key_is_bound_twice_in_a_scope() {
+        for s in Scope::ALL {
+            let mut seen = Vec::new();
+            for a in table(s) {
+                for k in a.keys {
+                    assert!(!seen.contains(k), "{s:?}: {} bound twice", k.label());
+                    seen.push(*k);
+                }
+            }
+        }
+    }
+}
