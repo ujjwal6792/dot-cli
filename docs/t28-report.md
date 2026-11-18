@@ -16,32 +16,25 @@ Built
   `track::apply_review` (track, wire, encrypt and every applied pending item). A record
   is written only when HOME holds exactly what chezmoi just rendered (bytes, link,
   storable mode) and the repository side read before rendering equals the one after.
-- Read in `changes::apply_incoming` (`vault_locked`, so sync, `dw apply`, onboarding)
-  and `status` (`vault_locked_files`, so `Vault locked: N…`, the `dw vault unlock`
-  next step and the TUI `vault: locked (N need the vault)`). Rendering still leaves out
-  every vault file while locked; explicit paths (`dw apply ~/x`, `dw stage ~/x`) are
-  refused as before.
-- `Plan::question()` builds the sync question; the CLI prints it with ` [Y/n]`, the TUI
-  Sync dialog shows it as its last line (`src/tui/ui.rs`, 2 lines).
-- Journal: `track::journal_summary` for several applied items of one kind.
+- Read in `changes::apply_incoming` (`vault_locked`: sync, `dw apply`, onboarding) and
+  `status` (`Vault locked: N…`, the `dw vault unlock` step, the TUI status). Rendering
+  still leaves out every vault file while locked; explicit paths are refused as before.
+- `Plan::question()` builds the sync question (CLI adds ` [Y/n]`; the TUI Sync dialog
+  shows it as its last line). Journal: `track::journal_summary`.
 
 Decisions
-- Recording in `scan` keeps it to one rule (self-verified against the render) instead of
-  per-command bookkeeping; stage and item applies refresh because their scan ran before
-  they wrote. A record is a fact about a (HOME, repository) content pair, so a race or an
-  older record can only make a file count as changed.
+- Recording in `scan` is one rule, self-verified against the render; stage and item
+  applies refresh because their scan ran before they wrote. A record is a fact about a
+  (HOME, repository) pair, so a race or an old record can only mean "changed".
 - Push phrase: `push to origin` when the commit is the only one pushed, else `push N
   commits to origin`; a pending push reads `ask a human to approve pushing … to origin`.
 - Mixed applies keep "N pending items" (glossary term).
 
-Wording (journal, `dw undo` / `dw undo --list`): "N track items" → "N files tracked";
-likewise untrack/discard/encrypt → "files untracked/discarded/encrypted", resolve →
-"conflicts resolved", assign → "assignments changed", hide_add/hide_remove → "hide rules
-added/removed", remote_add/remove → "remotes added/removed", push → "pushes approved",
-machine_add/rename/retire → "machines registered/renamed/retired", variant_add/remove →
-"variants added/removed", value_set/unset/remove → "values set/unset/removed",
-value_wire → "files wired to values", secret_move → "secrets moved", stash_drop →
-"stashes dropped", branch_delete → "branches deleted". Sync: `Proceed? [Y/n]` → the plan
+Wording: journal "N track items" → "N files tracked", and for the other kinds "files
+untracked/discarded/encrypted", "conflicts resolved", "assignments changed", "hide rules
+added/removed", "remotes added/removed", "pushes approved", "machines registered/renamed/
+retired", "variants added/removed", "values set/unset/removed", "files wired to values",
+"secrets moved", "stashes dropped", "branches deleted"; sync `Proceed? [Y/n]` → the plan
 sentence.
 
 Tests: fmt, clippy clean; full suite 506 passed, 0 failed. New: unit tests of the HMAC
@@ -65,5 +58,4 @@ Gaps
 - "State directory deleted" is tested by deleting the two fingerprint files: the state
   directory also holds `machine.toml` and chezmoi's state, whose loss is outside T28.
 - The backup state counts no vault file while locked (as before T28).
-- "Fingerprint" is not a GLOSSARY.md term; the TUI's "Discarded N items" message is not
-  journal text and was left.
+- "Fingerprint" is not a GLOSSARY.md term; the TUI "Discarded N items" message was left.
