@@ -89,7 +89,7 @@ fn init_yes_to_both_questions_leaves_a_vault_and_the_gh_remote() {
     let mut t = TestEnv::new();
     with_vault_answers(&mut t);
     let log = fake_gh(&mut t, false);
-    let (code, out) = t.dw_tty(&["init", "--name", "mac"], "y\nI saved it\ny\n");
+    let (code, out) = t.dw_tty(&["init", "--name", "mac"], "y\nI saved it\ny\ny\n");
     assert_eq!(code, 0, "{out}");
     assert!(has_vault(&t), "{out}");
     assert_eq!(origin(&t).as_deref(), Some(SSH_URL), "{out}");
@@ -100,6 +100,47 @@ fn init_yes_to_both_questions_leaves_a_vault_and_the_gh_remote() {
     );
     assert!(out.contains("next: dw track ~/.gitconfig"), "{out}");
     assert!(!out.contains("next: dw remote add"), "{out}");
+    assert!(out.contains("Initialised repository at ~/"), "{out}");
+    assert!(
+        !out.contains(&format!("repository at {}", t.dirs().repo().display())),
+        "{out}"
+    );
+}
+
+#[test]
+fn declining_to_add_the_gh_repository_leaves_no_remote_and_says_how_to_add_it() {
+    let mut t = TestEnv::new();
+    let log = fake_gh(&mut t, false);
+    let (code, out) = t.dw_tty(&["init", "--name", "mac", "--no-vault"], "y\nn\n");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(origin(&t), None, "{out}");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.lines().any(|l| l == "repo create dotfiles --private"));
+    assert!(
+        out.contains(&format!("exists on GitHub at {SSH_URL}")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("`dw remote add origin {SSH_URL}`")),
+        "{out}"
+    );
+}
+
+#[test]
+fn creating_with_gh_and_adding_the_remote_are_two_questions() {
+    let mut t = TestEnv::new();
+    fake_gh(&mut t, false);
+    let (code, out) = t.dw_tty(&["init", "--name", "mac", "--no-vault"], "y\n\n");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Run `gh repo create dotfiles --private`? [Y/n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("Add {SSH_URL} as remote origin? [Y/n]")),
+        "{out}"
+    );
+    assert_eq!(origin(&t).as_deref(), Some(SSH_URL), "{out}");
 }
 
 #[test]

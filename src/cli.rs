@@ -1814,7 +1814,10 @@ fn report_registration(
         }
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
-        println!("{verb} repository at {}", store.repo().display());
+        println!(
+            "{verb} repository at {}",
+            crate::paths::tilde(&store.dirs.home, &store.repo())
+        );
         println!(
             "{} machine {}",
             if reg.created { "Registered" } else { "Adopted" },
@@ -1977,7 +1980,7 @@ fn init_remote(store: &Store) -> Result<()> {
         let name = onboard::GH_DEFAULT_NAME;
         println!("gh is signed in, so a private GitHub repository can hold the backup.");
         let answer = read_answer(&format!(
-            "Run `gh repo create {name} --private` and add it as remote origin? [Y/n, or another name] "
+            "Run `gh repo create {name} --private`? [Y/n, or another name] "
         ))?;
         let name = match answer.as_deref() {
             None => return skip_remote(),
@@ -1988,7 +1991,12 @@ fn init_remote(store: &Store) -> Result<()> {
         if let Some(name) = name {
             match onboard::gh_create(store, &name) {
                 Ok(url) => {
-                    println!("Created the private GitHub repository {name}");
+                    println!("Created the private GitHub repository {name}: {url}");
+                    let answer = read_answer(&format!("Add {url} as remote origin? [Y/n] "))?;
+                    if !yes(answer.as_deref()) {
+                        println!("{}", onboard::remote_declined(&url));
+                        return Ok(());
+                    }
                     if add_remote_reporting(store, &url) {
                         return Ok(());
                     }

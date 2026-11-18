@@ -100,8 +100,13 @@ struct Input {
 /// What a confirmation runs.
 enum Run {
     Create(String),
-    Clone { url: String, name: String },
+    Clone {
+        url: String,
+        name: String,
+    },
     Gh(String),
+    /// The repository `gh` created, to add as origin (its own confirmation).
+    AddGh(String),
     Url(String),
     Track(Vec<Item>),
     Import(Arc<ImportPlan>),
@@ -559,6 +564,12 @@ impl Onboarding {
                     self.screen = input(Field::CloneName, self.answers.clone_name.clone());
                 }
                 Run::Gh(_) => self.screen = input(Field::GhName, self.answers.gh_name.clone()),
+                Run::AddGh(url) => {
+                    // The repository exists; only the remote is declined.
+                    self.note = Some(onboard::remote_declined(url));
+                    self.gh = Gh::SignedOut;
+                    self.screen = input(Field::Url, "");
+                }
                 Run::Url(_) => self.screen = input(Field::Url, self.answers.url.clone()),
                 Run::Track(_) => self.screen = Screen::Pick,
                 Run::Import(_) => self.prev_step(store, jobs),
@@ -793,7 +804,7 @@ impl Onboarding {
                     let reg = onboard::create(s, &name, DEFAULT_BRANCH).map_err(fmt_err)?;
                     Ok(Out::Ran(format!(
                         "created the repository at {} and registered machine {}",
-                        s.repo().display(),
+                        crate::paths::tilde(&s.dirs.home, &s.repo()),
                         reg.machine.name
                     )))
                 });
@@ -836,11 +847,20 @@ impl Onboarding {
                                 });
                             }
                         };
-                        match onboard::remote_add(s, &url, None) {
-                            Ok(w) => Ok(Out::Ran(remote_fact(&url, w))),
+                        match onboard::remote_preview(s, &RemoteChoice::Url(url.clone())) {
+                            Ok(mut lines) => {
+                                lines.insert(
+                                    0,
+                                    format!("gh created the private repository at {url}"),
+                                );
+                                Ok(Out::Confirm(Confirm {
+                                    lines,
+                                    run: Run::AddGh(url),
+                                }))
+                            }
                             Err(e) => Ok(Out::GhFailed {
                                 message: format!(
-                                    "gh created the repository, but adding {url} failed: {}",
+                                    "gh created the repository at {url}, but it cannot be added: {}",
                                     fmt_err(e)
                                 ),
                                 created: Some(url),
@@ -848,6 +868,21 @@ impl Onboarding {
                         }
                     },
                 );
+            }
+            Run::AddGh(url) => {
+                self.screen = Screen::Confirm(again(Run::AddGh(url.clone())));
+                self.job(store, jobs, "Adding the remote…", true, move |s| {
+                    match onboard::remote_add(s, &url, None) {
+                        Ok(w) => Ok(Out::Ran(remote_fact(&url, w))),
+                        Err(e) => Ok(Out::GhFailed {
+                            message: format!(
+                                "gh created the repository at {url}, but adding it failed: {}",
+                                fmt_err(e)
+                            ),
+                            created: Some(url),
+                        }),
+                    }
+                });
             }
             Run::Url(url) => {
                 self.screen = Screen::Confirm(again(Run::Url(url.clone())));

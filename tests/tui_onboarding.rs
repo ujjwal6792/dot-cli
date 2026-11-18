@@ -264,6 +264,8 @@ fn new_path(tui: &mut Tui, mut each: impl FnMut(&mut Tui, &str)) {
     tui.enter();
     each(tui, "New repository 3/4: Remote");
     tui.press('y');
+    each(tui, "New repository 3/4: Remote");
+    tui.press('y');
     each(tui, "New repository 4/4: First files");
     tui.move_to(".vimrc");
     tui.press(' ');
@@ -395,7 +397,7 @@ fn esc_on_step_two_returns_to_step_one_and_says_what_exists() {
     let screen = tui.screen();
     assert!(screen.contains("New repository 1/4: Machine"), "{screen}");
     assert!(screen.contains("already ran"), "{screen}");
-    assert!(screen.contains("created the repository at"), "{screen}");
+    assert!(screen.contains("created the repository at ~/"), "{screen}");
     assert!(screen.contains("does not undo"), "{screen}");
     assert!(tui.repo().join("dotwarden.toml").is_file());
     assert_fits(&tui.rows(), "1/4: Machine");
@@ -566,4 +568,39 @@ fn the_import_path_asks_for_the_vault_before_the_preview_and_moves_the_secret_in
     assert!(tui.origin().is_some());
     let tracked = tui.t.dw_ok(&["ls", ".config/gh"]);
     assert!(tracked.contains("hosts.yml"), "{tracked}");
+}
+
+#[test]
+fn gh_creates_first_and_the_remote_is_a_second_confirmation_that_esc_declines() {
+    let (mut tui, log) = new_setup();
+    tui.enter();
+    tui.answer("mac");
+    tui.press('y');
+    tui.press('s');
+    tui.enter();
+    tui.press('y');
+    let screen = tui.screen();
+    assert!(screen.contains("3/4: Remote"), "{screen}");
+    assert!(
+        screen.contains(&format!("created the private repository at {SSH_URL}")),
+        "{screen}"
+    );
+    assert!(screen.contains("add remote origin"), "{screen}");
+    assert_fits(&tui.rows(), "3/4: Remote");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.lines().any(|l| l == "repo create dotfiles --private"));
+    assert_eq!(tui.origin(), None, "gh alone adds no remote");
+    tui.esc();
+    let screen = tui.screen();
+    assert!(
+        screen.contains(&format!("exists on GitHub at {SSH_URL}")),
+        "{screen}"
+    );
+    assert!(screen.contains("dw remote add origin"), "{screen}");
+    assert_eq!(tui.origin(), None);
+    // Back from the URL question goes to the step before: gh is not run again.
+    tui.esc();
+    assert!(tui.screen().contains("2/4: Vault"));
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.matches("repo create").count(), 1, "{calls}");
 }

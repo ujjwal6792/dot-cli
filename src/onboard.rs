@@ -9,9 +9,11 @@
 //! 2. [`Step::Vault`]: [`vault_preview`], [`vault_prepare`] (the recovery code
 //!    in `NewVault::code`, shown once, confirmed with "I saved it"), [`vault_write`].
 //! 3. [`Step::Remote`]: [`gh_status`]; when [`Gh::Ready`], [`remote_preview`] of
-//!    [`RemoteChoice::Gh`] and [`gh_create`] (its SSH URL); otherwise, or when
-//!    `gh_create` fails (show its message), ask for a URL ([`REMOTE_EXAMPLE`])
-//!    and preview [`RemoteChoice::Url`]. Then [`remote_add`]. No URL: skipped.
+//!    [`RemoteChoice::Gh`] and [`gh_create`] (its SSH URL); then, as a separate
+//!    confirmation, show that URL and ask whether to [`remote_add`] it
+//!    (declined: [`remote_declined`]). When `gh_create` fails (show its
+//!    message), or without gh, ask for a URL ([`REMOTE_EXAMPLE`]), preview
+//!    [`RemoteChoice::Url`] and [`remote_add`]. No URL: skipped.
 //! 4. [`Step::Track`]: [`track_suggestions`] (none preselected), [`track_preview`],
 //!    [`track_run`].
 //!
@@ -318,7 +320,7 @@ pub fn remote_preview(store: &Store, choice: &RemoteChoice) -> Result<Vec<String
                 format!(
                     "create the private GitHub repository {name} (`gh repo create {name} --private`)"
                 ),
-                "add it as remote origin by its SSH URL".into(),
+                "then show its SSH URL and ask whether to add it as remote origin".into(),
             ]
         }
         RemoteChoice::Url(url) => {
@@ -374,6 +376,14 @@ pub fn gh_create(store: &Store, name: &str) -> Result<String> {
         .filter(|u| !u.is_empty())
         .map(str::to_string)
         .ok_or_else(|| anyhow!("gh created {created} but did not report its SSH URL"))
+}
+
+/// What the human is told when they decline to add the repository `gh`
+/// created: it exists, and how to add it later.
+pub fn remote_declined(url: &str) -> String {
+    format!(
+        "The repository exists on GitHub at {url}; add it later with `dw remote add origin {url}`."
+    )
 }
 
 /// Add `url` as remote origin through the code of `dw remote add` (the
