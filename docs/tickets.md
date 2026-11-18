@@ -14,7 +14,7 @@ lazygit-style, multi-machine dotfiles tool on bundled chezmoi + git + delta, wit
 an encrypted vault that agents cannot read. Spec: `docs/spec.md` on branch `v2`.
 Glossary: `GLOSSARY.md`. Decisions: `docs/adr/0001`–`0009`.
 
-Children: #T1–#T28 below (order to v1.0.0 in "Road to v1.0.0"). v1 issues are
+Children: #T1–#T29 below (order to v1.0.0 in "Road to v1.0.0"). v1 issues are
 labelled `v1-retired`.
 
 ---
@@ -195,7 +195,7 @@ Agreed order after T13. Each milestone ends with the full suite green.
 2. **Approvals and messages**: T26, T27, T28.
 3. **TUI**: T19, T20a, T21.
 4. **Settings**: T14.
-5. **Release**: T22, T15 (tags `v1.0.0-rc.1`).
+5. **Release**: T22, T29, T15 (tags `v1.0.0-rc.1`).
 6. **After rc.1**: T20b.
 
 Two lanes run in parallel from T27 on (owner, 2026-11-18): T27 → T19 → T28 → T22 in
@@ -505,6 +505,46 @@ Spec §2 (bundle contents).
 - Man pages and completions generated at build time into the bundle layout.
 
 Blocked by T28; its last check is blocked by T14.
+
+## T29: Dogfooding round 3: what writing the documentation found
+
+Spec §5, §5a, §7, §9. Findings are numbered as in `docs/t22-report.md`.
+
+Secrets and the vault first:
+
+- The secret check reports every key-like line of a file, not the first one, and
+  every one moves into the vault: an import or track of `~/.aws/credentials`
+  leaves no secret value in the repository (finding 1). The patterns are checked
+  against the usual credential files.
+- Staging or syncing a tracked file that gained key-like text does not put the
+  value into the index: with a vault it moves into it by the track rule, without
+  one the file is skipped and listed (finding 2). The wire message no longer
+  asks to stage first.
+- `dw clone` in a terminal asks for the vault passphrase when the repository has
+  a vault; without a terminal it names `dw vault unlock` (finding 3).
+- `dw vault passwd` and `dw vault recover` say that the change reaches other
+  machines with the next sync and end with `next: dw sync` (finding 15); the
+  track note for an encrypted file says "encrypted", not "reference" (13).
+
+Then messages:
+
+- `next:` lines: init with a bare repository in HOME names import (4); status
+  does not offer a stale pending item (6) and prints one `Next:` block (7);
+  `dw approve` without a terminal names the terminal form (8); nothing tracked
+  means `next: dw track` (11); `dw resolve` gets one (16).
+- `dw undo --list` marks an entry that can no longer be undone (5); the import
+  preview leaves out a folder with no file to import (9); sync lists a file
+  staged earlier once (10); "need the vault" agrees in number (12); a person
+  without a terminal is not told "1 from human" (14).
+- The remote question of `dw init` takes `n` as "no" (17).
+- README and the guides follow these changes and gain the Settings section (T14).
+
+Acceptance: an import and a track of a file with two secrets leave neither value
+in the repository's files or history; a stage and a sync of a tracked file that
+gained a secret leave no value in the index; a pty test of `dw clone` asking for
+the passphrase; one test per message above.
+
+Blocked by T22; the Settings section is blocked by T14.
 
 ## T15: Distribution and multi-machine acceptance
 
