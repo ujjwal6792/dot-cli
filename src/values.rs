@@ -552,7 +552,7 @@ pub fn reverse(
 // ---- where references live ---------------------------------------------
 
 /// Names referenced by each tracked file: HOME path to names.
-fn references(
+pub(crate) fn references(
     repo: &Path,
     tracked: &Tracked,
     vars: &Variants,

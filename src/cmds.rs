@@ -2379,12 +2379,13 @@ pub fn sync_cmd(
     loop {
         // A known stop with nothing to apply first, or a plan that writes nothing,
         // needs no question (R3).
-        let work = !plan.apply.is_empty()
-            || (plan.stop.is_none() && (plan.message.is_some() || plan.push_commits > 0));
-        if !tty || yes || agent || !work {
+        let Some(question) = plan.question() else {
+            break;
+        };
+        if !tty || yes || agent {
             break;
         }
-        print!("Proceed? [Y/n] ");
+        print!("{question} [Y/n] ");
         std::io::stdout().flush()?;
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line)?;

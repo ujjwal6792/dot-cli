@@ -184,6 +184,17 @@ fn undo_list_shows_the_journal_and_snapshot_alone_lists() {
 }
 
 #[test]
+fn the_journal_names_a_track_of_two_files_in_files() {
+    let t = env();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    write(&t, ".a", "one\n");
+    write(&t, ".b", "two\n");
+    t.dw_ok(&["track", ".a", ".b", "--apply"]);
+    let list = t.dw_ok(&["undo", "--list"]);
+    assert!(list.contains("2 files tracked"), "{list}");
+}
+
+#[test]
 fn undo_with_an_empty_journal_says_so() {
     let t = env();
     t.dw_ok(&["init", "--name", "testbox"]);

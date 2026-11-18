@@ -1720,7 +1720,8 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
         ),
         Dialog::Sync(plan) => {
             // The plan's first line names the machine and branch: it is the title.
-            let l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
+            let mut l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
+            l.extend(plan.question().map(Line::from));
             let title = format!(
                 " Sync {}: {} with {} ",
                 plan.machine,
