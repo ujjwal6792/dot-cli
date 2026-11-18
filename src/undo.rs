@@ -185,7 +185,9 @@ pub fn record_discard(store: &Store, snapshot: Option<String>, files: &[String],
 /// "stage ~/.zshrc" or "stage 3 files"; paths are HOME-relative or already shown.
 pub fn describe(verb: &str, paths: &[String]) -> String {
     match paths {
-        [one] if one.starts_with("~/") || one.starts_with("repo:") => format!("{verb} {one}"),
+        [one] if one.starts_with("~/") || one.starts_with(crate::repo::SHARED) => {
+            format!("{verb} {one}")
+        }
         [one] => format!("{verb} ~/{one}"),
         many => format!("{verb} {} files", many.len()),
     }

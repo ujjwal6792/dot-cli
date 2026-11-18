@@ -348,7 +348,7 @@ fn selected(sel: Option<&[String]>, path: &str) -> bool {
 
 fn tilde(c: &Change) -> String {
     if c.kind == "repo" || c.kind == "merge" {
-        format!("repo:{}", c.path)
+        crate::repo::shared(&c.path)
     } else {
         track::tilde(&c.path)
     }
@@ -541,7 +541,7 @@ pub(crate) fn stage_with(
                 for f in &found {
                     skipped.push(Skipped {
                         path: track::tilde(&f.rel),
-                        reason: "holds a secret; run `dw vault init` first (it would be moved to the vault)".into(),
+                        reason: "holds a secret — run `dw vault init` first: the secret then moves to the vault".into(),
                     });
                 }
             }
@@ -1031,7 +1031,7 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
 
 // ---- apply incoming ------------------------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct Applied {
     pub dry_run: bool,
     pub applied: Vec<String>,

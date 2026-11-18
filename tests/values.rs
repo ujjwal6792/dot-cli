@@ -175,7 +175,7 @@ fn wiring_stores_a_template_and_renders_the_same_file() {
     a.dw_ok(&["values", "set-variable", "FONT", "Menlo", "--apply"]);
     let dry = a.dw_ok(&["values", "wire", ".conf", "FONT", "--dry-run"]);
     assert!(
-        dry.contains("1 occurrence(s)") && dry.contains("home/dot_conf.tmpl"),
+        dry.contains("1 occurrence(s)") && dry.contains("~ ~/.conf  (updated)"),
         "{dry}"
     );
     assert!(

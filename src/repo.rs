@@ -20,6 +20,38 @@ pub const DATA_FILE: &str = "home/.chezmoidata/dotwarden.toml";
 /// conflict textually; chezmoi deep-merges them into `dotwarden.machines`.
 pub const MACHINES_DIR: &str = "home/.chezmoidata/dotwarden-machines";
 
+/// Marks a shown name as a shared record rather than a HOME file.
+pub const SHARED: &str = "shared: ";
+
+/// How human output names a repository file that is not a tracked file's own
+/// content (R8): `shared: machine registry (laptop)`. `--json` keeps the path.
+pub fn shared(path: &str) -> String {
+    let named = |dir: &str| {
+        path.strip_prefix(dir)
+            .and_then(|r| r.strip_prefix('/'))
+            .map(|r| r.strip_suffix(".toml").unwrap_or(r))
+    };
+    let what = if path == DATA_FILE {
+        "tracked folders and assignments".to_string()
+    } else if path == crate::hide::HIDE_FILE {
+        "hide rules".to_string()
+    } else if let Some(n) = named(MACHINES_DIR) {
+        format!("machine registry ({n})")
+    } else if let Some(n) = named(crate::values::DIR) {
+        format!("values ({n})")
+    } else if path.starts_with(crate::vault::ROOT) {
+        "vault".to_string()
+    } else if let Some(r) = named(crate::variants::DIR) {
+        let file = r.rsplit_once('/').map_or(r, |(f, _)| f);
+        format!("variants of ~/{file}")
+    } else if let Some((target, _)) = crate::source::decode_source_path(Path::new(""), path) {
+        return format!("~/{target} (stored form)");
+    } else {
+        "repository settings".to_string()
+    };
+    format!("{SHARED}{what}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
     pub machine: Machine,

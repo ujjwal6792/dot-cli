@@ -653,9 +653,8 @@ pub fn no_vault_message(out: &[Found]) -> String {
         .map(|f| format!("{} ({})", tilde(&f.rel), f.where_text()))
         .collect();
     format!(
-        "possible secret in {}; it must not be written to the repository: \
-         run `dw vault init`, then track again — the secret will be moved to the vault \
-         (a human can pass --allow-plaintext to store the file as it is)",
+        "possible secret in {} — run `dw vault init`, then track again: the secret \
+         moves to the vault",
         files.join("; ")
     )
 }

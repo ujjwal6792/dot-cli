@@ -246,7 +246,7 @@ fn dry_run_shows_the_preview_and_changes_nothing() {
     let r = ok(&t, &["track", ".zshrc", "--dry-run"]);
     assert!(
         r.out.contains("Dry run: nothing was changed")
-            && r.out.contains("home/dot_zshrc")
+            && r.out.contains("+ ~/.zshrc")
             && r.out.contains("all machines"),
         "{}",
         r.out
@@ -803,7 +803,7 @@ fn pending_list_show_drop_and_ids_are_never_reused() {
         show.contains("#2")
             && show.contains("Track ~/.b")
             && show.contains("requested by human")
-            && show.contains("home/dot_b")
+            && show.contains("+ ~/.b")
             && show.contains("applies to: all machines"),
         "{show}"
     );
@@ -858,7 +858,7 @@ fn status_counts_pending_items() {
     assert_eq!(ok(&t, &["status", "--json"]).json()["pending"], 0);
     ok(&t, &["track", ".a"]);
     assert_eq!(ok(&t, &["status", "--json"]).json()["pending"], 1);
-    assert!(ok(&t, &["status"]).out.contains("Pending:    1"));
+    assert!(ok(&t, &["status"]).out.contains("Pending items: 1"));
 }
 
 #[test]
@@ -1526,7 +1526,7 @@ fn planning_and_dry_runs_do_not_need_the_mutation_lock() {
     let held = t.store().lock().unwrap();
     // Previews never wait for a running mutation ...
     let r = ok(&t, &["track", ".a", "--dry-run"]);
-    assert!(r.out.contains("home/dot_a"));
+    assert!(r.out.contains("+ ~/.a"), "{}", r.out);
     ok(&t, &["hide", "add", "/x/", "--dry-run"]);
     // ... only storing the item does, and says so.
     let r = dw(&t, &["track", ".a"]);
@@ -1686,7 +1686,7 @@ fn untracking_a_folder_also_removes_the_assignment_of_the_folder_itself() {
     t.git(&repo(&t), &["commit", "-qm", "assign"]);
     let j = ok(&t, &["untrack", ".config/app", "--dry-run", "--json"]).json();
     let data = j["items"][0]["item"]["preview"]["data"].to_string();
-    assert!(data.contains("assignment of ~/.config/app from"), "{data}");
+    assert!(data.contains("assignment of ~/.config/app"), "{data}");
     ok(&t, &["untrack", ".config/app", "--apply"]);
     let data = fs::read_to_string(repo(&t).join("home/.chezmoidata/dotwarden.toml")).unwrap();
     assert!(

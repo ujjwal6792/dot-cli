@@ -275,7 +275,7 @@ pub fn plan(store: &Store, from: &From, cwd: &Path, requester: &str) -> Result<I
     };
     let ctx = Ctx::load(store)?;
     let (files, mut skipped) = sort_out(store, &ctx, &listed);
-    let grouping = group(&store.dirs.home, &ctx, &files);
+    let mut grouping = group(&store.dirs.home, &ctx, &files);
     let args: Vec<String> = grouping
         .folders
         .iter()
@@ -315,6 +315,23 @@ pub fn plan(store: &Store, from: &From, cwd: &Path, requester: &str) -> Result<I
             });
         }
     }
+    // The summary counts what is added: a file refused one by one (a secret
+    // without a vault) is a skip, and a folder holds only the files it tracks.
+    let added: BTreeMap<String, usize> = planned
+        .items
+        .iter()
+        .filter_map(|i| match &i.action {
+            Action::Track { path, files, .. } => Some((tilde_rel(path), files.len())),
+            _ => None,
+        })
+        .collect();
+    grouping.files.retain(|f| added.contains_key(f));
+    grouping.folders.retain_mut(|f| {
+        added.get(&f.path).is_some_and(|n| {
+            f.files = *n;
+            true
+        })
+    });
     skipped.append(&mut planned.skipped);
     skipped.sort_by(|a, b| a.path.cmp(&b.path));
     planned.skipped = skipped;

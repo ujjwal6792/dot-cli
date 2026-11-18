@@ -126,11 +126,11 @@ fn import_from_a_bare_repo_groups_skips_and_leaves_it_untouched() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     for line in [
         &format!("Import from ~/.cfg at {head}: 9 listed path(s)") as &str,
-        "Tracked folders:\n  ~/.config/fish/functions (1 file(s))\n  ~/.config/gh (2 file(s))\n  ~/.config/nvim (2 file(s))\n",
+        "Tracked folders:\n  ~/.config/fish/functions (1 file(s))\n  ~/.config/gh (1 file(s))\n  ~/.config/nvim (2 file(s))\n",
         "Single files:\n  ~/.config/fish/config.fish\n  ~/.zshrc\n",
-        "~/.cache/zsh/compdump: ~/.cache/zsh/compdump is hidden",
-        "~/.gone: ~/.gone does not exist",
-        "~/.config/gh/hosts.yml: possible secret (line 2",
+        "skipped ~/.cache/zsh/compdump: hidden:",
+        "skipped ~/.gone: does not exist",
+        "skipped ~/.config/gh/hosts.yml: possible secret (line 2",
         "Dry run: nothing was changed",
     ] {
         assert!(r.out.contains(line), "missing {line:?} in\n{}", r.out);
@@ -224,9 +224,9 @@ fn import_reads_a_path_list_from_stdin() {
         r.out
     );
     assert!(r.out.contains("Single files:\n  ~/.zshrc\n"), "{}", r.out);
-    for skip in ["  ../outside: ", "  /etc/hosts: "] {
+    for skip in ["skipped ../outside: ", "skipped /etc/hosts: "] {
         let line = r.out.lines().find(|l| l.starts_with(skip)).unwrap_or("");
-        assert!(line.contains("is outside HOME"), "{skip}: {}", r.out);
+        assert!(line.contains("outside HOME"), "{skip}: {}", r.out);
     }
 }
 
@@ -238,7 +238,7 @@ fn nothing_to_import_exits_1() {
     let r = dw(&t, &["import", "--from-file", "list.txt", "--verbose"]);
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
     assert!(
-        r.out.contains("~/.missing: ~/.missing does not exist"),
+        r.out.contains("skipped ~/.missing: does not exist"),
         "{}",
         r.out
     );
@@ -397,6 +397,26 @@ fn a_large_import_prints_capped_lists_and_skips_grouped_by_reason() {
 }
 
 #[test]
+fn the_summary_of_a_large_import_counts_what_is_added_and_what_is_skipped() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    assert_eq!(large_list(&t, true), 300);
+    let r = dw(&t, &["import", "--from-file", "list.txt", "--dry-run"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    // 100 plain files are added; 100 missing and 100 flagged files are skipped.
+    assert!(
+        r.out
+            .contains("300 listed path(s) → 0 tracked folder(s), 100 single file(s), 200 skipped"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("Would add 100 item(s)"), "{}", r.out);
+    let v = t.dw_json(&["import", "--from-file", "list.txt", "--dry-run"]);
+    assert_eq!(v["grouping"]["files"].as_array().unwrap().len(), 100, "{v}");
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 200, "{v}");
+}
+
+#[test]
 fn a_second_import_of_300_tracked_paths_is_one_line_and_exits_0() {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
@@ -429,7 +449,8 @@ fn verbose_import_lists_every_path_and_skip() {
     for n in [0, 50, 99] {
         assert!(r.out.contains(&format!("~/plain/f{n:03}.txt")), "{}", r.out);
         assert!(
-            r.out.contains(&format!("~/gone/m{n:03} does not exist")),
+            r.out
+                .contains(&format!("skipped ~/gone/m{n:03}: does not exist")),
             "{}",
             r.out
         );

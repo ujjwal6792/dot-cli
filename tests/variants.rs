@@ -360,10 +360,7 @@ fn adding_and_removing_variants_goes_through_exact_previews_and_back_to_a_plain_
         ],
     );
     for line in [
-        "- home/dot_conf",
-        "+ home/dot_conf.tmpl",
-        "+ home/.dotwarden/variants/.conf/default",
-        "+ home/.dotwarden/variants/.conf/machine-srv",
+        "~ ~/.conf  (updated)",
         "srv: ~/.conf receives machine:srv instead of default",
     ] {
         assert!(dry.out.contains(line), "{line} missing:\n{}", dry.out);
@@ -441,7 +438,7 @@ fn adding_and_removing_variants_goes_through_exact_previews_and_back_to_a_plain_
         ],
     );
     assert!(
-        gone.out.contains("+ home/dot_conf  (file, .conf)")
+        gone.out.contains("~ ~/.conf  (updated)")
             && gone.out.contains("plain file with its default content"),
         "{}",
         gone.out
@@ -574,9 +571,7 @@ fn untracking_removes_every_variant() {
     t.dw_ok(&["commit", "-m", "srv"]);
     let dry = dw(&t, &["untrack", ".conf", "--dry-run"]);
     assert!(
-        dry.out
-            .contains("- home/.dotwarden/variants/.conf/machine-srv")
-            && dry.out.contains("- home/.dotwarden/variants/.conf/default"),
+        dry.out.contains("- ~/.conf  (stop tracking") && dry.out.contains("variant(s) of ~/.conf"),
         "{}",
         dry.out
     );

@@ -102,18 +102,14 @@ fn track_adds_the_valid_paths_and_lists_the_skipped_ones() {
     dry.extend(batch);
     let v: serde_json::Value = serde_json::from_str(&dw(&t, &dry).out).unwrap();
     assert_eq!(v["items"].as_array().unwrap().len(), 3);
-    assert_eq!(v["skipped"][0]["path"], ".cache/x/y");
+    assert_eq!(v["skipped"][0]["path"], "~/.cache/x/y");
     assert!(pending_paths(&t).is_empty(), "dry run changed nothing");
 
     let mut args = vec!["track"];
     args.extend(batch);
     let r = dw(&t, &args);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
-    assert!(
-        r.out.contains("Skipped:") && r.out.contains(".cache/x/y: "),
-        "{}",
-        r.out
-    );
+    assert!(r.out.contains("skipped ~/.cache/x/y: "), "{}", r.out);
     assert!(r.out.contains("hidden"), "{}", r.out);
     assert_eq!(pending_paths(&t).len(), 3);
 
@@ -122,7 +118,7 @@ fn track_adds_the_valid_paths_and_lists_the_skipped_ones() {
     let r = dw(&t, &["track", "--apply", ".vimrc", ".cache/x/y", ".nope"]);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert!(
-        r.out.contains("Skipped:") && r.out.contains(".nope"),
+        r.out.contains("skipped ~/.nope: does not exist"),
         "{}",
         r.out
     );

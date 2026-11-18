@@ -24,6 +24,7 @@ pub mod import;
 pub mod lock;
 pub mod machine;
 pub mod machines;
+pub mod next;
 pub mod paths;
 pub mod pending;
 pub mod pins;

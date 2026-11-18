@@ -610,7 +610,7 @@ fn a_cloned_machine_pulls_after_another_pushed_and_both_are_registered() {
 
     // The new file is labelled as incoming, not as a New file.
     let status = b.dw_ok(&["status"]);
-    assert!(status.contains("incoming (new file)"), "{status}");
+    assert!(status.contains("Incoming: 3\n  new file "), "{status}");
 }
 
 #[test]
