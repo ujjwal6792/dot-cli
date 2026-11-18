@@ -5,13 +5,17 @@
   still compile and have unit tests that run on macOS.
 - Never run dotwarden or tests against the real HOME; use isolated temporary
   HOME and XDG directories, and set `DOTWARDEN_SESSION_BACKEND=file` so the
-  OS keychain is never touched.
+  OS keychain is never touched. A manual run starts with `env -i HOME=<temp dir>
+  PATH=$PATH DOTWARDEN_SESSION_BACKEND=file TERM=xterm-256color` and passes no
+  `XDG_*` variable through: the shell's own point into the real home.
 - Keep `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
   `cargo test` green.
 - Follow `docs/spec.md`, `GLOSSARY.md` terms and `docs/adr/`. Report any
   deviation instead of diverging silently.
-- Work in this checkout on a branch named after the ticket (`git switch -c t4 v2`).
-  No extra worktrees.
+- Work on a branch named after the ticket (`git switch -c t4 v2`), in the checkout
+  you were given: this one, or the one second worktree the owner allows for a
+  parallel ticket (`../dots-cli-<ticket>`, with `libexec` symlinked to this
+  checkout's). Never create a worktree yourself and never work in the other one.
 
 ## Token budget
 

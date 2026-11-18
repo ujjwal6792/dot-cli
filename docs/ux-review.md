@@ -294,7 +294,8 @@ Second round, same day, again all as recommended:
 - **D13 Agent sync with skipped vault files and a pending push** exits 4; the output
   and JSON name both.
 - **D14 Ticket dependencies** stay linear: T19 after T27, T20a after T13 and T27, T20b
-  after T15.
+  after T15. Changed the same evening: two lanes in parallel, T27 → T19 → T14 and
+  T20a → T21 → T22 (second worktree); see `docs/tickets.md`.
 
 Applied 2026-11-18: spec §6 (D3), §6a (D2, D6, D12, D13), §7 (D4, D11), §8 (D1, D10),
 §10 (D5), §11 (D9), ADR 0009 (D2, D6) and GLOSSARY.md (D7) are amended, and T25–T27,
