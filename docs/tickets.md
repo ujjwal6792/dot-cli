@@ -198,9 +198,10 @@ Agreed order after T13. Each milestone ends with the full suite green.
 5. **Release**: T22, T15 (tags `v1.0.0-rc.1`).
 6. **After rc.1**: T20b.
 
-Two lanes run in parallel from T27 on (owner, 2026-11-18): T27 → T19 → T28 → T14 in
-the checkout, and T20a → T21 → T22 in a second worktree; each ticket is merged into
-`v2` when its suite is green on the merged result.
+Two lanes run in parallel from T27 on (owner, 2026-11-18): T27 → T19 → T28 → T22 in
+the checkout, and T20a → T21 → T14 in a second worktree; each ticket is merged into
+`v2` when its suite is green on the merged result. T22 starts beside T14 and is
+checked against the Settings commands once T14 is merged.
 
 T25–T27 and the changes to T19–T22 and T14 come from the UX review of 2026-11-18
 (`docs/ux-review.md`): F numbers are its findings, R numbers its rules (§3) and D
@@ -503,7 +504,7 @@ Spec §2 (bundle contents).
   the vault" (passphrase, recovery code, encrypted files, honest boundary).
 - Man pages and completions generated at build time into the bundle layout.
 
-Blocked by T14.
+Blocked by T28; its last check is blocked by T14.
 
 ## T15: Distribution and multi-machine acceptance
 
