@@ -373,10 +373,7 @@ pub fn plan_add(
         ));
     }
     files.push(change("add", path, &repo_path(&file)));
-    data.push(format!(
-        "add variant {target} → {file} for {} in {DATA_FILE}",
-        tilde(path)
-    ));
+    data.push(format!("add variant {target} for {}", tilde(path)));
     notes.push(format!(
         "the content of {} in HOME becomes the variant for {target}",
         tilde(path)
@@ -456,10 +453,7 @@ pub fn plan_remove(
         .collect();
     let preview = Preview {
         files,
-        data: vec![format!(
-            "remove variant {target} of {} from {DATA_FILE}",
-            tilde(path)
-        )],
+        data: vec![format!("remove variant {target} of {}", tilde(path))],
         notes,
         effects: effects(&registry, path, existing, &after),
         ..Preview::default()

@@ -23,3 +23,24 @@ Tests: `tests/next_steps.rs` (8: first-backup walk in a pty taking each `next:` 
 
 Gaps
 - F8: sync's own `Proceed? [Y/n]` is not yet an action-named question. F12: row labels `modified`, `1 folders`, UTC stamps unchanged (wording). F13: TUI part out of scope. F3, F5, F7, F10 count: part 2.
+
+## Part 2: wording and help
+
+Built
+- R8: the item preview is shared (`Preview::home_files`, `src/pending.rs`): `+ ~/.zshrc  (start tracking this file)`, `- ~/x  (stop tracking; HOME keeps its copy)`, `~ ~/x  (updated|overwritten in HOME)`; files that only hold the tool's records are left out (their effect is in `records`/`notes`); capped at 100. Sections: `files`, `records` (was `data`). Repository files outside HOME files print as `shared: tracked folders and assignments|machine registry (x)|values (x)|hide rules|vault` (`repo::shared`; status, sync, stage). `init`/`clone --dry-run` and `Repository:` use `~`.
+- Repository paths stay in `--json` (`preview.files[].source`, status `changes[].path`, `repo_path`). Not kept for `--verbose` (no such flag on these commands) and `dw doctor` still names chezmoi (a person debugging). The TUI's own `repo:` rows and "repository files are staged whole" messages are in `src/tui/` and are left.
+- `dw --help` grouped via `cli::GROUPS` + `cli::command()` (help template built from the commands' own descriptions); first lines of all commands rewritten in glossary words, "spec §" gone from help.
+- Skip form `skipped ~/x: reason — what to run` (`track::skip_line`) in track, stage, sync plan and result, apply, import; more than 8 skips are grouped by reason as import did. Skip paths are `~/…` (JSON `skipped[].path` too).
+- One hint form: `for_actor` now gives `next: dw approve 4` (agents: ask the human to run `…`).
+- Import summary counts what is added: flagged files are skips, a folder's count is the files it tracks (`grouping` in JSON too).
+- Status: `Pending items:`, `Backup state:` (labels 15 wide), `1 folder`, Incoming rows `new file`/`changed`, Conflicts `conflict`; times as `3 min ago` (pending show, undo list, snapshot list).
+
+Decisions / deviations
+- Rows of `dw status` are not capped by `--verbose` (none exists). `Skipped.path` in track JSON changed from the typed argument to `~/…`.
+- `dw settings` does not exist yet; "Settings"/"preference" strings were not found in human output.
+- Updated assertions: tests/{backup,import,remote,track,values,variants,vault,approvals,cli,sync}.rs; `tests/tui_track.rs` 2 lines (`+ ~/.zshrc`, `+ ~/.b`).
+
+Tests: `tests/vocabulary.rs` (R8 flows, one `next:` per command, skip form), `cli::tests::help_shows_…`, `tests/import.rs` summary of the 300-path case. Full suite 451 passed, 0 failed.
+
+Gaps
+- F8 (sync's question named by action) and TUI wording are not done; `undo` journal says "2 track items".

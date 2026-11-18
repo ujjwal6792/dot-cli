@@ -944,10 +944,7 @@ fn finish_track(
     }
     let mut data = Vec::new();
     if record_folder {
-        data.push(format!(
-            "record ~/{} as a tracked folder in {DATA_FILE}",
-            hp.rel
-        ));
+        data.push(format!("record ~/{} as a tracked folder", hp.rel));
     }
     let preview = Preview {
         applies_to: Some("all machines".into()),
@@ -976,9 +973,7 @@ pub fn plan_untrack(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) ->
     let assigned = assignments(&store.repo())?;
     let mut data = Vec::new();
     for f in &forget_folders {
-        data.push(format!(
-            "stop recording ~/{f} as a tracked folder in {DATA_FILE}"
-        ));
+        data.push(format!("stop recording ~/{f} as a tracked folder"));
     }
     let below = format!("{}/", hp.rel);
     let removed_assignments: Vec<String> = assigned
@@ -987,7 +982,7 @@ pub fn plan_untrack(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) ->
         .cloned()
         .collect();
     for k in &removed_assignments {
-        data.push(format!("remove the assignment of ~/{k} from {DATA_FILE}"));
+        data.push(format!("remove the assignment of ~/{k}"));
     }
     let mut notes =
         vec!["HOME files are kept on every machine; they just stop syncing".to_string()];
@@ -1022,7 +1017,7 @@ pub fn plan_untrack(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) ->
             });
         }
         data.push(format!(
-            "remove the {} variant(s) of ~/{t} from {DATA_FILE}",
+            "remove the {} variant(s) of ~/{t}",
             vars.get(t).len()
         ));
     }
@@ -1129,6 +1124,25 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// One line for a skipped path (F5, F7): `skipped ~/x: reason — what to run`.
+/// A reason says what is wrong without repeating the path; what to run, when
+/// there is something, follows a ` — `.
+pub fn skip_line(path: &str, reason: &str) -> String {
+    let mut r = reason.replace('\n', " ");
+    let bare = path.strip_prefix("~/").unwrap_or(path);
+    for p in [path.to_string(), format!("~/{bare}")] {
+        r = r.replace(&format!(" in {p}"), "");
+        let rest = r
+            .strip_prefix(&format!("{p}: "))
+            .or_else(|| r.strip_prefix(&format!("{p} ")));
+        if let Some(rest) = rest {
+            r = rest.to_string();
+        }
+    }
+    let r = r.strip_prefix("is ").unwrap_or(&r);
+    format!("skipped {path}: {r}")
+}
+
 /// Items planned for the valid paths plus the paths that were refused.
 #[derive(Debug, Default)]
 pub struct Planned {
@@ -1186,6 +1200,9 @@ pub fn plan_each(
         Plan::Untrack => Vec::new().into_iter(),
     };
     for (arg, hp) in args.iter().zip(resolved) {
+        let shown = hp
+            .as_ref()
+            .map_or_else(|_| arg.clone(), |hp| tilde(&hp.rel));
         let result = hp.and_then(|hp| match plan {
             Plan::Track => tracked.next().expect("one plan per resolved path"),
             Plan::Untrack => plan_untrack(store, &ctx, &hp, requester),
@@ -1199,7 +1216,7 @@ pub fn plan_each(
             Err(e) => {
                 let (kind, message) = crate::error::classify(&e);
                 skipped.push(Skipped {
-                    path: arg.clone(),
+                    path: shown,
                     reason: message,
                 });
                 kinds.push(kind);

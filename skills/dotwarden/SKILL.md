@@ -13,7 +13,8 @@ so commits and the activity log name you. Preview any change with `--dry-run` fi
   Secret values are never shown; do not try to read them.
 - Track and untrack files, stage and unstage, assign files to machines, add variants.
   With several paths, `dw track` adds the valid ones and lists refused ones under
-  `skipped` (path and reason); it exits 1 only when nothing was added. Read `skipped`.
+  `skipped` (path and reason; in human output one line, `skipped ~/x: reason — what to run`);
+  it exits 1 only when nothing was added. Read `skipped`.
   For you `dw track` only adds pending items (a human in a terminal is asked
   `Apply now?`); apply them with the `dw pending apply …` its `next` names.
 - Results carry `next` (`[{actor, command}]`; `dw status --json` lists up to three):

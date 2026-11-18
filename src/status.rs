@@ -45,6 +45,9 @@ impl MachineStatus {
 pub struct Status {
     pub initialised: bool,
     pub repo_path: String,
+    /// `repo_path` with HOME shown as `~`, for human output.
+    #[serde(skip)]
+    pub repo_shown: String,
     pub machine: Option<MachineStatus>,
     pub repo: Option<RepoStatus>,
     /// The human's own pending items (those not waiting for approval).
@@ -128,10 +131,12 @@ pub fn vault_state(store: &Store) -> String {
 
 pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
     let repo_path = store.repo().display().to_string();
+    let repo_shown = crate::paths::tilde(&store.dirs.home, &store.repo());
     if !store.is_initialised() {
         return Ok(Status {
             initialised: false,
             repo_path,
+            repo_shown,
             machine: None,
             repo: None,
             pending: 0,
@@ -262,6 +267,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
     Ok(Status {
         initialised: true,
         repo_path,
+        repo_shown,
         machine,
         repo: Some(RepoStatus {
             default_branch: crate::branches::default_name(store),
@@ -331,20 +337,25 @@ fn next_steps(store: &Store, f: &Facts) -> Vec<crate::next::Step> {
     out
 }
 
+/// `1 file`, `2 files`.
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 impl Status {
     /// `agent`: the reader is an agent, which cannot run `dw approve` (R2).
     pub fn render_human(&self, agent: bool) -> String {
         if !self.initialised {
             return format!(
-                "Not initialised. Run `dw init` or `dw clone <url>`.\nRepository: {}\n",
-                self.repo_path
+                "Not initialised. Run `dw init` or `dw clone <url>`.\nRepository:    {}\n",
+                self.repo_shown
             );
         }
         let mut s = String::new();
         match &self.machine {
             Some(m) => match &m.registered {
                 Some(r) => s.push_str(&format!(
-                    "Machine:    {} ({}/{}{})\n",
+                    "Machine:       {} ({}/{}{})\n",
                     m.name,
                     r.platform,
                     r.distribution,
@@ -355,11 +366,11 @@ impl Status {
                     }
                 )),
                 None => s.push_str(&format!(
-                    "Machine:    {}\n",
+                    "Machine:       {}\n",
                     m.problem().unwrap_or_default()
                 )),
             },
-            None => s.push_str("Machine:    not registered on this computer\n"),
+            None => s.push_str("Machine:       not registered on this computer\n"),
         }
         if let Some(r) = &self.repo {
             if r.branch.as_deref() != Some(&r.default_branch) {
@@ -369,18 +380,18 @@ impl Status {
                 ));
             }
             s.push_str(&format!(
-                "Branch:     {} @ {}\n",
+                "Branch:        {} @ {}\n",
                 r.branch.as_deref().unwrap_or("?"),
                 r.head.as_deref().unwrap_or("no commits")
             ));
             match (&r.upstream, r.ahead, r.behind) {
                 (Some(u), Some(a), Some(b)) => {
-                    s.push_str(&format!("Upstream:   {u} (ahead {a}, behind {b})\n"))
+                    s.push_str(&format!("Upstream:      {u} (ahead {a}, behind {b})\n"))
                 }
-                _ => s.push_str("Upstream:   none\n"),
+                _ => s.push_str("Upstream:      none\n"),
             }
             s.push_str(&format!(
-                "Remotes:    {}\n",
+                "Remotes:       {}\n",
                 if r.remotes.is_empty() {
                     "none".into()
                 } else {
@@ -392,16 +403,21 @@ impl Status {
             let warn = self.backup.as_ref().is_some_and(|b| b.warning);
             s.push_str(&format!(
                 "{}{line}\n",
-                if warn { "Warning:    " } else { "Backup:     " }
+                if warn {
+                    "Warning:       "
+                } else {
+                    "Backup state:  "
+                }
             ));
         }
         if let Some(line) = crate::pending::waiting_line(&self.waiting, agent) {
             s.push_str(&format!("{line}\n"));
         }
-        s.push_str(&format!("Pending:    {}\n", self.pending));
+        s.push_str(&format!("Pending items: {}\n", self.pending));
         s.push_str(&format!(
-            "Tracked:    {} files, {} folders\n",
-            self.tracked_files, self.tracked_folders
+            "Tracked:       {}, {}\n",
+            count(self.tracked_files, "file"),
+            count(self.tracked_folders, "folder")
         ));
         use crate::changes::State;
         for (state, title) in [
@@ -418,14 +434,16 @@ impl Status {
             s.push_str(&format!("{title}: {}\n", list.len()));
             for c in list.iter().take(20) {
                 let shown = if c.kind == "repo" || c.kind == "merge" {
-                    format!("repo:{}", c.path)
+                    crate::repo::shared(&c.path)
                 } else {
                     format!("~/{}", c.path)
                 };
-                let kind = if state == State::Incoming && c.kind == "new" {
-                    "incoming (new file)"
-                } else {
-                    c.kind
+                let kind = match (state, c.kind) {
+                    (State::Incoming, "new") => "new file",
+                    (State::Incoming, _) => "changed",
+                    (State::Conflict, _) => "conflict",
+                    (_, "repo") => "changed",
+                    (_, kind) => kind,
                 };
                 s.push_str(&format!("  {kind:<9} {shown}\n"));
             }
@@ -464,10 +482,10 @@ impl Status {
             }
         }
         if self.templates_outdated {
-            s.push_str("Templates:  outdated; run `dw upgrade-templates` (adds secrets/encrypted files support)\n");
+            s.push_str("Templates:     outdated; run `dw upgrade-templates` (adds secrets/encrypted files support)\n");
         }
-        s.push_str(&format!("Vault:      {}\n", self.vault.label()));
-        s.push_str(&format!("Repository: {}\n", self.repo_path));
+        s.push_str(&format!("Vault:         {}\n", self.vault.label()));
+        s.push_str(&format!("Repository:    {}\n", self.repo_shown));
         if !self.next.is_empty() {
             s.push_str("Next:\n");
             for n in &self.next {

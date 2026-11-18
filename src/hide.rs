@@ -91,11 +91,9 @@ impl HideRules {
             "see `dw hide`".to_string()
         } else {
             let rule = format!("!{}", pattern_for_path(rel, is_dir)).replace('\'', r"'\''");
-            format!("to track it, un-hide it with `dw hide add '{rule}'`")
+            format!("to track it, run `dw hide add '{rule}'`")
         };
-        Some(format!(
-            "~/{rel} is hidden and cannot be tracked: {why}; {fix}"
-        ))
+        Some(format!("~/{rel} is hidden: {why} — {fix}"))
     }
 
     /// Always hide these absolute paths and everything below them.

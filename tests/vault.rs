@@ -730,7 +730,8 @@ fn an_older_repository_is_upgraded_through_a_pending_item_without_changing_store
     assert!(t.dw_ok(&["doctor"]).contains("outdated"));
     let dry = t.dw_ok(&["upgrade-templates", "--dry-run"]);
     assert!(
-        dry.contains("dotwarden/value") && dry.contains("dotwarden/file"),
+        dry.contains("Upgrade the repository templates")
+            && dry.contains("stored files are unchanged"),
         "{dry}"
     );
     let stored = fs::read_to_string(r.join("home/dot_conf.tmpl")).unwrap();

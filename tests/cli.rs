@@ -184,7 +184,7 @@ fn status_json_before_and_after_init() {
     assert!(s["repo"]["upstream"].is_null());
     assert_eq!(s["pending"], 0);
     let human = t.dw_ok(&["status"]);
-    assert!(human.contains("Machine:    me"), "{human}");
+    assert!(human.contains("Machine:       me"), "{human}");
 }
 
 #[test]

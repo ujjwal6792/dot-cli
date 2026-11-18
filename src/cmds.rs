@@ -118,16 +118,6 @@ pub(crate) fn submit(
     submit_skipping(store, items, &[], apply, dry_run, json)
 }
 
-fn print_skipped(skipped: &[track::Skipped]) {
-    if skipped.is_empty() {
-        return;
-    }
-    println!("\nSkipped:");
-    for s in skipped {
-        println!("  {}: {}", s.path, s.reason.replace('\n', " "));
-    }
-}
-
 const LIST_CAP: usize = 8;
 
 /// At most `LIST_CAP` lines of a list, then "… and N more".
@@ -162,9 +152,20 @@ fn reason_heading(s: &track::Skipped) -> String {
         .to_string()
 }
 
-/// Skips for a large run: "N already tracked" on one line, the rest grouped by
-/// reason with a capped list under each heading, and the vault-first hint.
-fn print_skipped_brief(store: &Store, skipped: &[track::Skipped]) {
+/// Skips: one `skipped ~/x: reason — what to run` line each; more than
+/// `LIST_CAP` (and not `full`) are grouped: "N already tracked" on one line, the
+/// rest by reason with a capped list under each heading, and the vault-first hint.
+fn print_skipped(store: &Store, skipped: &[track::Skipped], full: bool) {
+    if skipped.is_empty() {
+        return;
+    }
+    if full || skipped.len() <= LIST_CAP {
+        println!();
+        for s in skipped {
+            println!("{}", track::skip_line(&s.path, &s.reason));
+        }
+        return;
+    }
     let (tracked, rest): (Vec<_>, Vec<_>) =
         skipped.iter().partition(|s| is_already_tracked(&s.reason));
     if !tracked.is_empty() {
@@ -227,6 +228,8 @@ fn print_json_with(v: serde_json::Value, extra: Option<&serde_json::Value>) -> R
 struct Extras<'a> {
     json: Option<&'a serde_json::Value>,
     brief: bool,
+    /// Every skip on a line of its own, nothing capped (`import --verbose`).
+    verbose: bool,
     /// After staging, name the next step toward a backup (track, import).
     toward_backup: bool,
 }
@@ -243,15 +246,10 @@ fn submit_with(
     let Extras {
         json: extra,
         brief,
+        verbose,
         toward_backup,
     } = extras;
-    let skipped_out = |skipped: &[track::Skipped]| {
-        if brief {
-            print_skipped_brief(store, skipped);
-        } else {
-            print_skipped(skipped);
-        }
-    };
+    let skipped_out = |skipped: &[track::Skipped]| print_skipped(store, skipped, verbose);
     let print_json = |v: serde_json::Value| print_json_with(v, extra);
     if dry_run {
         let list = pending::load(store)?;
@@ -374,7 +372,7 @@ fn submit_with(
                     .map_or(String::new(), |t| format!(" (applies to: {t})"))
             );
         }
-        print_skipped(skipped);
+        print_skipped(store, skipped, verbose);
         let waiting: Vec<String> = added
             .iter()
             .filter(|a| a.item.action.needs_approval())
@@ -433,7 +431,7 @@ pub fn track_cmd(
         println!("{}", i.summary);
         i.render().lines().skip(1).for_each(|l| println!("{l}"));
     }
-    print_skipped(&planned.skipped);
+    print_skipped(store, &planned.skipped, false);
     let now = approve::ask("Apply now?", true, false)? == approve::Answer::Yes;
     submit_with(store, planned.items, &[], extras(), now, false, false)
 }
@@ -467,12 +465,9 @@ pub fn import_cmd(
                 json!({"dry_run": dry_run, "items": [], "skipped": skipped}),
                 Some(&extra),
             )?;
-        } else if brief {
-            println!("{label}: nothing to import ({} listed path(s)).", p.listed);
-            print_skipped_brief(store, skipped);
         } else {
             println!("{label}: nothing to import ({} listed path(s)).", p.listed);
-            print_skipped(skipped);
+            print_skipped(store, skipped, verbose);
         }
         return Ok(if all_tracked {
             ExitCode::SUCCESS
@@ -522,6 +517,7 @@ pub fn import_cmd(
         Extras {
             json: Some(&extra),
             brief,
+            verbose,
             toward_backup: true,
         },
         apply,
@@ -625,11 +621,11 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
         match &now {
             Some(p) => {
                 println!(
-                    "{} {} — requested by {} at {}",
+                    "{} {} — requested by {} {}",
                     item.label(),
                     approve::title(item),
                     item.requester,
-                    item.created
+                    pending::ago(&item.created)
                 );
                 println!("{}", p.question);
                 for l in &p.lines {
@@ -982,7 +978,7 @@ pub fn stage_cmd(
             println!("{tense} {p}");
         }
         for s in &done.skipped {
-            println!("skipped {}: {}", s.path, s.reason);
+            println!("{}", track::skip_line(&s.path, &s.reason));
         }
         for n in &done.notes {
             println!("{n}");
@@ -1500,12 +1496,10 @@ fn request_approval(
     Ok(ExitCode::from(Kind::NeedsApproval.code()))
 }
 
-/// A hint naming a command only a human may run, worded for the current actor (R2).
+/// A hint naming a command only a human may run, worded for the current actor (R2):
+/// the bare command for a human, "ask the human to run …" for an agent.
 pub(crate) fn for_actor(store: &Store, command: &str) -> String {
-    match changes::agent(store) {
-        Some(_) => format!("ask the human to run `{command}`"),
-        None => format!("run `{command}` in a terminal"),
-    }
+    crate::next::Step::new(store, command, true).hint(changes::agent(store).is_some())
 }
 
 pub(crate) fn stop_json(kind: Kind, message: &str) -> serde_json::Value {
@@ -1538,7 +1532,12 @@ pub fn undo_list(store: &Store, json: bool) -> Result<ExitCode> {
     } else {
         println!("Journal, newest first (`dw undo` takes back the first):");
         for e in &entries {
-            println!("  {}  {:<8} {}", e.created, e.actor, e.summary);
+            println!(
+                "  {:<11} {:<8} {}",
+                pending::ago(&e.created),
+                e.actor,
+                e.summary
+            );
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1626,9 +1625,9 @@ pub fn snapshot_list(store: &Store, path: Option<&str>, json: bool) -> Result<Ex
         for s in &snaps {
             let names: Vec<_> = s.files.iter().map(|f| format!("~/{}", f.path)).collect();
             println!(
-                "{}  {}  {:<8} {:<8} {}",
+                "{}  {:<11} {:<8} {:<8} {}",
                 s.id,
-                s.created,
+                pending::ago_unix(s.created_unix),
                 s.reason,
                 s.actor,
                 names.join(" ")
@@ -2199,13 +2198,27 @@ pub fn apply_cmd(
             println!("{verb} ~/{f}");
         }
         for f in &a.conflicts {
-            println!("skipped ~/{f}: conflict (changed here and in the repository)");
+            println!(
+                "{}",
+                track::skip_line(
+                    &format!("~/{f}"),
+                    &format!(
+                        "conflict, changed here and in the repository — run `dw resolve ~/{f}`"
+                    )
+                )
+            );
         }
         for f in &a.failed {
             println!("FAILED  ~/{f}");
         }
         for f in &a.vault_locked {
-            println!("skipped ~/{f}: vault locked (run `dw vault unlock`, then apply again)");
+            println!(
+                "{}",
+                track::skip_line(
+                    &format!("~/{f}"),
+                    "vault locked — run `dw vault unlock`, then apply again"
+                )
+            );
         }
         if let Some(id) = &a.snapshot {
             println!("snapshot {id} taken first");

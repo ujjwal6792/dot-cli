@@ -714,14 +714,14 @@ fn the_pending_pane_shows_requesters_previews_and_drops_items() {
     for needle in [
         "requested by claude",
         "applies to: all machines",
-        "+ home/dot_zshrc",
+        "+ ~/.zshrc",
     ] {
         assert!(screen.contains(needle), "{needle}:\n{screen}");
     }
     tui.press('j');
     let screen = tui.screen();
     assert!(
-        screen.contains("requested by human") && screen.contains("+ home/dot_b"),
+        screen.contains("requested by human") && screen.contains("+ ~/.b"),
         "{screen}"
     );
 

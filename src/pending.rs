@@ -301,6 +301,46 @@ pub struct Preview {
     pub effects: Vec<String>,
 }
 
+impl Preview {
+    /// The HOME paths the item touches and what happens to each, in the
+    /// glossary's words. The repository files behind them (`files[].source`)
+    /// stay in the JSON form; files that only hold the tool's own records
+    /// (not a HOME file's stored content) are not listed, their effect is in
+    /// `data` and `notes`.
+    pub fn home_files(&self) -> Vec<String> {
+        let mut paths: Vec<(&str, Vec<&FileChange>)> = Vec::new();
+        let home_file = |f: &FileChange| {
+            f.source.is_empty()
+                || f.source
+                    .strip_prefix("home/")
+                    .is_some_and(|r| !r.starts_with('.'))
+        };
+        for f in self.files.iter().filter(|f| home_file(f)) {
+            match paths.iter_mut().find(|(t, _)| *t == f.target) {
+                Some((_, v)) => v.push(f),
+                None => paths.push((&f.target, vec![f])),
+            }
+        }
+        paths
+            .into_iter()
+            .map(|(target, changes)| {
+                let kind = &changes[0].kind;
+                let only = |a: &str| changes.iter().all(|c| c.action == a);
+                let (mark, what) = if only("add") {
+                    ("+", format!("start tracking this {kind}"))
+                } else if only("remove") {
+                    ("-", "stop tracking; HOME keeps its copy".to_string())
+                } else if only("overwrite") {
+                    ("~", "overwritten in HOME".to_string())
+                } else {
+                    ("~", "updated".to_string())
+                };
+                format!("{mark} ~/{target}  ({what})")
+            })
+            .collect()
+    }
+}
+
 /// What an item's outcome depends on. Applying re-computes it and refuses
 /// (exit 7, item kept) when it differs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -537,11 +577,11 @@ impl Item {
     /// The full preview as text (CLI `pending show`, TUI main view, review dialog).
     pub fn render(&self) -> String {
         let mut s = format!(
-            "{} {} — requested by {} at {}\n",
+            "{} {} — requested by {} {}\n",
             self.label(),
             self.summary,
             self.requester,
-            self.created
+            ago(&self.created)
         );
         if let Some(a) = &self.preview.applies_to {
             s.push_str(&format!("applies to: {a}\n"));
@@ -557,30 +597,16 @@ impl Item {
                 }
             }
         };
-        section(
-            &mut s,
-            "repository files",
-            self.preview
-                .files
-                .iter()
-                .map(|f| {
-                    format!(
-                        "{} {}  ({}, {})",
-                        match f.action.as_str() {
-                            "add" => "+",
-                            "change" => "~",
-                            _ => "-",
-                        },
-                        f.source,
-                        f.kind,
-                        f.target
-                    )
-                })
-                .collect(),
-        );
-        section(&mut s, "data", self.preview.data.clone());
-        section(&mut s, "hide rules", self.preview.rules.clone());
         const SHOWN: usize = 100;
+        let mut files = self.preview.home_files();
+        if files.len() > SHOWN {
+            let more = files.len() - SHOWN;
+            files.truncate(SHOWN);
+            files.push(format!("… {more} more (see `dw pending show --json`)"));
+        }
+        section(&mut s, "files", files);
+        section(&mut s, "records", self.preview.data.clone());
+        section(&mut s, "hide rules", self.preview.rules.clone());
         let mut effects = self.preview.effects.clone();
         if effects.len() > SHOWN {
             let more = effects.len() - SHOWN;
@@ -622,6 +648,39 @@ pub fn rfc3339(secs: u64) -> String {
     )
 }
 
+/// Unix seconds of a `YYYY-MM-DDTHH:MM:SSZ` stamp as `rfc3339` writes it.
+pub fn parse_rfc3339(s: &str) -> Option<u64> {
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + sec).ok()
+}
+
+/// `3 min ago` for a unix time; people read this faster than a UTC stamp.
+pub fn ago_unix(then: u64) -> String {
+    let secs = crate::snapshot::now_unix().saturating_sub(then);
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => match secs / 86_400 {
+            1 => "1 day ago".to_string(),
+            d => format!("{d} days ago"),
+        },
+    }
+}
+
+/// `ago_unix` of an RFC 3339 stamp; the stamp itself when it cannot be read.
+pub fn ago(stamp: &str) -> String {
+    parse_rfc3339(stamp).map_or_else(|| stamp.to_string(), ago_unix)
+}
+
 /// `~/rel` for display.
 pub fn tilde_rel(rel: &str) -> String {
     format!("~/{rel}")
@@ -637,6 +696,9 @@ mod tests {
         assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(rfc3339(1_793_040_207), "2026-10-26T18:43:27Z");
         assert_eq!(rfc3339(4_102_444_799), "2099-12-31T23:59:59Z");
+        for t in [0, 951_782_400, 1_793_040_207, 4_102_444_799] {
+            assert_eq!(parse_rfc3339(&rfc3339(t)), Some(t));
+        }
     }
 
     #[test]

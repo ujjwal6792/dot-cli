@@ -140,14 +140,10 @@ impl Plan {
             l.push(format!("  stage   {f}{new}"));
         }
         for s in &self.skipped {
-            l.push(format!(
-                "  skip    {}: {}",
-                s.path,
-                s.reason.replace('\n', " ")
-            ));
+            l.push(format!("  {}", track::skip_line(&s.path, &s.reason)));
         }
         for f in &self.vault_locked {
-            l.push(format!("  skip    {f}: {VAULT_SKIP}"));
+            l.push(format!("  {}", track::skip_line(f, VAULT_SKIP)));
         }
         for n in &self.notes {
             l.push(format!("  note    {n}"));
@@ -230,14 +226,10 @@ impl Done {
             l.push(format!("staged  {f}"));
         }
         for s in &self.skipped {
-            l.push(format!(
-                "skipped {}: {}",
-                s.path,
-                s.reason.replace('\n', " ")
-            ));
+            l.push(track::skip_line(&s.path, &s.reason));
         }
         for f in &self.vault_locked {
-            l.push(format!("skipped {f}: {VAULT_SKIP}"));
+            l.push(track::skip_line(f, VAULT_SKIP));
         }
         if let Some(c) = &self.commit {
             l.push(format!(
@@ -296,7 +288,7 @@ impl Done {
     }
 }
 
-const VAULT_SKIP: &str = "needs the vault, which is locked";
+const VAULT_SKIP: &str = "needs the vault, which is locked — run `dw vault unlock`";
 
 const NO_REMOTE: &str =
     "no remote yet: commits stay on this machine; add one with `dw remote add origin URL`";
@@ -354,18 +346,18 @@ fn plan_pull(store: &Store, remote: &str) -> Result<String> {
 
 fn shown(c: &Change) -> String {
     if c.kind == "repo" || c.kind == "merge" {
-        format!("repo:{}", c.path)
+        crate::repo::shared(&c.path)
     } else {
         track::tilde(&c.path)
     }
 }
 
 /// `sync from <machine>: N changed, M new (<first few paths>)`. Repository
-/// data (`repo:` paths) is not a file the user changed and is left out.
+/// data (`shared: ` names) is not a file the user changed and is left out.
 pub fn generated_message(machine: &str, entries: &[(String, bool)]) -> String {
     let entries: Vec<&(String, bool)> = entries
         .iter()
-        .filter(|(p, _)| !p.starts_with("repo:"))
+        .filter(|(p, _)| !p.starts_with(crate::repo::SHARED))
         .collect();
     if entries.is_empty() {
         return format!("sync from {machine}: repository data");
@@ -695,7 +687,7 @@ mod tests {
             generated_message(
                 "alpha",
                 &[
-                    e("repo:home/.chezmoidata/dotwarden.toml", false),
+                    e(&crate::repo::shared(crate::repo::DATA_FILE), false),
                     e("~/.a", false),
                     e("~/.b (deleted; untracked)", false),
                     e("~/.c", true),
@@ -705,7 +697,10 @@ mod tests {
             "sync from alpha: 2 changed, 2 new (~/.a, ~/.b, ~/.c, …)"
         );
         assert_eq!(
-            generated_message("alpha", &[e("repo:home/x", false)]),
+            generated_message(
+                "alpha",
+                &[e(&crate::repo::shared("home/.chezmoiignore"), false)]
+            ),
             "sync from alpha: repository data"
         );
     }

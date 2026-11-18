@@ -259,7 +259,7 @@ pub fn plan_add(store: &Store, ctx: &Ctx, machine: Machine, requester: &str) -> 
                 machine.families.join(", ")
             }
         )],
-        notes: vec![format!("writes {}", registry_file(&machine.name))],
+        notes: vec!["recorded in the machine registry".to_string()],
         ..Preview::default()
     };
     let summary = format!("Register machine {}", machine.name);
@@ -380,17 +380,13 @@ pub fn plan_rename(
     }
     let mut doc = data_doc(store)?;
     let refs = rename_refs(&mut doc, old, new);
-    let mut data = vec![format!(
-        "registry: {} → {}",
-        registry_file(old),
-        registry_file(new)
-    )];
+    let mut data = vec![format!("machine registry: {old} → {new}")];
     data.extend(
         refs.iter()
             .map(|r| format!("machine:{old} → machine:{new} in {r}")),
     );
     let note = if store.local_machine_name()?.as_deref() == Some(old) {
-        "this machine: machine.toml and the generated chezmoi config are updated".to_string()
+        "this machine: its registration is updated too".to_string()
     } else {
         format!(
             "the computer registered as {old} no longer finds itself in the registry after it pulls; it must be registered again under {new}"
@@ -485,7 +481,9 @@ pub fn plan_retire(store: &Store, ctx: &Ctx, name: &str, requester: &str) -> Res
         ));
         touched.push(p.clone());
     }
-    data.push(format!("registry: {name} is marked retired and kept"));
+    data.push(format!(
+        "machine registry: {name} is marked retired and kept"
+    ));
     let mut doc = data_doc(store)?;
     let notes = rename_refs(&mut doc, name, name)
         .into_iter()

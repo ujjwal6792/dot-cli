@@ -190,7 +190,7 @@ fn status_says_who_waits_for_the_human_and_the_command() {
         "{out}"
     );
     assert!(
-        out.contains("Pending:    0"),
+        out.contains("Pending items: 0"),
         "own items keep their count: {out}"
     );
     let told = agent(&t, &["status"]).out;

@@ -31,9 +31,73 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+/// The commands under headings, in the order a person meets them (F3). A
+/// command missing here fails `every_command_is_in_exactly_one_help_group`.
+pub const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Everyday",
+        &["sync", "status", "diff", "track", "untrack", "ls"],
+    ),
+    (
+        "Set up",
+        &["init", "clone", "import", "remote", "vault", "hide"],
+    ),
+    (
+        "Pending items and agents",
+        &["pending", "approve", "activity", "skill"],
+    ),
+    (
+        "Changes, step by step",
+        &[
+            "stage", "unstage", "commit", "discard", "resolve", "apply", "pull", "push", "fetch",
+        ],
+    ),
+    (
+        "Machines and values",
+        &["machine", "assign", "variant", "values", "encrypt"],
+    ),
+    (
+        "History and recovery",
+        &[
+            "undo", "log", "show", "revert", "restore", "snapshot", "stash", "branch", "archive",
+        ],
+    ),
+    ("Maintenance", &["doctor", "upgrade-templates"]),
+    ("Rarely used", &["tui", "completions", "man", "help"]),
+];
+
+/// `Cli::command()` whose `--help` lists the commands under `GROUPS` with the
+/// descriptions of their definitions, so the list cannot drift from them.
+pub fn command() -> clap::Command {
+    let cmd = Cli::command();
+    let width = GROUPS
+        .iter()
+        .flat_map(|(_, names)| names.iter().map(|n| n.len()))
+        .max()
+        .unwrap_or(0);
+    let mut groups = String::new();
+    for (heading, names) in GROUPS {
+        groups += &format!("{heading}:\n");
+        for name in *names {
+            let about = if *name == "help" {
+                Some("Print this message or the help of a command".to_string())
+            } else {
+                cmd.find_subcommand(name)
+                    .and_then(|c| c.get_about())
+                    .map(|a| a.to_string())
+            };
+            groups += &format!("  {name:<width$}  {}\n", about.unwrap_or_default());
+        }
+        groups += "\n";
+    }
+    cmd.help_template(format!(
+        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{groups}Options:\n{{options}}"
+    ))
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Create a new Dotwarden repository and register this computer as a machine.
+    /// Create a repository and register this computer as a machine
     Init {
         /// Registry name for this machine (a-z, 0-9, '-'); prompted for when omitted.
         #[arg(long)]
@@ -45,7 +109,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Clone an existing Dotwarden repository and register this computer as a machine.
+    /// Clone an existing repository and register this computer
     Clone {
         /// Location of the repository: an https:// or ssh URL, a file:// URL or a path.
         url: String,
@@ -59,11 +123,11 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Show this machine, the repository and the pending list.
+    /// Show this machine, its backup state and what to do next
     Status,
-    /// Check tool versions, paths, the registered machine and repository health.
+    /// Check tool versions, paths, the machine and repository health
     Doctor,
-    /// Add tracking of files, symlinks or folders to the pending list.
+    /// Add tracking of files or folders as pending items
     ///
     /// Paths are HOME paths: `~/x`, absolute, or relative to the current folder.
     /// A folder tracks its current files and is recorded as a tracked folder: new
@@ -84,11 +148,11 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Track the files of an existing dotfiles setup (spec §5a).
+    /// Track the files of an existing dotfiles setup
     ///
     /// Reads the file list of a bare git repository (read-only; it is never
-    /// written) or a path list, and adds track items for the files as they are
-    /// in HOME now; no history is carried over. A folder whose every non-hidden
+    /// written) or a path list, and adds pending items to track the files as they
+    /// are in HOME now; no history is carried over. A folder whose every non-hidden
     /// file was listed becomes a tracked folder. Missing, hidden and outside-HOME
     /// paths, and secrets without a vault, are skipped with reasons. Exits 1
     /// when nothing could be added.
@@ -110,7 +174,7 @@ pub enum Command {
         #[arg(long)]
         verbose: bool,
     },
-    /// Add untracking of files or folders to the pending list.
+    /// Add untracking of files or folders as pending items
     ///
     /// The files leave the repository (staged in git, not committed); every
     /// machine keeps its HOME copy.
@@ -125,7 +189,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Assign tracked files or folders to targets (adds one item to the pending list).
+    /// Choose which machines receive tracked files
     ///
     /// A target is `platform:darwin|linux`, `distribution:<id>`, `family:<id>`
     /// or `machine:<name>`. A file applies when it has no includes or any include
@@ -156,7 +220,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Keep different content of one tracked file per target (platform, distribution, family, machine).
+    /// Keep different content of one tracked file per target
     ///
     /// `add` stores the file's current HOME content as the variant for TARGET;
     /// the content stored so far becomes the default variant. A machine receives
@@ -167,7 +231,7 @@ pub enum Command {
         #[command(subcommand)]
         action: VariantCmd,
     },
-    /// Variables with per-target overrides, and the references that use them.
+    /// Variables and secrets with per-target overrides
     ///
     /// A variable has a default and optional overrides per target; a machine
     /// receives the most specific match (machine > distribution > family >
@@ -178,7 +242,7 @@ pub enum Command {
         #[command(subcommand)]
         action: ValuesCmd,
     },
-    /// The vault: an age identity that protects secrets and encrypted files.
+    /// Create, unlock or lock the vault that holds secrets
     ///
     /// `init` creates the identity, wrapped by a passphrase and by a one-time
     /// recovery code. Passphrases are read only from an interactive terminal
@@ -189,7 +253,7 @@ pub enum Command {
         #[command(subcommand)]
         action: VaultCmd,
     },
-    /// Upgrade the repository's fixed templates (added by newer versions) as a pending item.
+    /// Upgrade the repository's fixed templates as a pending item
     UpgradeTemplates {
         /// Apply immediately instead of leaving the item in the pending list.
         #[arg(long)]
@@ -198,7 +262,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Store a tracked file encrypted in the vault (rendered by a helper on apply).
+    /// Store a tracked file encrypted in the vault
     Encrypt {
         /// A tracked file.
         path: String,
@@ -223,26 +287,28 @@ pub enum Command {
         /// The encrypted file's id.
         id: String,
     },
-    /// List, register, rename, retire or preview machines of the registry.
+    /// List, register, rename, retire or preview machines
     Machine {
         #[command(subcommand)]
         action: MachineCmd,
     },
-    /// List, show, drop or apply pending items (lists when no subcommand is given).
+    /// List, show, drop or apply pending items
+    ///
+    /// Lists when no subcommand is given.
     Pending {
         #[command(subcommand)]
         action: Option<PendingCmd>,
     },
-    /// List, add or remove hide rules (lists when no subcommand is given).
+    /// List, add or remove hide rules
     ///
-    /// Hide rules use gitignore syntax relative to HOME, are shared by all
+    /// Lists when no subcommand is given. Hide rules use gitignore syntax relative to HOME, are shared by all
     /// machines, keep noise out of the file browser and refuse tracking. Changes
     /// go through the pending list.
     Hide {
         #[command(subcommand)]
         action: Option<HideCmd>,
     },
-    /// Show the tracked state of the entries of a HOME folder.
+    /// Show which files in a folder are tracked
     ///
     /// States: tracked, tracked-folder, contains-tracked, new (untracked file in a
     /// tracked folder), untracked, hidden.
@@ -253,7 +319,7 @@ pub enum Command {
         #[arg(long, short = 'a')]
         all: bool,
     },
-    /// Stage local changes and new files: copy their HOME content into the repository.
+    /// Stage changes and new files for the next commit
     ///
     /// Paths are HOME paths; a folder stages every change below it. Staging a
     /// new file inside a tracked folder starts tracking it. Incoming changes,
@@ -279,7 +345,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Unstage changes: put the committed version back in the repository.
+    /// Unstage changes (HOME is not touched)
     ///
     /// HOME is not touched; the file shows as a local change again.
     Unstage {
@@ -299,7 +365,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Commit the staged changes.
+    /// Commit the staged changes
     ///
     /// Without -m an editor ($VISUAL or $EDITOR) opens when run in a terminal.
     /// Commits made with DOTWARDEN_AGENT set carry an `Agent: <name>` trailer.
@@ -314,7 +380,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Show local, new and staged changes as unified diffs.
+    /// Show local, new and staged changes as diffs
     ///
     /// In a terminal the diff goes through the bundled delta; --no-pager and
     /// --json (or a pipe) give plain unified diff.
@@ -332,7 +398,7 @@ pub enum Command {
         #[arg(long, requires = "hunks")]
         staged: bool,
     },
-    /// Discard local changes: write the committed version back to HOME.
+    /// Discard local changes: return files to their committed version
     ///
     /// A snapshot of the current files is taken first (`dw snapshot list`).
     /// Needs a human: from an agent (DOTWARDEN_AGENT) or without a terminal and
@@ -349,7 +415,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Resolve a conflict: a file changed in HOME and by an incoming commit.
+    /// Resolve a conflict hunk by hunk
     ///
     /// `--take local` stages the HOME version; `--take incoming` writes the
     /// incoming version over HOME (a snapshot is taken first); `--merge` merges
@@ -372,7 +438,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Take back the last local action (what `z` does in the TUI).
+    /// Take back the last local action
     ///
     /// Undoes stage, unstage, track, untrack, assign and other applied items,
     /// a discard (from its snapshot) or the last commit while it is unpushed.
@@ -386,18 +452,19 @@ pub enum Command {
         #[arg(long)]
         list: bool,
     },
-    /// Export or import an encrypted archive of the repository (offline backup).
+    /// Export or import an encrypted archive of the repository
     Archive {
         #[command(subcommand)]
         action: ArchiveCmd,
     },
-    /// List or restore snapshots of HOME files taken before they were overwritten
-    /// (lists when no subcommand is given).
+    /// List or restore snapshots taken before HOME files were overwritten
+    ///
+    /// Lists when no subcommand is given.
     Snapshot {
         #[command(subcommand)]
         action: Option<SnapshotCmd>,
     },
-    /// Manage the remotes this repository syncs with.
+    /// Manage the remotes this repository syncs with
     ///
     /// Public remotes are refused (exit 6): secret names, variables and the machine
     /// registry would be readable by anyone. Adding or removing a remote needs a
@@ -407,7 +474,9 @@ pub enum Command {
         #[command(subcommand)]
         action: RemoteCmd,
     },
-    /// Download new commits from a remote. Never changes HOME or the working tree.
+    /// Download new commits from a remote
+    ///
+    /// Never changes HOME or the working tree.
     Fetch {
         /// Fetch every remote instead of only the default one.
         #[arg(long)]
@@ -416,7 +485,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Bring the branch up to the remote's; HOME is never touched.
+    /// Take in the remote's commits; HOME is never touched
     ///
     /// Fast-forwards; when this machine has commits the remote lacks, they are
     /// replayed on top of the remote's (only commits not on any remote), and a
@@ -439,17 +508,23 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["continue_merge", "abort"])]
         dry_run: bool,
     },
-    /// List, create, switch or delete local branches; never writes HOME.
+    /// List, create, switch or delete local branches
+    ///
+    /// Never writes HOME.
     Branch {
         #[command(subcommand)]
         action: BranchCmd,
     },
-    /// Stash tracked HOME edits and the independent source index (untracked files excluded).
+    /// Set local changes aside
+    ///
+    /// Stashes tracked HOME edits and the independent source index (untracked files excluded).
     Stash {
         #[command(subcommand)]
         action: StashCmd,
     },
-    /// Review historical rendered files through Incoming; leaves HEAD and HOME unchanged.
+    /// Review files as they were at a past commit
+    ///
+    /// Historical rendered files go through Incoming; HEAD and HOME stay unchanged.
     Restore {
         /// Commit or revision to restore from.
         #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
@@ -466,7 +541,9 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// List commits (newest first), with the agent that made them.
+    /// List commits, newest first
+    ///
+    /// Each commit shows the agent that made it.
     Log {
         /// Only commits touching this file (HOME path) or repository path.
         path: Option<String>,
@@ -474,14 +551,18 @@ pub enum Command {
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
     },
-    /// Show a commit's changes (secrets masked, through delta in a terminal).
+    /// Show one commit's changes
+    ///
+    /// Secrets are masked; in a terminal the diff goes through delta.
     Show {
         /// Commit hash or revision (for example HEAD).
         commit: String,
         /// Only this file (HOME path or repository path).
         path: Option<String>,
     },
-    /// Undo a commit by creating a revert commit (a normal local commit).
+    /// Undo a commit with a new commit
+    ///
+    /// The revert is a normal local commit.
     Revert {
         /// Commit hash or revision to undo; merge commits use their first parent.
         commit: String,
@@ -489,7 +570,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Write Incoming files to HOME (a snapshot of them is taken first).
+    /// Write incoming changes to HOME
     ///
     /// Only Incoming files are written. Files changed both here and in the
     /// repository (conflicts) are never overwritten: a conflict named explicitly
@@ -505,7 +586,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Push the branch to a remote (the default one unless named).
+    /// Push committed changes to a remote
     ///
     /// Visibility is checked again before every push; a public remote exits 6.
     /// Needs a human: from an agent, or without a terminal and without --yes, the
@@ -525,7 +606,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Back up in one step: pull, apply, stage, commit and push (spec §6a).
+    /// Take in other machines' changes, then share this machine's
     ///
     /// Fast-forward pulls only (diverged history stops with the `pull` hint);
     /// Incoming files without a Local edit are applied (snapshot first);
@@ -552,7 +633,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Approve pending items that need a human (interactive terminal only).
+    /// Approve pending items that need a human
     ///
     /// Without ids, walks the items waiting for a human (an agent's push,
     /// discard, remote change, ...) one at a time: each shows what it does now
@@ -566,7 +647,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Show the local activity log: which command ran, who ran it, how it ended.
+    /// Show which commands ran, who ran them and how they ended
     ///
     /// Records hold command names only, never arguments, paths or values.
     Activity {
@@ -577,18 +658,20 @@ pub enum Command {
         #[arg(long)]
         actor: Option<String>,
     },
-    /// Print a shell completion script.
+    /// Print a shell completion script
     Completions {
         /// Shell to generate for.
         shell: clap_complete::Shell,
     },
-    /// Generate man pages: dw(1) on stdout, or every page into a directory.
+    /// Generate man pages
+    ///
+    /// dw(1) on stdout, or every page into a directory with --dir.
     Man {
         /// Write dw.1 and one page per command into this directory.
         #[arg(long)]
         dir: Option<std::path::PathBuf>,
     },
-    /// Print the bundled agent skill, or install it for an agent.
+    /// Print or install the bundled agent skill
     ///
     /// The skill tells an agent how to use dw safely: what it may do, what needs
     /// a human, and how to read the exit codes.
@@ -600,7 +683,7 @@ pub enum Command {
         #[arg(long, requires = "install")]
         force: bool,
     },
-    /// Open the terminal UI (the default when no command is given).
+    /// Open the terminal UI (the default with no command)
     Tui,
 }
 
@@ -1062,7 +1145,7 @@ pub enum HideCmd {
 pub fn main(bin_name: &'static str) -> ExitCode {
     quiet_broken_pipe();
     let json = std::env::args_os().any(|a| a == "--json");
-    let matches = match Cli::command().name(bin_name).try_get_matches() {
+    let matches = match command().name(bin_name).try_get_matches() {
         Ok(m) => m,
         Err(e) => {
             let informational =
@@ -1955,6 +2038,43 @@ mod tests {
         let mut problems = Vec::new();
         walk(&Cli::command(), "dotwarden".into(), &mut problems);
         assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn help_shows_the_group_headings_and_every_command_exactly_once() {
+        let help = command().render_long_help().to_string();
+        for (heading, _) in GROUPS {
+            assert!(
+                help.contains(&format!("\n{heading}:\n")),
+                "{heading}\n{help}"
+            );
+        }
+        let listed = |name: &str| {
+            help.lines()
+                .filter(|l| l.starts_with("  ") && l.split_whitespace().next() == Some(name))
+                .count()
+        };
+        let mut names: Vec<String> = Cli::command()
+            .get_subcommands()
+            .filter(|s| !s.is_hide_set())
+            .map(|s| s.get_name().to_string())
+            .collect();
+        names.push("help".into());
+        for name in &names {
+            assert_eq!(
+                listed(name),
+                1,
+                "`{name}` must be in exactly one group\n{help}"
+            );
+        }
+        for (_, grouped) in GROUPS {
+            for name in *grouped {
+                assert!(
+                    names.contains(&name.to_string()),
+                    "`{name}` is not a command"
+                );
+            }
+        }
     }
 
     #[test]
