@@ -3,7 +3,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
 use std::collections::BTreeSet;
@@ -313,7 +313,17 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else if app.values.is_some() {
         draw_values(f, app, body);
     } else if is_single_panel(area) {
-        draw_panel(f, app, app.focus, body, true);
+        // The focused panel on top and the main view below it, so that a diff
+        // can be read and scrolled in a small terminal.
+        if body.height >= 9 {
+            let panel_rows = (body.height * 2 / 5).max(4);
+            let [top, main] =
+                Layout::vertical([Constraint::Length(panel_rows), Constraint::Min(4)]).areas(body);
+            draw_panel(f, app, app.focus, top, true);
+            draw_main(f, app, main);
+        } else {
+            draw_panel(f, app, app.focus, body, true);
+        }
     } else {
         let left_w = (area.width / 3).clamp(28, 44);
         let [left, right] =
@@ -360,7 +370,17 @@ fn backup_warning(app: &App) -> Option<String> {
 }
 
 fn draw_left(f: &mut Frame, app: &mut App, area: Rect) {
-    let status_rows = status_lines(app).len() as u16 + 2;
+    let width = usize::from(area.width.saturating_sub(2));
+    // The others keep their rows; Status gets what is left, its last lines
+    // (the backup state, which a banner repeats when it matters) going first.
+    let others: u16 = Panel::ALL
+        .iter()
+        .filter(|p| **p != Panel::Status)
+        .map(|p| if *p == app.focus { 5 } else { 3 })
+        .sum();
+    let status_rows = (status_lines(app, width).len() as u16 + 2)
+        .min(area.height.saturating_sub(others))
+        .max(3);
     let constraints: Vec<Constraint> = Panel::ALL
         .iter()
         .map(|p| {
@@ -388,7 +408,8 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
             f.render_widget(Paragraph::new(format!("{n} item(s)")).block(block), area);
         }
         Panel::Status => {
-            f.render_widget(Paragraph::new(status_lines(app)).block(block), area);
+            let width = usize::from(area.width.saturating_sub(2));
+            f.render_widget(Paragraph::new(status_lines(app, width)).block(block), area);
         }
         Panel::Pending => draw_pending_list(f, app, block, area),
         Panel::Changes => draw_changes(f, app, block, area, expanded),
@@ -579,13 +600,81 @@ fn variant_badge(app: &App, rel: &str) -> Option<Span<'static>> {
     Some(Span::styled(text, Style::default().fg(colour)))
 }
 
-fn status_lines(app: &App) -> Vec<Line<'static>> {
+/// `tokens` joined by `sep`, broken between tokens so that no line is wider
+/// than `width`; a token wider than that is broken between its words.
+fn pack(tokens: &[String], sep: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let len = |t: &str| t.chars().count();
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for token in tokens {
+        if !cur.is_empty() && len(&cur) + len(sep) + len(token) <= width {
+            cur.push_str(sep);
+            cur.push_str(token);
+            continue;
+        }
+        if !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if len(token) <= width {
+            cur = token.clone();
+            continue;
+        }
+        for word in token.split(' ') {
+            let mut word = word.to_string();
+            while len(&word) > width {
+                if !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                }
+                let head: String = word.chars().take(width).collect();
+                word = word.chars().skip(width).collect();
+                lines.push(head);
+            }
+            if !cur.is_empty() && len(&cur) + 1 + len(&word) <= width {
+                cur.push(' ');
+                cur.push_str(&word);
+            } else {
+                if !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                }
+                cur = word;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// The Status panel: every line fits `width`, broken between words.
+fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let plain = |text: String, sep: &str| -> Vec<Line<'static>> {
+        let tokens: Vec<String> = if sep == " " {
+            text.split_whitespace().map(String::from).collect()
+        } else {
+            text.split(sep).map(String::from).collect()
+        };
+        pack(&tokens, sep, width)
+            .into_iter()
+            .map(Line::from)
+            .collect()
+    };
     match &app.status {
         Load::Loading => vec![Line::from("loading…")],
-        Load::Failed(e) => vec![Line::styled(
-            e.lines().next().unwrap_or("error").to_string(),
-            Style::default().fg(Color::Red),
-        )],
+        Load::Failed(e) => pack(
+            &e.lines()
+                .next()
+                .unwrap_or("error")
+                .split(' ')
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            " ",
+            width,
+        )
+        .into_iter()
+        .map(|l| Line::styled(l, Style::default().fg(Color::Red)))
+        .collect(),
         Load::Ready(s) => {
             let machine = match &s.machine {
                 Some(m) => match &m.registered {
@@ -594,38 +683,47 @@ fn status_lines(app: &App) -> Vec<Line<'static>> {
                 },
                 None => "no machine".into(),
             };
-            let git = match &s.repo {
+            let git: Vec<String> = match &s.repo {
                 Some(r) => {
-                    let sync = match (r.ahead, r.behind) {
-                        (Some(a), Some(b)) => format!(" ↑{a} ↓{b}"),
-                        _ => " (no upstream)".into(),
-                    };
-                    format!(
-                        "{}{sync}{}",
-                        r.branch.as_deref().unwrap_or("?"),
-                        if r.branch.as_deref() != Some(&r.default_branch) {
-                            " ⚠ non-default"
-                        } else {
-                            ""
-                        }
-                    )
+                    let mut t = vec![r.branch.clone().unwrap_or_else(|| "?".into())];
+                    t.push(match (r.ahead, r.behind) {
+                        (Some(a), Some(b)) => format!("↑{a} ↓{b}"),
+                        _ => "(no upstream)".into(),
+                    });
+                    if r.branch.as_deref() != Some(&r.default_branch) {
+                        t.push("⚠ non-default".into());
+                    }
+                    t
                 }
-                None => "not initialised".into(),
+                None => vec!["not initialised".into()],
             };
-            let mut lines = vec![
-                Line::from(machine),
-                Line::from(git),
-                Line::from(format!(
-                    "vault: {}{} · pending: {}",
-                    s.vault.label(),
-                    match s.vault_locked_files.len() {
-                        0 => String::new(),
-                        n => format!(" ({n} need the vault)"),
-                    },
-                    s.pending
-                )),
-                Line::from(counts_text(app)),
+            let vault = format!(
+                "vault: {}{}",
+                s.vault.label(),
+                match s.vault_locked_files.len() {
+                    0 => String::new(),
+                    n => format!(" ({n} need the vault)"),
+                }
+            );
+            let n = app.change_counts();
+            let blocked = s.variants.iter().filter(|v| v.clash.is_some()).count();
+            let mut counts = vec![
+                format!("local {}", n[0]),
+                format!("staged {}", n[1]),
+                format!("incoming {}", n[2]),
+                format!("conflicts {}", n[3]),
             ];
+            if blocked > 0 {
+                counts.push(format!("blocked {blocked}"));
+            }
+            let mut lines = plain(machine, " ");
+            lines.extend(pack(&git, " ", width).into_iter().map(Line::from));
+            lines.extend(
+                pack(&[vault, format!("pending: {}", s.pending)], " · ", width)
+                    .into_iter()
+                    .map(Line::from),
+            );
+            lines.extend(pack(&counts, " · ", width).into_iter().map(Line::from));
             if let Some(b) = &s.backup
                 && let Some(summary) = &b.summary
             {
@@ -634,31 +732,80 @@ fn status_lines(app: &App) -> Vec<Line<'static>> {
                 } else {
                     Color::DarkGray
                 };
-                lines.push(Line::styled(
-                    format!("backup: {summary}"),
-                    Style::default().fg(colour),
-                ));
+                let text = format!("backup: {summary}");
+                lines.extend(
+                    pack(
+                        &text.split(" · ").map(String::from).collect::<Vec<_>>(),
+                        " · ",
+                        width,
+                    )
+                    .into_iter()
+                    .map(|l| Line::styled(l, Style::default().fg(colour))),
+                );
             }
             lines
         }
     }
 }
 
-/// `local 2 · staged 1 · incoming 0 · conflicts 0` (New files count as local).
-fn counts_text(app: &App) -> String {
-    let n = app.change_counts();
-    let blocked = match &app.status {
-        Load::Ready(s) => s.variants.iter().filter(|v| v.clash.is_some()).count(),
-        _ => 0,
+/// The Changes tab bar in `width` columns: whole names with counts when they
+/// fit, else the active tab's name and the others' initials, else initials.
+fn tab_bar(counts: [usize; 4], active: usize, width: usize) -> Vec<Span<'static>> {
+    let on = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
+    let off = Style::default().fg(Color::DarkGray);
+    let build = |full: &dyn Fn(usize) -> bool, pad: &str| -> Vec<Span<'static>> {
+        TABS.iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let label = if full(i) {
+                    format!("{pad}{name} {}{pad}", counts[i])
+                } else {
+                    format!("{pad}{}{}{pad}", &name[..1], counts[i])
+                };
+                Span::styled(label, if i == active { on } else { off })
+            })
+            .collect()
     };
-    let mut text = format!(
-        "local {} · staged {} · incoming {} · conflicts {}",
-        n[0], n[1], n[2], n[3]
-    );
-    if blocked > 0 {
-        text.push_str(&format!(" · blocked {blocked}"));
+    let total = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    let tries = [
+        build(&|_| true, " "),
+        build(&|i| i == active, " "),
+        build(&|_| false, " "),
+        build(&|_| false, ""),
+    ];
+    for t in &tries[..3] {
+        if total(t) <= width {
+            return t.clone();
+        }
     }
-    text
+    let [.., last] = tries;
+    let mut out = Vec::new();
+    for (i, span) in last.into_iter().enumerate() {
+        if i > 0 {
+            out.push(Span::raw(" "));
+        }
+        out.push(span);
+    }
+    out
+}
+
+/// `/text█  3/1500`: the filter, its last characters when it is long.
+fn filter_line(
+    text: &str,
+    editing: bool,
+    shown: usize,
+    total: usize,
+    width: usize,
+) -> Line<'static> {
+    let count = format!("  {shown}/{total}");
+    let room = width.saturating_sub(count.chars().count() + 2);
+    let skip = text.chars().count().saturating_sub(room);
+    let tail: String = text.chars().skip(skip).collect();
+    let yellow = Style::default().fg(Color::Yellow);
+    Line::from(vec![
+        Span::styled(format!("/{tail}{}", if editing { "█" } else { "" }), yellow),
+        Span::styled(count, Style::default().fg(Color::DarkGray)),
+    ])
 }
 
 fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect, expanded: bool) {
@@ -668,19 +815,30 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         return f.render_widget(Paragraph::new(text).block(block), area);
     }
     let counts = app.change_counts();
-    let mut tabs = Vec::new();
-    for (i, name) in TABS.iter().enumerate() {
-        let style = if i == app.changes_tab {
-            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-        tabs.push(Span::styled(format!(" {name} {} ", counts[i]), style));
-    }
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let [head, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    let filtering = app.filtering && app.focus == Panel::Changes;
+    let filtered = filtering || !app.changes_filter.is_empty();
+    let [head, filter, body] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(u16::from(filtered)),
+        Constraint::Min(1),
+    ])
+    .areas(inner);
+    let tabs = tab_bar(counts, app.changes_tab, usize::from(inner.width));
     f.render_widget(Paragraph::new(Line::from(tabs)), head);
+    if filtered {
+        let total = counts[app.changes_tab];
+        let shown = app.change_rows().len();
+        let line = filter_line(
+            &app.changes_filter,
+            filtering,
+            shown,
+            total,
+            usize::from(inner.width),
+        );
+        f.render_widget(Paragraph::new(line), filter);
+    }
     let items: Vec<ListItem> = app
         .change_rows()
         .iter()
@@ -708,11 +866,16 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         .collect();
     if items.is_empty() {
         let msg = match app.status {
-            Load::Loading => "loading…",
-            _ => "nothing here",
+            Load::Loading => "loading…".to_string(),
+            _ if !app.changes_filter.is_empty() => {
+                format!("No match for /{} · Esc clears", app.changes_filter)
+            }
+            _ => empty_changes(app.changes_tab).to_string(),
         };
         return f.render_widget(
-            Paragraph::new(msg).style(Style::default().fg(Color::DarkGray)),
+            Paragraph::new(msg)
+                .wrap(Wrap { trim: false })
+                .style(Style::default().fg(Color::DarkGray)),
             body,
         );
     }
@@ -722,6 +885,16 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         body,
         &mut state,
     );
+}
+
+/// R7: an empty tab names what fills it and the key.
+fn empty_changes(tab: usize) -> &'static str {
+    match tab {
+        0 => "No local changes · edit a tracked file",
+        1 => "Nothing staged · Space stages a local change",
+        2 => "No incoming changes · f fetch",
+        _ => "No conflicts",
+    }
 }
 
 fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
@@ -789,14 +962,39 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
             }
         })
         .collect();
-    if items.is_empty() {
-        return f.render_widget(Paragraph::new("(empty)").block(block), area);
+    let filtering = app.filtering && app.focus == Panel::Files;
+    let filtered = filtering || !app.files.filter.is_empty();
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let [head, body] =
+        Layout::vertical([Constraint::Length(u16::from(filtered)), Constraint::Min(1)])
+            .areas(inner);
+    if filtered {
+        let line = filter_line(
+            &app.files.filter,
+            filtering,
+            items.len(),
+            app.files.unfiltered_len(),
+            usize::from(inner.width),
+        );
+        f.render_widget(Paragraph::new(line), head);
     }
-    let list = List::new(items)
-        .block(block)
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    if items.is_empty() {
+        let msg = if app.files.filter.is_empty() {
+            "(empty)".to_string()
+        } else {
+            format!("No match for /{} · Esc clears", app.files.filter)
+        };
+        return f.render_widget(
+            Paragraph::new(msg)
+                .wrap(Wrap { trim: false })
+                .style(Style::default().fg(Color::DarkGray)),
+            body,
+        );
+    }
+    let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED));
     app.files.list_state.select(Some(app.files.selected));
-    f.render_stateful_widget(list, area, &mut app.files.list_state);
+    f.render_stateful_widget(list, body, &mut app.files.list_state);
 }
 
 fn marker_for(app: &App, e: &super::files::Entry, rel: &str) -> (&'static str, Style) {
@@ -854,10 +1052,113 @@ fn variant_lines(app: &App, e: &super::files::Entry) -> String {
     out
 }
 
-fn draw_main(f: &mut Frame, app: &App, area: Rect) {
+/// Break `line` into rows of at most `width` columns, keeping each span's style.
+fn hard_wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for span in &line.spans {
+        let mut piece = String::new();
+        for ch in span.content.chars() {
+            let w = Span::raw(ch.to_string()).width();
+            if used + w > width && used > 0 {
+                if !piece.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut piece), span.style));
+                }
+                rows.push(Line::from(std::mem::take(&mut spans)).style(line.style));
+                used = 0;
+            }
+            piece.push(ch);
+            used += w;
+        }
+        if !piece.is_empty() {
+            spans.push(Span::styled(piece, span.style));
+        }
+    }
+    if !spans.is_empty() || rows.is_empty() {
+        rows.push(Line::from(spans).style(line.style));
+    }
+    rows
+}
+
+/// The rows of `text` at `width` columns that fall in `from..from + count`,
+/// and the number of rows in all. Long lines are broken inside the line, so the
+/// rows are exactly what is drawn and scrolling can reach the last one.
+fn rows_of(
+    text: &Text<'static>,
+    width: usize,
+    from: usize,
+    count: usize,
+) -> (Vec<Line<'static>>, usize) {
+    let mut window = Vec::new();
+    let mut total = 0;
+    let mut take = |row: &dyn Fn() -> Line<'static>, total: usize| {
+        if total >= from && total < from + count {
+            window.push(row());
+        }
+    };
+    for line in &text.lines {
+        if line.width() <= width {
+            take(&|| line.clone(), total);
+            total += 1;
+        } else {
+            for row in hard_wrap(line, width) {
+                take(&|| row.clone(), total);
+                total += 1;
+            }
+        }
+    }
+    (window, total)
+}
+
+/// Draw `text` in the main view, scrolled by `app.main_scroll` (bounded here),
+/// with the position in the bottom border when it does not fit.
+fn draw_scrolled(
+    f: &mut Frame,
+    app: &mut App,
+    block: Block<'static>,
+    area: Rect,
+    text: Text<'static>,
+) {
+    let inner = block.inner(area);
+    let width = usize::from(inner.width).max(1);
+    let height = usize::from(inner.height);
+    app.main_page = inner.height;
+    let (_, total) = rows_of(&text, width, 0, 0);
+    let scroll = usize::from(app.main_scroll).min(total.saturating_sub(height));
+    app.main_scroll = scroll as u16;
+    let (window, _) = rows_of(&text, width, scroll, height);
+    let block = if total > height {
+        let last = (scroll + height).min(total);
+        block.title_bottom(
+            Line::styled(
+                format!(" {}–{last}/{total} ", scroll + 1),
+                Style::default().fg(Color::DarkGray),
+            )
+            .right_aligned(),
+        )
+    } else {
+        block
+    };
+    f.render_widget(Paragraph::new(window).block(block), area);
+}
+
+/// What the Changes panel's main view says when no row is selected.
+fn no_change_text(app: &App) -> String {
+    if !app.changes_filter.is_empty() {
+        format!("No match for /{} · Esc clears", app.changes_filter)
+    } else if app.change_rows().is_empty() {
+        empty_changes(app.changes_tab).to_string()
+    } else {
+        "No change selected".to_string()
+    }
+}
+
+fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
     let title = match (app.focus, app.files.selected_entry(), app.selected_item()) {
         (Panel::Files, Some(e), _) => format!(" {} ", e.display()),
         (Panel::Pending, _, Some(i)) => format!(" Pending {} ", i.label()),
+        (Panel::Status, _, _) => " Status ".to_string(),
         _ => " Main ".to_string(),
     };
     let block = Block::default()
@@ -865,40 +1166,48 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
         .border_style(border(false))
         .title(title);
     if app.focus == Panel::Git && app.git_tab != 0 {
-        let text = if app.git_tab == 1 {
-            "Branches: n create · Enter switch · d delete · D force delete.\nHOME never changes; staged overlaps refuse the switch.".into()
-        } else if app.git_tab == 2 {
-            let keys = "n add (name, then URL) · d remove; preview then y/n.\nPublic remotes are refused; unverifiable hosts need your confirmation.";
-            app.remotes
-                .get(app.git_selected)
-                .map_or(keys.to_string(), |r| {
+        let text = match app.git_tab {
+            1 => app.branches.get(app.git_selected).map_or(
+                "No branches · n create".to_string(),
+                |b| {
                     format!(
-                        "{}\nURL: {}\nVisibility: {}\n\n{keys}",
-                        r.name, r.url, r.visibility
-                    )
-                })
-        } else {
-            app.stashes.get(app.git_selected).map_or(
-                "s push a stash of tracked HOME and index changes".into(),
-                |s| {
-                    format!(
-                        "HOME: {}\nIndex: {}\nEnter pop · d drop · s push; preview then y/n",
-                        s.paths.join(", "),
-                        s.index_paths.join(", ")
+                        "{}{}\n{}\n\nSwitching never changes HOME; staged overlaps refuse the switch.",
+                        b.name,
+                        if b.default { " (default)" } else { "" },
+                        if b.current { "checked out" } else { "not checked out" },
                     )
                 },
-            )
+            ),
+            2 => app.remotes.get(app.git_selected).map_or(
+                "No remotes · n add".to_string(),
+                |r| {
+                    format!(
+                        "{}\nURL: {}\nVisibility: {}\n\nPublic remotes are refused; unverifiable hosts need your confirmation.",
+                        r.name, r.url, r.visibility
+                    )
+                },
+            ),
+            _ => app.stashes.get(app.git_selected).map_or(
+                "No stashes · s stash".to_string(),
+                |s| format!("HOME: {}\nIndex: {}", s.paths.join(", "), s.index_paths.join(", ")),
+            ),
         };
-        return f.render_widget(
-            Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
-            area,
-        );
+        return draw_scrolled(f, app, block, area, Text::from(text));
     }
     if app.focus == Panel::Changes || app.focus == Panel::Git {
+        let empty = if app.focus == Panel::Git {
+            if app.commits.is_empty() {
+                "No commits yet · c commit".to_string()
+            } else {
+                "No change selected".to_string()
+            }
+        } else {
+            no_change_text(app)
+        };
         let body = match &app.diff {
-            Load::Loading => ratatui::text::Text::from("loading…"),
-            Load::Failed(e) => ratatui::text::Text::from(e.clone()),
-            Load::Ready(t) if t.lines.is_empty() => ratatui::text::Text::from("No change selected"),
+            Load::Loading => Text::from("loading…"),
+            Load::Failed(e) => Text::from(e.clone()),
+            Load::Ready(t) if t.lines.is_empty() => Text::from(empty),
             Load::Ready(t) => t.clone(),
         };
         let title = if app.focus == Panel::Git {
@@ -917,12 +1226,7 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
             }
             _ => title,
         };
-        return f.render_widget(
-            Paragraph::new(body)
-                .scroll((app.main_scroll, 0))
-                .block(block.title(title)),
-            area,
-        );
+        return draw_scrolled(f, app, block.title(title), area, body);
     }
     let text: String = match app.focus {
         Panel::Files => {
@@ -936,26 +1240,24 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
             };
             format!("{head}{body}")
         }
-        Panel::Pending => app
-            .selected_item()
-            .map_or_else(|| "No pending actions".to_string(), |i| i.render()),
-        Panel::Status => "Machine, branch and sync state of this computer.".into(),
-        Panel::Changes => String::new(),
-        Panel::Git => "Commit and branch details will appear here.".into(),
+        Panel::Pending => app.selected_item().map_or_else(
+            || "No pending items · Space in Files tracks a file".to_string(),
+            |i| i.render(),
+        ),
+        Panel::Status => match &app.status {
+            Load::Loading => "loading…".into(),
+            Load::Failed(e) => e.clone(),
+            Load::Ready(s) => s.render_human(false),
+        },
+        Panel::Changes | Panel::Git => String::new(),
         Panel::Machines => match &app.machine_preview {
             Some((_, Load::Loading)) => "loading…".into(),
             Some((_, Load::Failed(e))) => e.clone(),
             Some((_, Load::Ready(t))) => t.clone(),
-            None => "Enter previews the tracked files the selected machine would receive.".into(),
+            None => "No preview yet · Enter previews what the selected machine receives".into(),
         },
     };
-    f.render_widget(
-        Paragraph::new(text)
-            .wrap(Wrap { trim: false })
-            .scroll((app.main_scroll, 0))
-            .block(block),
-        area,
-    );
+    draw_scrolled(f, app, block, area, Text::from(text));
 }
 
 fn draw_pending(f: &mut Frame, app: &mut App, area: Rect) {
@@ -1046,7 +1348,14 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
                     Line::from(fit(row))
                 });
                 let details: Vec<String> = match i.id.and_then(|id| r.now.get(&id)) {
-                    Some(now) => now.iter().take(detail.max(1)).cloned().collect(),
+                    Some(now) => {
+                        let shown = match (&i.action, detail) {
+                            (crate::pending::Action::Discard { .. }, 0) => 1,
+                            (crate::pending::Action::Discard { .. }, d) => d * 3,
+                            _ => detail.max(1),
+                        };
+                        now.iter().take(shown).cloned().collect()
+                    }
                     None => i
                         .preview
                         .files
@@ -1140,7 +1449,11 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             l.push(Line::from(""));
             (if b.amend { " Amend " } else { " Commit " }, l)
         }
-        Dialog::ConfirmApply { sel, replaced } => {
+        Dialog::ConfirmApply {
+            sel,
+            files,
+            replaced,
+        } => {
             let mut l = vec![
                 Line::from(match sel {
                     Some(p) if p.len() == 1 => format!("Write ~/{} to HOME?", p[0]),
@@ -1151,18 +1464,32 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             ];
             if !replaced.is_empty() {
                 l.push(Line::styled(
-                    "Replaces existing files dotwarden never wrote here:",
+                    "! replaces an existing file dotwarden never wrote here",
                     Style::default().fg(Color::Yellow),
                 ));
-                l.extend(
-                    replaced
-                        .iter()
-                        .take(8)
-                        .map(|p| Line::from(format!("  ~/{p}"))),
-                );
-                if replaced.len() > 8 {
-                    l.push(Line::from(format!("  … and {} more", replaced.len() - 8)));
-                }
+            }
+            // The files that replace something come first; the keys line stays visible.
+            let mut rows: Vec<(bool, &String)> = replaced.iter().map(|p| (true, p)).collect();
+            rows.extend(
+                files
+                    .iter()
+                    .filter(|p| !replaced.contains(p))
+                    .map(|p| (false, p)),
+            );
+            let room = usize::from(area.height)
+                .saturating_sub(4 + l.len() + 1)
+                .max(1);
+            let hidden = rows.len().saturating_sub(room);
+            let shown = if hidden > 0 { room - 1 } else { rows.len() };
+            for (replaces, path) in rows.iter().take(shown) {
+                l.push(if *replaces {
+                    Line::styled(format!("! ~/{path}"), Style::default().fg(Color::Yellow))
+                } else {
+                    Line::from(format!("  ~/{path}"))
+                });
+            }
+            if hidden > 0 {
+                l.push(Line::from(format!("  … and {} more", rows.len() - shown)));
             }
             (" Apply ", l)
         }

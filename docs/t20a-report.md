@@ -20,3 +20,24 @@ Tests: unit tests in `src/tui/app.rs`: every table action is handled where liste
 
 Gaps
 - Main-view hint texts (Branches/Remotes/Stash/Machines) still name keys; left for part 2 with the main view.
+
+## Part 2: left column, status, scrolling, filter, Incoming diff, empty states
+
+Built
+- Left column: `status_lines(app, width)` breaks lines between words and tokens (`vault … · pending: N`, counts in two lines, backup wrapped) so nothing is cut at 28 columns. Status gets the rows the other panels leave; its last lines (backup, which a banner repeats) go first. `tab_bar` shows whole names, else the active tab's name and the others' initials (`Local 12  S3  I4  C1`), else initials.
+- Focusing Status shows `Status::render_human(false)` in the main view (the `Next:` block follows after the merge). `src/status.rs` is untouched.
+- Main view: `draw_scrolled` wraps long lines inside the line, bounds `main_scroll` when drawn and puts `a–b/total` in the bottom border (no extra row). Global table entries (help only): `J`/`K`, `Ctrl-d`/`Ctrl-u`, `PgDn`/`PgUp`, `Home`/`End`; PgDn is a page of the view. Scroll resets on selection and focus change.
+- `/` filter (`Scope::Filter`, Files and Changes; `Act::Filter` in the `x` menu): substring, case-insensitive, live; `Enter` keeps, `Esc` clears (also later, in Files via the old Esc entry, in Changes via `ClearFilter`); shown as `/text█ shown/total` on the panel's first row.
+- Incoming tab main view: HOME now against what apply writes (`incoming_diff`, secrets masked like `diff`). The apply prompt lists the files, `! ~/x` marks those that replace an existing file (those first, capped to the dialog height).
+- Hide reload already worked (Tick and after every action); now covered by tests.
+- Empty states: Stash, Remotes, Branches, Commits, Machines, Pending, each Changes tab name what fills them and the key. A pending discard in the review shows its diff made now (`approve::preview`).
+
+Decisions and deviations
+- Narrow terminals (45×14) now draw the focused panel on top and the main view below it (spec §10 says focused panel only): otherwise a diff cannot be read there.
+- In Files `PgDn`/`Home`/`End` still move the selection (the table's own entries come first); `Ctrl-d`/`Ctrl-u`/`J`/`K` scroll the preview.
+- "No stashes · s stash" follows the ticket's wording; the table calls `s` "push".
+- Outside `src/tui/` and `tests/`: nothing.
+
+Tests: `tests/tui_navigation.rs` (17: left column and tab bar at 80×24 with counts in every tab, full status, PgDn/End/Home/Ctrl-d/J/K on a 500-line diff at 80×24 and 45×14, scroll reset, wrapping, 1,500-file filter with Esc, Enter keeps, Changes filter, hide from another process and via `i`, Incoming diff, apply prompt, empty states, discard in review). Updated: `tui_changes` (apply prompt lists the unmarked file), `tui_track` (PgDn is a page).
+
+Gaps: the Git panel row cut (`Test Us…`) and its title `4 Git ─ 4 Git · Commits` are list/title text, left alone.

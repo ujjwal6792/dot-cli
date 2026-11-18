@@ -105,6 +105,18 @@ pub enum Act {
     Right,
     NextTab,
     PrevTab,
+    // Main view.
+    ScrollDown,
+    ScrollUp,
+    ScrollPageDown,
+    ScrollPageUp,
+    ScrollHalfDown,
+    ScrollHalfUp,
+    ScrollTop,
+    ScrollBottom,
+    // Filter.
+    Filter,
+    ClearFilter,
     // Files.
     Track,
     TrackAll,
@@ -246,6 +258,7 @@ pub enum Scope {
     Unstaging,
     Help,
     Menu,
+    Filter,
     Review,
     Result,
     Details,
@@ -266,7 +279,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 40] = [
+    pub const ALL: [Scope; 41] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -290,6 +303,7 @@ impl Scope {
         Scope::Unstaging,
         Scope::Help,
         Scope::Menu,
+        Scope::Filter,
         Scope::Review,
         Scope::Result,
         Scope::Details,
@@ -364,6 +378,7 @@ impl Scope {
             Scope::Unstaging => "Unstage lines",
             Scope::Help => "Help",
             Scope::Menu => "Menu",
+            Scope::Filter => "Filter",
             Scope::Review => "Review",
             Scope::Result => "Result",
             Scope::Details => "Details",
@@ -421,6 +436,20 @@ const PAGE_UP: Action = a!(
     &[code(KeyCode::PageUp)],
     "page up",
     "Move up a page",
+    H,
+);
+const FILTER: Action = a!(
+    Act::Filter,
+    &[ch('/')],
+    "filter",
+    "Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)",
+    M,
+);
+const CLEAR_FILTER: Action = a!(
+    Act::ClearFilter,
+    &[code(KeyCode::Esc)],
+    "clear filter",
+    "Show every row again",
     H,
 );
 const HELP: Action = a!(Act::Help, &[ch('?')], "help", "Show every key", H);
@@ -615,6 +644,62 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Focus the Pending pane",
                         H,
                     ),
+                    a!(
+                        Act::ScrollDown,
+                        &[ch('J')],
+                        "scroll down",
+                        "Scroll the main view down a line",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollUp,
+                        &[ch('K')],
+                        "scroll up",
+                        "Scroll the main view up a line",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollHalfDown,
+                        &[with(KeyCode::Char('d'), KeyModifiers::CONTROL)],
+                        "half page down",
+                        "Scroll the main view down half a page",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollHalfUp,
+                        &[with(KeyCode::Char('u'), KeyModifiers::CONTROL)],
+                        "half page up",
+                        "Scroll the main view up half a page",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollPageDown,
+                        &[code(KeyCode::PageDown)],
+                        "page down",
+                        "Scroll the main view down a page (Files: moves the selection)",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollPageUp,
+                        &[code(KeyCode::PageUp)],
+                        "page up",
+                        "Scroll the main view up a page (Files: moves the selection)",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollTop,
+                        &[code(KeyCode::Home)],
+                        "top",
+                        "Scroll the main view to the top (Files: selects the first entry)",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollBottom,
+                        &[code(KeyCode::End)],
+                        "bottom",
+                        "Scroll the main view to the bottom (Files: selects the last entry)",
+                        H,
+                    ),
                 ]
             }
         }
@@ -704,10 +789,11 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     a!(
                         Act::CancelRange,
                         &[code(KeyCode::Esc)],
-                        "cancel range",
-                        "End the range selection",
+                        "cancel",
+                        "End the range selection, else clear the filter",
                         H,
                     ),
+                    FILTER,
                     DOWN,
                     UP,
                     PAGE_DOWN,
@@ -766,6 +852,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     ASSIGN,
                     VARIANT,
                     HISTORY,
+                    FILTER,
+                    CLEAR_FILTER,
                     PREV_TAB,
                     DOWN,
                     UP,
@@ -804,6 +892,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     ASSIGN,
                     VARIANT,
                     HISTORY,
+                    FILTER,
+                    CLEAR_FILTER,
                     PREV_TAB,
                     DOWN,
                     UP,
@@ -834,6 +924,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     ASSIGN,
                     VARIANT,
                     HISTORY,
+                    FILTER,
+                    CLEAR_FILTER,
                     PREV_TAB,
                     DOWN,
                     UP,
@@ -856,6 +948,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     ASSIGN,
                     VARIANT,
                     HISTORY,
+                    FILTER,
+                    CLEAR_FILTER,
                     PREV_TAB,
                     DOWN,
                     UP,
@@ -1403,6 +1497,41 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     ),
                     DOWN,
                     UP,
+                ]
+            }
+        }
+        Scope::Filter => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "keep",
+                        "Keep the filter and return to the list",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "clear",
+                        "Clear the filter and return to the list",
+                        F,
+                    ),
+                    DELETE_CHAR,
+                    a!(
+                        Act::Down,
+                        &[code(KeyCode::Down)],
+                        "down",
+                        "Move down in the list",
+                        H,
+                    ),
+                    a!(
+                        Act::Up,
+                        &[code(KeyCode::Up)],
+                        "up",
+                        "Move up in the list",
+                        H,
+                    ),
                 ]
             }
         }

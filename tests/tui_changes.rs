@@ -511,8 +511,8 @@ fn the_apply_prompt_names_existing_files_dotwarden_never_wrote() {
     let screen = tui.screen();
     assert!(screen.contains("never wrote here"), "{screen}");
     assert!(
-        screen.contains("~/.n") && !screen.contains("  ~/.a"),
-        "{screen}"
+        screen.contains("! ~/.n") && screen.contains("  ~/.a"),
+        "the file that replaces is marked, the other is listed unmarked: {screen}"
     );
 }
 

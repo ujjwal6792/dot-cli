@@ -474,9 +474,11 @@ pub enum Dialog {
     /// `d` in Changes: y/n before overwriting these HOME paths.
     ConfirmDiscard(Vec<String>),
     /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
-    /// listing the existing files it replaces that dotwarden never wrote here.
+    /// listing the files it writes and which of them replace an existing file
+    /// that dotwarden never wrote here.
     ConfirmApply {
         sel: Option<Vec<String>>,
+        files: Vec<String>,
         replaced: Vec<String>,
     },
     /// `P`: y/n before pushing.
@@ -550,8 +552,15 @@ pub struct App {
     /// (shown name, repository path) of the files of the selected commit.
     pub commit_files: Vec<(String, String)>,
     pub commit_file_selected: usize,
-    /// First line shown of the main view (diffs and previews); reset on every reload.
+    /// First row shown of the main view (diffs, previews, status); reset when the
+    /// selection or the focus changes and bounded when drawn.
     pub main_scroll: u16,
+    /// Rows the main view shows, for page scrolling (set when drawn).
+    pub main_page: u16,
+    /// Typing a `/` filter in the focused panel (Files or Changes).
+    pub filtering: bool,
+    /// The `/` filter of the Changes panel (Files keeps its own).
+    pub changes_filter: String,
     commit_limit: usize,
     /// The file whose history the Commits tab shows (`H`); `None` is all history.
     pub commit_path: Option<String>,
@@ -623,6 +632,9 @@ impl App {
             commit_files: Vec::new(),
             commit_file_selected: 0,
             main_scroll: 0,
+            main_page: 0,
+            filtering: false,
+            changes_filter: String::new(),
             commit_limit: 50,
             commit_path: None,
             store,
@@ -854,8 +866,14 @@ impl App {
                 }
                 Err(e) => self.message = Some(e),
             },
-            Payload::ApplyPreview { sel, replaced } => match replaced {
-                Ok(replaced) => self.dialog = Some(Dialog::ConfirmApply { sel, replaced }),
+            Payload::ApplyPreview { sel, files } => match files {
+                Ok((files, replaced)) => {
+                    self.dialog = Some(Dialog::ConfirmApply {
+                        sel,
+                        files,
+                        replaced,
+                    })
+                }
                 Err(e) => self.message = Some(e),
             },
             Payload::Commits(r) => match r {
@@ -1178,12 +1196,20 @@ impl App {
                     self.dialog = Some(Dialog::ConfirmDiscard(paths))
                 }
             },
-            Dialog::ConfirmApply { sel, replaced } => match act {
+            Dialog::ConfirmApply {
+                sel,
+                files,
+                replaced,
+            } => match act {
                 Act::Yes => self.request_action(ActionReq::ApplyIncoming(sel)),
                 Act::Cancel => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::ConfirmApply { sel, replaced })
+                    self.dialog = Some(Dialog::ConfirmApply {
+                        sel,
+                        files,
+                        replaced,
+                    })
                 }
             },
             Dialog::Sync(plan) => match act {
@@ -1383,6 +1409,11 @@ impl App {
         {
             return;
         }
+        if self.filtering && self.dialog.is_none() {
+            let mut text = self.filter_text();
+            text.push(c);
+            return self.set_filter(text);
+        }
         match (&mut self.dialog, &mut self.values) {
             (Some(Dialog::Commit(b)), _) => b.text.push(c),
             (Some(Dialog::SyncUnlock { text, .. }), _) => text.push(c),
@@ -1396,6 +1427,56 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The `/` filter of the focused panel.
+    pub fn filter_text(&self) -> String {
+        match self.focus {
+            Panel::Files => self.files.filter.clone(),
+            _ => self.changes_filter.clone(),
+        }
+    }
+
+    /// Narrow the focused panel's list; the selection goes back to the first row.
+    fn set_filter(&mut self, text: String) {
+        if self.focus == Panel::Files {
+            self.files.set_filter(text);
+            self.range_anchor = None;
+            self.request_preview();
+        } else {
+            self.changes_filter = text;
+            self.changes_selected = 0;
+            self.request_diff();
+        }
+    }
+
+    /// `/`: start typing a filter (Files and Changes only).
+    fn start_filter(&mut self) {
+        if matches!(self.focus, Panel::Files | Panel::Changes) {
+            self.filtering = true;
+        }
+    }
+
+    /// Typing in the `/` filter: Enter keeps it, Esc clears it, arrows move.
+    fn filter_act(&mut self, act: Act) -> bool {
+        match act {
+            Act::Submit => self.filtering = false,
+            Act::Cancel => {
+                self.filtering = false;
+                self.set_filter(String::new());
+            }
+            Act::DeleteChar => {
+                let mut text = self.filter_text();
+                text.pop();
+                self.set_filter(text);
+            }
+            Act::Down | Act::Up => {
+                let scope = self.base_scope();
+                self.act(scope, act);
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub fn machine_count(&self) -> usize {
@@ -1503,9 +1584,11 @@ impl App {
         let Load::Ready(s) = &self.status else {
             return Vec::new();
         };
+        let needle = self.changes_filter.to_lowercase();
         s.changes
             .iter()
             .filter(|c| tab_of(c.state) == self.changes_tab)
+            .filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
             .collect()
     }
 
@@ -1574,6 +1657,14 @@ impl App {
                 if let Some(c) = selected {
                     self.open_history(c.path);
                 }
+                return true;
+            }
+            Act::Filter => {
+                self.start_filter();
+                return true;
+            }
+            Act::ClearFilter => {
+                self.set_filter(String::new());
                 return true;
             }
             Act::Apply => {
@@ -1657,6 +1748,9 @@ impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
         let before = self.focus;
         self.handle_key_inner(key);
+        if self.focus != before {
+            self.main_scroll = 0;
+        }
         if self.focus == Panel::Git && before != Panel::Git {
             self.commit_diff();
         }
@@ -1689,6 +1783,9 @@ impl App {
         }
         if self.show_help {
             return Scope::Help;
+        }
+        if self.filtering {
+            return Scope::Filter;
         }
         self.base_scope()
     }
@@ -1759,6 +1856,7 @@ impl App {
             Scope::Staging | Scope::Unstaging => self.staging_act(act),
             Scope::Help => self.help_act(act),
             Scope::Menu => self.menu_act(act),
+            Scope::Filter => self.filter_act(act),
             _ => self.dialog_act(act),
         };
         done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
@@ -1797,6 +1895,14 @@ impl App {
                 self.refresh_status();
                 self.reload_listing(None);
             }
+            Act::ScrollDown => self.scroll_main(1),
+            Act::ScrollUp => self.scroll_main(-1),
+            Act::ScrollHalfDown => self.scroll_main(self.half_page()),
+            Act::ScrollHalfUp => self.scroll_main(-self.half_page()),
+            Act::ScrollPageDown => self.scroll_main(self.page()),
+            Act::ScrollPageUp => self.scroll_main(-self.page()),
+            Act::ScrollTop => self.main_scroll = 0,
+            Act::ScrollBottom => self.scroll_main(isize::MAX),
             _ => return false,
         }
         true
@@ -1929,21 +2035,20 @@ impl App {
         self.commit_diff();
     }
 
-    /// Number of lines in the main view's current text, to bound scrolling.
-    fn main_lines(&self) -> usize {
-        match (self.focus, &self.diff, &self.preview) {
-            (Panel::Changes | Panel::Git, Load::Ready(t), _) => t.lines.len(),
-            (Panel::Files, _, Load::Ready(t)) => t.lines().count() + 3,
-            _ => 0,
-        }
+    /// A page of the main view, less one row of overlap.
+    fn page(&self) -> isize {
+        self.main_page.saturating_sub(1).max(1) as isize
     }
 
+    fn half_page(&self) -> isize {
+        (self.page() / 2).max(1)
+    }
+
+    /// Scroll the main view; drawing bounds the position to its content.
     pub fn scroll_main(&mut self, delta: isize) {
-        let last = self.main_lines().saturating_sub(1);
         self.main_scroll = self
             .main_scroll
-            .saturating_add_signed(delta.clamp(-1000, 1000) as i16)
-            .min(last as u16);
+            .saturating_add_signed(delta.clamp(-i16::MAX as isize, i16::MAX as isize) as i16);
     }
 
     /// The diff of a commit file has focus.
@@ -1951,8 +2056,8 @@ impl App {
         match act {
             Act::Down => self.scroll_main(1),
             Act::Up => self.scroll_main(-1),
-            Act::PageDown => self.scroll_main(10),
-            Act::PageUp => self.scroll_main(-10),
+            Act::PageDown => self.scroll_main(self.page()),
+            Act::PageUp => self.scroll_main(-self.page()),
             Act::First => self.main_scroll = 0,
             Act::Last => self.scroll_main(isize::MAX),
             Act::Back => self.commit_level = 1,
@@ -2107,10 +2212,10 @@ impl App {
     fn apply_preview(&mut self, sel: Option<Vec<String>>) {
         let store = Arc::clone(&self.store);
         self.jobs.spawn("apply-preview", move |_| {
-            let replaced = changes::apply_incoming(&store, sel.as_deref(), true)
-                .map(|a| a.replaced_existing)
+            let files = changes::apply_incoming(&store, sel.as_deref(), true)
+                .map(|a| (a.applied, a.replaced_existing))
                 .map_err(|e| format!("{e:#}"));
-            Payload::ApplyPreview { sel, replaced }
+            Payload::ApplyPreview { sel, files }
         });
     }
 
@@ -2561,12 +2666,29 @@ impl App {
         self.jobs.spawn("review-preview", move |_| {
             let mut now = BTreeMap::new();
             for i in &items {
-                if let (Some(id), crate::pending::Action::Push { .. }) = (i.id, &i.action)
-                    && let Ok(p) = crate::approve::preview(&store, i)
-                {
-                    let mut lines = vec![p.question.trim_end_matches('?').to_string()];
-                    lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
-                    now.insert(id, lines);
+                let Some(id) = i.id else { continue };
+                match &i.action {
+                    crate::pending::Action::Push { .. } => {
+                        if let Ok(p) = crate::approve::preview(&store, i) {
+                            let mut lines = vec![p.question.trim_end_matches('?').to_string()];
+                            lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
+                            now.insert(id, lines);
+                        }
+                    }
+                    // The diff the discard removes, without the file headers.
+                    crate::pending::Action::Discard { .. } => {
+                        if let Ok(p) = crate::approve::preview(&store, i) {
+                            let lines = p.lines.into_iter().filter(|l| {
+                                !(l.starts_with("diff --git")
+                                    || l.starts_with("--- ")
+                                    || l.starts_with("+++ ")
+                                    || l.starts_with("new file mode")
+                                    || l.starts_with("deleted file mode"))
+                            });
+                            now.insert(id, lines.collect());
+                        }
+                    }
+                    _ => {}
                 }
             }
             Payload::ReviewPreview(Review {
@@ -2665,7 +2787,12 @@ impl App {
                     None => Some(self.files.selected),
                 };
             }
-            Act::CancelRange => self.range_anchor = None,
+            Act::CancelRange => {
+                if self.range_anchor.take().is_none() && !self.files.filter.is_empty() {
+                    self.set_filter(String::new());
+                }
+            }
+            Act::Filter => self.start_filter(),
             Act::ShowHidden => {
                 self.files.toggle_hidden();
                 self.request_preview();
@@ -2673,6 +2800,7 @@ impl App {
             Act::Open => {
                 if self.files.enter() {
                     self.range_anchor = None;
+                    self.files.set_filter(String::new());
                     self.reload_listing(None);
                 }
             }
@@ -2680,6 +2808,7 @@ impl App {
                 let left = self.files.cwd.file_name().map(std::ffi::OsString::from);
                 if self.files.leave() {
                     self.range_anchor = None;
+                    self.files.set_filter(String::new());
                     self.reload_listing(left);
                 }
             }
@@ -2740,6 +2869,40 @@ fn tab_of(s: State) -> usize {
     }
 }
 
+/// What applying an incoming file would change in HOME: HOME as it is now
+/// against what would be written, secrets masked as in the other diffs.
+fn incoming_diff(store: &Store, rel: &str) -> anyhow::Result<String> {
+    let ctx = track::Ctx::load(store)?;
+    let target = changes::targets(store)?.remove(rel).map(|t| t.text);
+    let path = store.dirs.home.join(rel);
+    let home = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::read_link(&path)
+            .ok()
+            .map(|t| t.to_string_lossy().into_owned()),
+        Ok(_) => std::fs::read(&path)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Err(_) => None,
+    };
+    let resolver = crate::values::Resolver::load(store)?;
+    let vars = crate::variants::Variants::read(&store.repo())?;
+    let masked = crate::values::masked_diff(
+        store,
+        &ctx,
+        &resolver,
+        &vars,
+        rel,
+        home.as_deref().unwrap_or(""),
+    );
+    let (old, new) = match masked {
+        Some((rendered, home_masked)) => (home.is_some().then_some(home_masked), Some(rendered)),
+        None => (home, target),
+    };
+    let known = crate::detect::known_pairs(store);
+    let diff = changes::unified(rel, old.as_deref(), new.as_deref());
+    Ok(crate::detect::redact(&diff, &known))
+}
+
 /// The selected change as styled text: delta's output when it works, else the
 /// plain unified diff.
 fn render_diff(
@@ -2754,12 +2917,15 @@ fn render_diff(
             .unwrap_or(plain)
             .into_text()?);
     }
+    if c.state == State::Incoming && !matches!(c.kind, "repo" | "merge") {
+        let plain = incoming_diff(store, &c.path)?;
+        return match changes::through_delta(store, &plain, Some(cancel)) {
+            Some(styled) => styled.into_text().or_else(|_| Ok(plain.clone().into())),
+            None => Ok(plain.into()),
+        };
+    }
     if c.state == State::Incoming {
-        return Ok(format!(
-            "~/{} has an incoming change.\n\nSpace or Enter applies it to HOME (a snapshot is taken first); a applies all.",
-            c.path
-        )
-        .into());
+        return Ok(format!("{} has an incoming change.", track::tilde(&c.path)).into());
     }
     if c.state == State::Conflict {
         return Ok(format!(
@@ -3608,6 +3774,11 @@ mod tests {
                 });
                 None
             }
+            Scope::Filter => {
+                a.focus = Panel::Files;
+                a.filtering = true;
+                None
+            }
             Scope::Review => Some(Dialog::Review(Review {
                 items: Vec::new(),
                 now: BTreeMap::new(),
@@ -3625,6 +3796,7 @@ mod tests {
             Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(vec![".zshrc".into()])),
             Scope::ConfirmApply => Some(Dialog::ConfirmApply {
                 sel: None,
+                files: Vec::new(),
                 replaced: Vec::new(),
             }),
             Scope::ConfirmPush => Some(Dialog::ConfirmPush),
