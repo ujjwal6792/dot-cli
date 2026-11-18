@@ -665,9 +665,15 @@ pub enum Command {
         actor: Option<String>,
     },
     /// Print a shell completion script
+    ///
+    /// One script on stdout for SHELL, or with --dir the scripts of every supported shell.
     Completions {
-        /// Shell to generate for.
-        shell: clap_complete::Shell,
+        /// Shell to generate for (bash, elvish, fish, powershell or zsh).
+        #[arg(required_unless_present = "dir", conflicts_with = "dir")]
+        shell: Option<clap_complete::Shell>,
+        /// Write the completion scripts of every supported shell into this directory.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
     },
     /// Generate man pages
     ///
@@ -1713,10 +1719,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Activity { count, actor } => {
             return cmds::activity_cmd(&store, count, actor.as_deref(), json);
         }
-        Command::Completions { shell } => {
-            let mut cmd = Cli::command().name("dw");
-            clap_complete::generate(shell, &mut cmd, "dw", &mut std::io::stdout());
-            return Ok(ExitCode::SUCCESS);
+        Command::Completions { shell, dir } => {
+            return cmds::completions_cmd(shell, dir.as_deref());
         }
         Command::Man { dir } => return cmds::man_cmd(dir.as_deref()),
         Command::Skill { install, force } => {

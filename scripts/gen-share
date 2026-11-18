@@ -1,0 +1,26 @@
+#!/bin/sh
+# Write the man pages and shell completions of a built dw into a bundle's share/
+# directory, from the same clap definition as `dw --help`:
+#
+#   <dest>/share/man/man1/dw.1, dw-<command>.1, ...
+#   <dest>/share/completions/dw.bash, _dw, dw.fish, dw.elv, _dw.ps1
+#
+# Usage: scripts/gen-share [--dw PATH] [--dest DIR]
+# Defaults: <repo>/target/release/dw, and <repo>/target/share-bundle (inside target/, git-ignored).
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+dw="$root/target/release/dw"
+dest="$root/target/share-bundle"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dw) dw=$2; shift 2 ;;
+    --dest) dest=$2; shift 2 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    *) echo "gen-share: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+"$dw" man --dir "$dest/share/man/man1"
+"$dw" completions --dir "$dest/share/completions"

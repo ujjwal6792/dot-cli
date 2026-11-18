@@ -2865,15 +2865,31 @@ pub fn activity_cmd(
 }
 
 pub fn man_cmd(dir: Option<&std::path::Path>) -> Result<ExitCode> {
-    use clap::CommandFactory;
-    let cmd = crate::cli::Cli::command().name("dw");
     match dir {
         Some(d) => {
-            std::fs::create_dir_all(d)?;
-            clap_mangen::generate_to(cmd, d)?;
-            println!("Wrote man pages to {}", d.display());
+            let pages = crate::share::write_man_pages(d)?;
+            println!("Wrote {} man pages to {}", pages.len(), d.display());
         }
-        None => clap_mangen::Man::new(cmd).render(&mut std::io::stdout())?,
+        None => crate::share::render_man_page(&mut std::io::stdout())?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn completions_cmd(
+    shell: Option<clap_complete::Shell>,
+    dir: Option<&std::path::Path>,
+) -> Result<ExitCode> {
+    match (shell, dir) {
+        (_, Some(d)) => {
+            let files = crate::share::write_completions(d)?;
+            println!(
+                "Wrote {} completion scripts to {}",
+                files.len(),
+                d.display()
+            );
+        }
+        (Some(shell), None) => crate::share::render_completion(shell, &mut std::io::stdout()),
+        (None, None) => unreachable!("clap requires a shell or --dir"),
     }
     Ok(ExitCode::SUCCESS)
 }
