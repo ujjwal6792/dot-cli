@@ -1,6 +1,7 @@
 //! Terminal UI shell (spec §10): panels, Files browser, help overlay and a
 //! non-blocking event loop.
 
+pub mod actions;
 pub mod app;
 pub mod event;
 pub mod files;

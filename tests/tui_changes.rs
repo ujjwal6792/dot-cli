@@ -352,6 +352,22 @@ fn space_stages_on_the_local_tab_and_unstages_on_the_staged_tab() {
 }
 
 #[test]
+fn x_lists_the_panels_actions_and_enter_runs_the_selected_one() {
+    let mut tui = open(edited());
+    tui.press('x');
+    let screen = tui.screen();
+    assert!(
+        screen.contains("Changes · Local")
+            && screen.contains("Space     stage")
+            && screen.contains("d         discard"),
+        "{screen}"
+    );
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(tui.app.menu.is_none());
+    assert_eq!(tui.changes(), [".a:staged"], "the first action, stage, ran");
+}
+
+#[test]
 fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
     let mut tui = open(edited());
     tui.press('c');
@@ -495,8 +511,8 @@ fn the_apply_prompt_names_existing_files_dotwarden_never_wrote() {
     let screen = tui.screen();
     assert!(screen.contains("never wrote here"), "{screen}");
     assert!(
-        screen.contains("~/.n") && !screen.contains("  ~/.a"),
-        "{screen}"
+        screen.contains("! ~/.n") && screen.contains("  ~/.a"),
+        "the file that replaces is marked, the other is listed unmarked: {screen}"
     );
 }
 

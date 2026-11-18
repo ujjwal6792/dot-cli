@@ -112,6 +112,9 @@ pub struct FilesState {
     /// Name to select once the next listing arrives.
     reselect: Option<OsString>,
     pub list_state: ListState,
+    /// The `/` filter as typed, and lowercased for matching.
+    pub filter: String,
+    needle: String,
 }
 
 impl FilesState {
@@ -126,6 +129,8 @@ impl FilesState {
             error: None,
             reselect: None,
             list_state: ListState::default(),
+            filter: String::new(),
+            needle: String::new(),
         }
     }
 
@@ -133,7 +138,29 @@ impl FilesState {
         self.all
             .iter()
             .filter(|e| self.show_hidden || !e.hidden)
+            .filter(|e| {
+                self.needle.is_empty()
+                    || e.name
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&self.needle)
+            })
             .collect()
+    }
+
+    /// Entries in the folder that the filter alone would show or hide.
+    pub fn unfiltered_len(&self) -> usize {
+        self.all
+            .iter()
+            .filter(|e| self.show_hidden || !e.hidden)
+            .count()
+    }
+
+    /// Narrow the list to the names containing `text` (case-insensitive).
+    pub fn set_filter(&mut self, text: String) {
+        self.needle = text.to_lowercase();
+        self.filter = text;
+        self.selected = 0;
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
