@@ -264,7 +264,7 @@ fn focusing_status_shows_the_full_status_text_in_the_main_view() {
         checked += 1;
     }
     assert!(checked >= 4, "{full}");
-    assert!(main.contains("Machine:") && main.contains("Pending:"));
+    assert!(main.contains("Machine:") && main.contains("Pending items:"));
 }
 
 /// `.a` committed as one line, then edited into a 500-line file.
