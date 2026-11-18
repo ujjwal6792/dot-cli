@@ -279,6 +279,9 @@ fn draw_staging(f: &mut Frame, app: &App, area: Rect) {
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
+    if let Some(o) = &app.onboarding {
+        return super::onboarding::draw(f, o);
+    }
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
     let banners: Vec<String> = [
         crate::pending::waiting_who(&crate::pending::waiting(&app.pending))

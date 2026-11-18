@@ -57,7 +57,7 @@ pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
 
 /// Wait until the human types "I saved it" (spec §10 onboarding wording).
 /// False when the input ends or they quit (`q`, `n` or Esc).
-fn confirm_saved() -> Result<bool> {
+pub fn confirm_saved() -> Result<bool> {
     use std::io::{BufRead, Write};
     loop {
         print!("Type \"I saved it\" once the recovery code is stored (q quits): ");

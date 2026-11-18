@@ -7,6 +7,7 @@ pub mod event;
 pub mod files;
 pub mod jobs;
 pub mod log;
+pub mod onboarding;
 pub mod ui;
 
 use std::sync::Arc;
@@ -79,6 +80,7 @@ pub fn run(store: Store) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let input = event::spawn_input(tx.clone(), Arc::clone(&stop));
     let mut app = App::new(store, rules, tx);
+    app.open_onboarding_if_needed();
     let mut terminal = ratatui::init();
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
     let result = run_loop(&mut terminal, &mut app, &rx);
