@@ -47,7 +47,10 @@ pub struct Status {
     pub repo_path: String,
     pub machine: Option<MachineStatus>,
     pub repo: Option<RepoStatus>,
+    /// The human's own pending items (those not waiting for approval).
     pub pending: usize,
+    /// Pending items that wait for the human's approval, per requester.
+    pub waiting: Vec<crate::pending::Waiting>,
     /// Tracked files and recorded tracked folders.
     pub tracked_files: usize,
     pub tracked_folders: usize,
@@ -59,8 +62,7 @@ pub struct Status {
     pub variants: Vec<crate::variants::Summary>,
     /// Variables whose value HOME holds differently at a reference position.
     pub value_changes: Vec<crate::values::ValueChange>,
-    /// `none`, `locked` or `unlocked (N s left)`.
-    pub vault: String,
+    pub vault: VaultStatus,
     /// Files that need the vault to render and are skipped while it is locked.
     pub vault_locked_files: Vec<String>,
     /// The repository's fixed templates are older than this version's.
@@ -75,16 +77,51 @@ fn trimmed(store: &Store, args: &[&str], cancel: Option<&CancelToken>) -> Option
     (!s.is_empty()).then_some(s)
 }
 
-/// One-word vault state for status screens.
-pub fn vault_state(store: &Store) -> String {
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct VaultStatus {
+    pub exists: bool,
+    pub locked: bool,
+    /// Minutes until the unlocked vault locks again.
+    pub minutes_left: Option<u64>,
+}
+
+impl VaultStatus {
+    /// `none`, `locked` or `unlocked (Nm left)`.
+    pub fn label(&self) -> String {
+        match (self.exists, self.locked, self.minutes_left) {
+            (false, _, _) => "none".into(),
+            (true, false, Some(m)) => format!("unlocked ({m}m left)"),
+            _ => "locked".into(),
+        }
+    }
+}
+
+pub fn vault_status(store: &Store) -> VaultStatus {
     if !crate::vault::exists(store) {
-        return "none".into();
+        return VaultStatus {
+            exists: false,
+            locked: false,
+            minutes_left: None,
+        };
     }
     let s = crate::vault::session::status(store);
     match s.expires_in_seconds {
-        Some(n) if s.unlocked => format!("unlocked ({}m left)", n.div_ceil(60)),
-        _ => "locked".into(),
+        Some(n) if s.unlocked => VaultStatus {
+            exists: true,
+            locked: false,
+            minutes_left: Some(n.div_ceil(60)),
+        },
+        _ => VaultStatus {
+            exists: true,
+            locked: true,
+            minutes_left: None,
+        },
     }
+}
+
+/// One-word vault state for status screens.
+pub fn vault_state(store: &Store) -> String {
+    vault_status(store).label()
 }
 
 pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
@@ -96,13 +133,18 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             machine: None,
             repo: None,
             pending: 0,
+            waiting: Vec::new(),
             tracked_files: 0,
             tracked_folders: 0,
             new_files: Vec::new(),
             changes: Vec::new(),
             variants: Vec::new(),
             value_changes: Vec::new(),
-            vault: "none".into(),
+            vault: VaultStatus {
+                exists: false,
+                locked: false,
+                minutes_left: None,
+            },
             vault_locked_files: Vec::new(),
             templates_outdated: false,
             backup: None,
@@ -146,7 +188,9 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         .lines()
         .map(str::to_string)
         .collect();
-    let pending = crate::pending::load(store)?.items.len();
+    let list = crate::pending::load(store)?;
+    let waiting = crate::pending::waiting(&list);
+    let pending = list.items.len() - waiting.iter().map(|w| w.count).sum::<usize>();
     let merging = crate::remote::merge_in_progress(store);
     let tracked = if merging {
         Default::default()
@@ -199,6 +243,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             remotes,
         }),
         pending,
+        waiting,
         tracked_files: tracked.files.len(),
         tracked_folders: tracked.folders.len(),
         new_files,
@@ -206,7 +251,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         variants,
         value_changes,
         templates_outdated: crate::templates::needs_upgrade(&store.repo()),
-        vault: vault_state(store),
+        vault: vault_status(store),
         vault_locked_files: crate::values::locked_files(store)
             .unwrap_or_default()
             .into_iter()
@@ -216,7 +261,8 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
 }
 
 impl Status {
-    pub fn render_human(&self) -> String {
+    /// `agent`: the reader is an agent, which cannot run `dw approve` (R2).
+    pub fn render_human(&self, agent: bool) -> String {
         if !self.initialised {
             return format!(
                 "Not initialised. Run `dw init` or `dw clone <url>`.\nRepository: {}\n",
@@ -277,6 +323,9 @@ impl Status {
                 "{}{line}\n",
                 if warn { "Warning:    " } else { "Backup:     " }
             ));
+        }
+        if let Some(line) = crate::pending::waiting_line(&self.waiting, agent) {
+            s.push_str(&format!("{line}\n"));
         }
         s.push_str(&format!("Pending:    {}\n", self.pending));
         s.push_str(&format!(
@@ -346,7 +395,7 @@ impl Status {
         if self.templates_outdated {
             s.push_str("Templates:  outdated; run `dw upgrade-templates` (adds secrets/encrypted files support)\n");
         }
-        s.push_str(&format!("Vault:      {}\n", self.vault));
+        s.push_str(&format!("Vault:      {}\n", self.vault.label()));
         s.push_str(&format!("Repository: {}\n", self.repo_path));
         s
     }

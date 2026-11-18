@@ -360,6 +360,49 @@ pub fn requester(store: &Store) -> String {
     crate::agent::name(store.env()).unwrap_or_else(|| "human".into())
 }
 
+/// Pending items that wait for the human's approval, per requester.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Waiting {
+    pub requester: String,
+    pub count: usize,
+}
+
+pub fn waiting(list: &List) -> Vec<Waiting> {
+    let mut out: Vec<Waiting> = Vec::new();
+    for i in list.items.iter().filter(|i| i.action.needs_approval()) {
+        match out.iter_mut().find(|w| w.requester == i.requester) {
+            Some(w) => w.count += 1,
+            None => out.push(Waiting {
+                requester: i.requester.clone(),
+                count: 1,
+            }),
+        }
+    }
+    out
+}
+
+/// `2 from fable, 1 from codex`; `None` when nothing waits.
+pub fn waiting_who(waiting: &[Waiting]) -> Option<String> {
+    (!waiting.is_empty()).then(|| {
+        waiting
+            .iter()
+            .map(|w| format!("{} from {}", w.count, w.requester))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
+/// `Waiting for you: 2 from fable — dw approve`; an agent is told to ask
+/// the human instead (R2). Shared by `dw status` and the TUI banner.
+pub fn waiting_line(waiting: &[Waiting], agent: bool) -> Option<String> {
+    let who = waiting_who(waiting)?;
+    Some(if agent {
+        format!("Waiting for the human: {who} — ask the human to run `dw approve`")
+    } else {
+        format!("Waiting for you: {who} — dw approve")
+    })
+}
+
 /// Read the pending list; a missing file is an empty list. Needs no lock.
 pub fn load(store: &Store) -> Result<List> {
     let path = store.dirs.pending_file();

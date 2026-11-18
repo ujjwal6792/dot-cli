@@ -7,6 +7,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::approve;
 use crate::changes::{self, CommitOpts};
 use crate::error::{self, DwError, Kind};
 use crate::pending::{self, Item};
@@ -46,6 +47,9 @@ struct Listed<'a> {
     item: &'a Item,
     /// Why the item can no longer be applied as previewed, if so.
     stale: Option<String>,
+    /// For a push: what approving it would send now (spec §6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    now: Option<approve::Preview>,
 }
 
 /// Print a JSON result. Every object result names the `actor` (R9).
@@ -510,6 +514,7 @@ pub fn pending_list(store: &Store, json: bool) -> Result<ExitCode> {
         listed.push(Listed {
             stale: track::stale_reason(store, &ctx, item)?,
             item,
+            now: None,
         });
     }
     if json {
@@ -536,10 +541,29 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
     let ctx = Ctx::load(store)?;
     let stale = track::stale_reason(store, &ctx, item)?;
+    let now = match item.action {
+        pending::Action::Push { .. } => Some(approve::preview(store, item)?),
+        _ => None,
+    };
     if json {
-        print_json(&Listed { item, stale })?;
+        print_json(&Listed { item, stale, now })?;
     } else {
-        print!("{}", item.render());
+        match &now {
+            Some(p) => {
+                println!(
+                    "{} {} — requested by {} at {}",
+                    item.label(),
+                    approve::title(item),
+                    item.requester,
+                    item.created
+                );
+                println!("{}", p.question);
+                for l in &p.lines {
+                    println!("  {}", l.trim_start());
+                }
+            }
+            None => print!("{}", item.render()),
+        }
         if let Some(s) = stale {
             println!("STALE: {s}");
         }
@@ -630,6 +654,7 @@ pub fn pending_apply(
             plan.push(Listed {
                 stale: track::stale_reason(store, &ctx, i)?,
                 item: i,
+                now: None,
             });
         }
         if json {
@@ -664,7 +689,7 @@ pub fn pending_apply(
 /// now and a question naming its action. Without ids it walks the items that
 /// need a human; the human's own items stay with the review.
 pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Result<ExitCode> {
-    use crate::approve::{self, Answer};
+    use crate::approve::Answer;
     use std::io::IsTerminal;
     require_initialised(store)?;
     if !ids.is_empty() && dry_run {

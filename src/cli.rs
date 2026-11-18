@@ -1211,7 +1211,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             } else {
-                print!("{}", s.render_human());
+                print!(
+                    "{}",
+                    s.render_human(crate::changes::agent(&store).is_some())
+                );
             }
         }
         Command::Doctor => {

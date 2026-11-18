@@ -144,6 +144,7 @@ fn no_message_of_the_approval_flows_says_approval_required_items() {
     commit(&t, "two\n", "second");
     outputs.push(agent(&t, &["push"]).out);
     outputs.push(human(&t, &["pending"]).out);
+    outputs.push(human(&t, &["status"]).out);
     outputs.push(human(&t, &["approve"]).out);
     outputs.push(t.dw_tty(&["approve"], "y\n").1);
     for out in &outputs {
@@ -168,4 +169,55 @@ fn an_agents_request_in_json_names_the_actor_the_stop_and_the_humans_next_step()
     assert_eq!(v["stop"]["code"], 3, "{v}");
     assert_eq!(v["next"][0]["actor"], "human", "{v}");
     assert_eq!(v["next"][0]["command"], "dw approve 1", "{v}");
+}
+
+/// Two requests from one agent: a push and a discard of a local edit.
+fn two_requests() -> TestEnv {
+    let (t, _remote) = pushed_machine();
+    commit(&t, "two\n", "second");
+    assert_eq!(agent(&t, &["push"]).code, 3);
+    fs::write(t.home.join(".a"), "local edit\n").unwrap();
+    assert_eq!(agent(&t, &["discard", ".a"]).code, 3);
+    t
+}
+
+#[test]
+fn status_says_who_waits_for_the_human_and_the_command() {
+    let t = two_requests();
+    let out = human(&t, &["status"]).out;
+    assert!(
+        out.contains("Waiting for you: 2 from fable — dw approve\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Pending:    0"),
+        "own items keep their count: {out}"
+    );
+    let told = agent(&t, &["status"]).out;
+    assert!(
+        told.contains("ask the human to run `dw approve`") && !told.contains("Waiting for you"),
+        "{told}"
+    );
+}
+
+#[test]
+fn status_json_has_the_waiting_requests_and_the_vault_as_fields() {
+    let t = two_requests();
+    let v = t.dw_json(&["status"]);
+    assert_eq!(v["waiting"][0]["requester"], "fable", "{v}");
+    assert_eq!(v["waiting"][0]["count"], 2, "{v}");
+    assert_eq!(v["pending"], 0, "{v}");
+    assert_eq!(v["vault"]["exists"], false, "{v}");
+    assert_eq!(v["vault"]["locked"], false, "{v}");
+}
+
+#[test]
+fn pending_show_of_a_push_lists_the_commits_it_would_push_now() {
+    let (t, _remote) = pushed_machine();
+    commit(&t, "two\n", "first new");
+    assert_eq!(agent(&t, &["push"]).code, 3);
+    commit(&t, "three\n", "second new");
+    let out = human(&t, &["pending", "show", "1"]).out;
+    assert!(out.contains("Push 2 commits of main to origin?"), "{out}");
+    assert!(out.contains("second new"), "{out}");
 }

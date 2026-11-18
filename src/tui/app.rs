@@ -439,6 +439,16 @@ pub struct CommitBox {
 /// Tabs of the Changes panel.
 pub const TABS: [&str; 4] = ["Local", "Staged", "Incoming", "Conflicts"];
 
+/// The review of the pending list: every item, with what approving it would do now.
+#[derive(Debug)]
+pub struct Review {
+    pub items: Vec<Item>,
+    /// Lines made now for the items that need the human's approval (a push:
+    /// the commits it would send), by item id.
+    pub now: BTreeMap<u64, Vec<String>>,
+    pub cursor: usize,
+}
+
 /// A modal dialog over the main screen.
 #[derive(Debug)]
 pub enum Dialog {
@@ -453,8 +463,9 @@ pub enum Dialog {
         preview: String,
         guard: String,
     },
-    /// The one review listing every selected item; Enter or `y` applies.
-    Review(Vec<Item>),
+    /// The one review listing every pending item with its check box; Enter
+    /// applies the checked ones.
+    Review(Review),
     /// Per-item outcome of an apply, partial results included.
     Result(Vec<ItemResult>),
     /// The commit message box: Enter commits, Ctrl+J / Alt+Enter add a line.
@@ -525,6 +536,9 @@ pub struct App {
     pub pending: List,
     /// Item ids the user unchecked in the Pending pane (all others are selected).
     pub unchecked: BTreeSet<u64>,
+    /// Item ids already shown once: a new item that needs the human's approval
+    /// starts unchecked, the human's own items checked.
+    seen: BTreeSet<u64>,
     pub pending_selected: usize,
     /// Anchor row of a `v` range selection in Files.
     pub range_anchor: Option<usize>,
@@ -587,6 +601,7 @@ impl App {
             tracked: Arc::default(),
             pending: List::default(),
             unchecked: BTreeSet::new(),
+            seen: BTreeSet::new(),
             pending_selected: 0,
             range_anchor: None,
             message: None,
@@ -940,6 +955,7 @@ impl App {
                     ));
                 }
             }
+            Payload::ReviewPreview(r) => self.dialog = Some(Dialog::Review(r)),
             Payload::Pending(r) => match r {
                 Ok(list) => self.set_pending(*list),
                 Err(e) => self.message = Some(e),
@@ -1017,6 +1033,15 @@ impl App {
     fn set_pending(&mut self, list: List) {
         let ids: BTreeSet<u64> = list.items.iter().filter_map(|i| i.id).collect();
         self.unchecked.retain(|i| ids.contains(i));
+        self.seen.retain(|i| ids.contains(i));
+        for i in &list.items {
+            if let Some(id) = i.id
+                && self.seen.insert(id)
+                && i.action.needs_approval()
+            {
+                self.unchecked.insert(id);
+            }
+        }
         self.pending = list;
         self.pending_selected = self
             .pending_selected
@@ -1050,14 +1075,37 @@ impl App {
 
     fn dialog_key(&mut self, key: KeyEvent) {
         match self.dialog.take() {
-            Some(Dialog::Review(items)) => match key.code {
-                KeyCode::Enter | KeyCode::Char('y') => {
-                    let ids = items.iter().filter_map(|i| i.id).collect();
-                    self.request_action(ActionReq::Apply(ids));
+            Some(Dialog::Review(mut r)) => {
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        r.cursor = (r.cursor + 1).min(r.items.len().saturating_sub(1));
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => r.cursor = r.cursor.saturating_sub(1),
+                    KeyCode::Char(' ') => {
+                        if let Some(id) = r.items.get(r.cursor).and_then(|i| i.id)
+                            && !self.unchecked.remove(&id)
+                        {
+                            self.unchecked.insert(id);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let ids: Vec<u64> = r
+                            .items
+                            .iter()
+                            .filter_map(|i| i.id)
+                            .filter(|id| !self.unchecked.contains(id))
+                            .collect();
+                        if ids.is_empty() {
+                            self.message = Some("no pending items checked".into());
+                        } else {
+                            return self.request_action(ActionReq::Apply(ids));
+                        }
+                    }
+                    _ => {}
                 }
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                _ => self.dialog = Some(Dialog::Review(items)),
-            },
+                self.dialog = Some(Dialog::Review(r));
+            }
             Some(Dialog::Commit(mut b)) => {
                 let m = key.modifiers;
                 match key.code {
@@ -1577,6 +1625,7 @@ impl App {
                 return;
             }
             KeyCode::Char('0') => return self.focus = Panel::Pending,
+            KeyCode::Char('W') => return self.open_review(),
             KeyCode::Char('V') => {
                 self.values = Some(ValuesScreen::default());
                 return self.reload_values();
@@ -2285,16 +2334,39 @@ impl App {
                     self.request_action(ActionReq::Drop(id));
                 }
             }
-            KeyCode::Enter => {
-                let items = self.checked_items();
-                if items.is_empty() {
-                    self.message = Some("no pending items selected".into());
-                } else {
-                    self.dialog = Some(Dialog::Review(items));
-                }
+            KeyCode::Enter if self.checked_items().is_empty() => {
+                self.message = Some("no pending items selected".into());
             }
+            KeyCode::Enter => self.open_review(),
             _ => {}
         }
+    }
+
+    /// Open the review of the whole pending list; what a push would send is
+    /// made now, off the event loop.
+    fn open_review(&mut self) {
+        if self.pending.items.is_empty() {
+            return self.message = Some("no pending items".into());
+        }
+        let items = self.pending.items.clone();
+        let store = Arc::clone(&self.store);
+        self.jobs.spawn("review-preview", move |_| {
+            let mut now = BTreeMap::new();
+            for i in &items {
+                if let (Some(id), crate::pending::Action::Push { .. }) = (i.id, &i.action)
+                    && let Ok(p) = crate::approve::preview(&store, i)
+                {
+                    let mut lines = vec![p.question.trim_end_matches('?').to_string()];
+                    lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
+                    now.insert(id, lines);
+                }
+            }
+            Payload::ReviewPreview(Review {
+                items,
+                now,
+                cursor: 0,
+            })
+        });
     }
 
     /// Space in Files: flip tracking of the selected entry, or of the `v` range.

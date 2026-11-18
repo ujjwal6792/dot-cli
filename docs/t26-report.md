@@ -20,3 +20,23 @@ Tests: `tests/approvals.rs` (5, end-to-end with real git/chezmoi; pty helper mov
 Gaps
 - R9 `stop`/`next` only on the results above; other non-zero JSON results (e.g. `pending apply` exit 7, `track` exit 1) have `actor` only. List results printed as arrays (`activity`, `snapshot list`, `diff`) get no `actor`. `dw status --json` `vault` is still prose.
 - Previews of items other than push and discard re-render the stored preview (checked for staleness when applied).
+
+## Part 2: status and TUI
+
+Built
+- `dw status`: `Waiting for you: 2 from fable — dw approve` (several requesters in one line); an agent reads `Waiting for the human: … — ask the human to run `dw approve`` (R2). `Pending:` now counts only the human's own items. Shared helpers `pending::waiting`, `waiting_who`, `waiting_line`.
+- `dw status --json`: `waiting: [{requester, count}]`; `pending` is the own count; `vault` is `{exists, locked, minutes_left}` (was prose; no test or code used the string).
+- TUI banner above the panels: ` Waiting for you: 1 from fable — W review`, before the backup banner (both fit at 80×24, panels stay). `W` opens the review from any panel.
+- TUI review (`Review` dialog): all items with check boxes, "Your items" (checked) and "Needs your approval" (unchecked; a request is unchecked when first seen, then keeps the human's choice). Requester named once. A push shows `approve::preview` made now, in a background job. Keys on the last line: `j/k`, Space, Enter applies the checked ones, Esc cancels. No `y`/`n`, no "any key". Detail lines shrink so the keys always fit.
+- `dw pending show` of a push prints the preview made now; `--json` adds `now`.
+
+Decisions / deviations
+- "Needs approval" is `Action::needs_approval()` (as `dw approve`), whoever the requester is; spec §10 got a paragraph "Waiting banner and review".
+- Enter in the Pending pane with nothing checked still only says so; `W` always opens the review.
+- `y` no longer applies in the review (R4: y/n only on a final confirmation).
+
+Tests: `tests/tui_approvals.rs` (2, 80×24), three in `tests/approvals.rs` (status line, status JSON, `pending show` of a push); the "approval-required items" test now includes `dw status`.
+
+Gaps
+- The Pending pane row still reads `#1 fable: Push … (requested by fable)` (named twice; T20a/T21 own that pane's wording). The Result dialog still ends in "Any key closes".
+- Only a push gets a preview made now in the review; a discard shows its stored preview there (the CLI walk shows the diff).

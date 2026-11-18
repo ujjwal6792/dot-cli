@@ -92,6 +92,7 @@ pub type GitMeta = (
 
 #[derive(Debug)]
 pub enum Payload {
+    ReviewPreview(super::app::Review),
     GitMeta(Result<GitMeta, String>),
     GitPreview {
         op: super::app::GitOp,
