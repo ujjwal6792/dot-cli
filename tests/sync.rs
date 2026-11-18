@@ -373,7 +373,7 @@ fn in_a_terminal_sync_shows_the_plan_and_asks_first() {
     let before = head(&a);
     let (ok, out) = dw_tty(&a, &["sync"], "n\n");
     assert!(
-        !ok && out.contains("~/.zshrc") && out.contains("Proceed? [Y/n]"),
+        !ok && out.contains("~/.zshrc") && out.contains("Commit 1 file and push to origin? [Y/n]"),
         "{out}"
     );
     assert_eq!(head(&a), before, "n changes nothing after the pull");
@@ -426,8 +426,16 @@ fn locked_vault_with_an_edit() -> (TestEnv, PathBuf) {
     a.dw_ok(&["track", ".ssh/id_test", "--apply"]);
     a.dw_ok(&["sync", "--yes"]);
     a.dw_ok(&["vault", "lock"]);
+    // Without fingerprints the vault file counts as changed (T28).
+    forget_fingerprints(&a);
     write(&a, ".zshrc", "z2\n");
     (a, remote)
+}
+
+fn forget_fingerprints(t: &TestEnv) {
+    for f in ["vault-fingerprints.json", "vault-fingerprint.key"] {
+        let _ = fs::remove_file(t.dirs().state_dir().join(f));
+    }
 }
 
 #[test]
@@ -528,4 +536,168 @@ fn tui_sync_dialog_u_unlocks_and_makes_the_plan_again() {
     };
     assert!(plan.vault_locked.is_empty(), "{:?}", plan.vault_locked);
     assert_eq!(plan.stage, ["~/.zshrc"]);
+}
+
+// ---- T28: the vault is asked for only when a vault file changed ----------
+
+const KEY_A: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAC3NzaC1lZDI1NTE5keyA001\n-----END OPENSSH PRIVATE KEY-----\n";
+const SECRET: &str = "Secret-Val-77aa31";
+const CONF: &str = "key = Secret-Val-77aa31\nname = x\n";
+
+fn with_vault(t: &mut TestEnv) {
+    let rt = t.root.path().canonicalize().unwrap().join("rt");
+    fs::create_dir_all(&rt).unwrap();
+    t.set("XDG_RUNTIME_DIR", rt);
+    t.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+}
+
+/// Machine A with two vault files synced while the vault was unlocked (an
+/// encrypted `.ssh/id_a` and `.conf` wired to the secret API), then the vault
+/// locked and an unrelated edit to `.zshrc`.
+fn two_vault_files_synced() -> (TestEnv, PathBuf) {
+    let (mut a, remote) = machine_a();
+    with_vault(&mut a);
+    a.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+    a.dw_ok(&["vault", "init"]);
+    a.env
+        .remove(std::ffi::OsStr::new("DOTWARDEN_TEST_NEW_PASSPHRASE"));
+    write(&a, ".ssh/id_a", KEY_A);
+    write(&a, ".conf", CONF);
+    a.dw_ok(&["track", ".ssh/id_a", ".conf", "--apply"]);
+    a.set("DOTWARDEN_TEST_SECRET_VALUE", SECRET);
+    a.dw_ok(&["values", "add-secret", "API", "--apply"]);
+    a.env
+        .remove(std::ffi::OsStr::new("DOTWARDEN_TEST_SECRET_VALUE"));
+    a.dw_ok(&["values", "wire", ".conf", "API", "--apply"]);
+    // No sync: track and wire alone leave fingerprints.
+    a.dw_ok(&["commit", "-m", "vault files"]);
+    a.dw_ok(&["push", "--yes"]);
+    a.dw_ok(&["vault", "lock"]);
+    write(&a, ".zshrc", "z2\n");
+    (a, remote)
+}
+
+#[test]
+fn a_locked_vault_with_unchanged_vault_files_is_invisible_to_sync() {
+    let (a, remote) = two_vault_files_synced();
+    let r = dw(&a, &["sync", "--yes"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let all = format!("{}{}", r.out, r.err);
+    assert!(
+        !all.contains("id_a") && !all.contains(".conf") && !all.contains("vault unlock"),
+        "{all}"
+    );
+    assert_eq!(a.git(&remote, &["show", "main:home/dot_zshrc"]), "z2");
+}
+
+#[test]
+fn a_vault_file_edited_in_home_is_the_only_one_skipped() {
+    let (a, remote) = two_vault_files_synced();
+    write(&a, ".ssh/id_a", &KEY_A.replace("A001", "A002"));
+    let r = dw(&a, &["sync", "--yes"]);
+    assert_eq!(r.code, 4, "{}{}", r.out, r.err);
+    assert!(r.out.contains("skipped ~/.ssh/id_a"), "{}", r.out);
+    assert!(!r.out.contains(".conf"), "{}", r.out);
+    assert_eq!(a.git(&remote, &["show", "main:home/dot_zshrc"]), "z2");
+}
+
+#[test]
+fn a_vault_file_changed_by_an_incoming_commit_is_skipped() {
+    let (a, remote) = two_vault_files_synced();
+    let mut b = TestEnv::new();
+    with_vault(&mut b);
+    b.dw_ok(&["clone", remote.to_str().unwrap(), "--name", "beta"]);
+    b.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    b.dw_ok(&["vault", "unlock"]);
+    b.dw_ok(&["apply", "--all"]);
+    write(&b, ".ssh/id_a", &KEY_A.replace("A001", "A003"));
+    b.dw_ok(&["sync", "--yes"]);
+
+    let r = dw(&a, &["sync", "--yes"]);
+    assert_eq!(r.code, 4, "{}{}", r.out, r.err);
+    assert!(r.out.contains("skipped ~/.ssh/id_a"), "{}", r.out);
+    assert!(!r.out.contains(".conf"), "{}", r.out);
+    assert_eq!(read(&a, ".ssh/id_a"), KEY_A, "not applied while locked");
+    assert_eq!(a.git(&remote, &["show", "main:home/dot_zshrc"]), "z2");
+}
+
+#[test]
+fn in_a_terminal_unchanged_vault_files_need_no_passphrase() {
+    let (mut a, remote) = two_vault_files_synced();
+    a.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    let (ok, out) = dw_tty(&a, &["sync"], "\n");
+    assert!(ok, "{out}");
+    assert!(
+        !out.contains("need the vault") && !out.contains("Vault unlocked"),
+        "{out}"
+    );
+    assert_eq!(head(&a), a.git(&remote, &["rev-parse", "main"]), "pushed");
+}
+
+#[test]
+fn in_a_terminal_a_changed_vault_file_asks_for_the_passphrase() {
+    let (mut a, _remote) = two_vault_files_synced();
+    write(&a, ".conf", &CONF.replace("x", "y"));
+    a.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    let (ok, out) = dw_tty(&a, &["sync"], "\n");
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("~/.conf need the vault") && out.contains("Vault unlocked"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_vault_file_without_a_fingerprint_counts_as_changed() {
+    let (a, _remote) = two_vault_files_synced();
+    forget_fingerprints(&a);
+    let r = dw(&a, &["sync", "--yes"]);
+    assert_eq!(r.code, 4, "{}{}", r.out, r.err);
+    assert!(
+        r.out.contains("skipped ~/.ssh/id_a") && r.out.contains("skipped ~/.conf"),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn the_fingerprint_state_reveals_nothing_and_its_key_is_private() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let (a, _remote) = two_vault_files_synced();
+    let state = a.dirs().state_dir();
+    let prints = fs::read_to_string(state.join("vault-fingerprints.json")).unwrap();
+    assert!(
+        prints.contains(".ssh/id_a") && prints.contains(".conf"),
+        "{prints}"
+    );
+    assert!(
+        !prints.contains("keyA001") && !prints.contains(SECRET),
+        "{prints}"
+    );
+    for plain in [KEY_A, CONF, SECRET] {
+        let sha: String = Sha256::digest(plain.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(!prints.contains(&sha), "{prints}");
+    }
+    let mode = fs::metadata(state.join("vault-fingerprint.key"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn status_counts_only_changed_vault_files_as_needing_the_vault() {
+    let (a, _remote) = two_vault_files_synced();
+    let out = a.dw_ok(&["status"]);
+    assert!(
+        !out.contains("Vault locked") && !out.contains("dw vault unlock"),
+        "{out}"
+    );
+    write(&a, ".ssh/id_a", &KEY_A.replace("A001", "A002"));
+    let out = a.dw_ok(&["status"]);
+    assert!(out.contains("Vault locked: 1 need the vault"), "{out}");
 }

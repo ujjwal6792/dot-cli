@@ -15,6 +15,7 @@ pub mod doctor;
 pub mod encfile;
 pub mod error;
 pub mod exec;
+pub mod fingerprints;
 pub mod fsutil;
 pub mod git_state;
 pub mod hide;

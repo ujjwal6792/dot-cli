@@ -2153,7 +2153,7 @@ fn apply_review(
         let (kind, summary) = if applied.len() == 1 {
             (head.kind, head.summary.clone())
         } else if applied.iter().all(|r| r.kind == head.kind) {
-            (head.kind, format!("{} {} items", applied.len(), head.kind))
+            (head.kind, journal_summary(head.kind, applied.len()))
         } else {
             ("pending", format!("{} pending items", applied.len()))
         };
@@ -2161,8 +2161,40 @@ fn apply_review(
             .first()
             .map_or_else(|| crate::undo::actor(store), |i| i.requester.clone());
         crate::undo::record(store, mark, kind, summary, &actor);
+        crate::fingerprints::refresh(store);
     }
     outcome
+}
+
+/// How the journal describes `n` applied items of one kind: "2 files tracked".
+fn journal_summary(kind: &str, n: usize) -> String {
+    let (one, many, done) = match kind {
+        "track" => ("file", "files", "tracked"),
+        "untrack" => ("file", "files", "untracked"),
+        "discard" => ("file", "files", "discarded"),
+        "encrypt" => ("file", "files", "encrypted"),
+        "resolve" => ("conflict", "conflicts", "resolved"),
+        "assign" => ("assignment", "assignments", "changed"),
+        "hide_add" => ("hide rule", "hide rules", "added"),
+        "hide_remove" => ("hide rule", "hide rules", "removed"),
+        "remote_add" => ("remote", "remotes", "added"),
+        "remote_remove" => ("remote", "remotes", "removed"),
+        "push" => ("push", "pushes", "approved"),
+        "machine_add" => ("machine", "machines", "registered"),
+        "machine_rename" => ("machine", "machines", "renamed"),
+        "machine_retire" => ("machine", "machines", "retired"),
+        "variant_add" => ("variant", "variants", "added"),
+        "variant_remove" => ("variant", "variants", "removed"),
+        "value_set" => ("value", "values", "set"),
+        "value_unset" => ("value", "values", "unset"),
+        "value_wire" => ("file", "files", "wired to values"),
+        "value_remove" => ("value", "values", "removed"),
+        "secret_move" => ("secret", "secrets", "moved"),
+        "stash_drop" => ("stash", "stashes", "dropped"),
+        "branch_delete" => ("branch", "branches", "deleted"),
+        _ => ("pending item", "pending items", "applied"),
+    };
+    format!("{} {done}", plural(n, one, many))
 }
 
 fn apply_review_items(

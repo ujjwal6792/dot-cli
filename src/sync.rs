@@ -108,7 +108,45 @@ impl Plan {
             && self.stop.is_none()
     }
 
-    /// The plan as shown before `Proceed?` and in the TUI dialog.
+    /// The question that names what will happen, such as `Commit 3 files and
+    /// push to origin?`; `None` when the plan writes nothing and needs no
+    /// question (a known stop with nothing to apply first, or an empty plan).
+    pub fn question(&self) -> Option<String> {
+        let commit = self.message.is_some() && self.stop.is_none();
+        let push = self.stop.is_none() && self.push_commits > 0;
+        let mut parts = Vec::new();
+        if !self.apply.is_empty() {
+            parts.push(format!(
+                "apply {}",
+                count(self.apply.len(), "incoming file", "incoming files")
+            ));
+        }
+        if commit {
+            let files = self.staged_before.len() + self.stage.len();
+            parts.push(format!("commit {}", count(files, "file", "files")));
+        }
+        if let (true, Some(remote)) = (push, &self.remote) {
+            let commits = if commit && self.push_commits == 1 {
+                String::new()
+            } else {
+                format!("{} ", count(self.push_commits, "commit", "commits"))
+            };
+            parts.push(if self.push_pending {
+                format!("ask a human to approve pushing {commits}to {remote}")
+            } else {
+                format!("push {commits}to {remote}")
+            });
+        }
+        let mut text = match parts.as_slice() {
+            [] => return None,
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        text[..1].make_ascii_uppercase();
+        Some(text + "?")
+    }
+
+    /// The plan as shown before the question and in the TUI dialog.
     pub fn lines(&self) -> Vec<String> {
         let mut l = vec![format!(
             "Sync {} ({} with {}):",
@@ -286,6 +324,10 @@ impl Done {
             }
         ))
     }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 const VAULT_SKIP: &str = "needs the vault, which is locked — run `dw vault unlock`";
@@ -678,7 +720,59 @@ fn steps(
 
 #[cfg(test)]
 mod tests {
-    use super::generated_message;
+    use super::{Plan, generated_message};
+
+    fn plan(remote: Option<&str>, apply: usize, stage: usize, push: usize) -> Plan {
+        let files = |n: usize, p: &str| (0..n).map(|i| format!("~/.{p}{i}")).collect();
+        Plan {
+            dry_run: false,
+            machine: "alpha".into(),
+            branch: "main".into(),
+            remote: remote.map(String::from),
+            pull: String::new(),
+            apply: files(apply, "a"),
+            replaced_existing: Vec::new(),
+            stage: files(stage, "s"),
+            new_files: Vec::new(),
+            skipped: Vec::new(),
+            vault_locked: Vec::new(),
+            staged_before: Vec::new(),
+            notes: Vec::new(),
+            message: (stage > 0).then(|| "sync".into()),
+            edit: false,
+            push_commits: push,
+            push_pending: false,
+            stop: None,
+        }
+    }
+
+    #[test]
+    fn the_question_names_only_what_will_happen() {
+        let q = |p: Plan| p.question();
+        let origin = Some("origin");
+        assert_eq!(
+            q(plan(origin, 0, 3, 1)).as_deref(),
+            Some("Commit 3 files and push to origin?")
+        );
+        assert_eq!(
+            q(plan(origin, 2, 1, 1)).as_deref(),
+            Some("Apply 2 incoming files, commit 1 file and push to origin?")
+        );
+        assert_eq!(q(plan(None, 0, 3, 0)).as_deref(), Some("Commit 3 files?"));
+        assert_eq!(
+            q(plan(origin, 0, 0, 2)).as_deref(),
+            Some("Push 2 commits to origin?")
+        );
+        assert_eq!(
+            q(plan(origin, 0, 1, 3)).as_deref(),
+            Some("Commit 1 file and push 3 commits to origin?")
+        );
+        assert_eq!(
+            q(plan(origin, 1, 0, 0)).as_deref(),
+            Some("Apply 1 incoming file?")
+        );
+        assert_eq!(q(plan(origin, 0, 0, 0)), None);
+    }
 
     #[test]
     fn generated_message_counts_and_names_the_first_paths() {

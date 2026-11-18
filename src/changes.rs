@@ -203,7 +203,11 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
     }
     let home = &store.dirs.home;
     let repo = store.repo();
+    let prints = crate::fingerprints::before(store, &ctx.tracked);
     let targets = targets(store)?;
+    if let Some(before) = prints {
+        crate::fingerprints::record(store, before, &ctx.tracked, &targets);
+    }
     let columns = status_columns(store)?;
     let last = last_written(store)?;
     let clashes = crate::variants::clashes(store)?;
@@ -299,12 +303,15 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
 /// chezmoi cannot store: it keeps executable, private and read-only, so a 0744
 /// file is stored (and written) as 0755. Re-adding it would store the same thing.
 fn differs_only_in_unstorable_mode(path: &Path, t: &Target) -> bool {
+    !t.link && same_storable_mode(path, t) && fs::read(path).is_ok_and(|b| b == t.text.as_bytes())
+}
+
+/// Whether the HOME file has the target's mode in the bits chezmoi stores.
+pub(crate) fn same_storable_mode(path: &Path, t: &Target) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let attrs = |m: u32| (m & 0o100 != 0, m & 0o077 == 0, m & 0o200 == 0);
-    !t.link
-        && fs::symlink_metadata(path)
-            .is_ok_and(|m| m.is_file() && attrs(m.permissions().mode()) == attrs(t.perm as u32))
-        && fs::read(path).is_ok_and(|b| b == t.text.as_bytes())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && attrs(m.permissions().mode()) == attrs(t.perm as u32))
 }
 
 /// The tracked path a repository file stands for: a source file, or a variant
@@ -394,6 +401,7 @@ pub fn stage(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<Don
     if !dry_run {
         let summary = crate::undo::describe("stage", &done.paths);
         crate::undo::record(store, mark, "stage", summary, &crate::undo::actor(store));
+        crate::fingerprints::refresh(store);
     }
     Ok(done)
 }
@@ -1075,14 +1083,13 @@ pub fn apply_incoming(store: &Store, paths: Option<&[String]>, dry_run: bool) ->
     };
     let files = pick(State::Incoming);
     let conflicts = pick(State::Conflict);
-    let vault_locked: Vec<String> = found
-        .locked
-        .iter()
+    // Vault files unchanged since their fingerprints need no unlock (T28).
+    let vault_locked: Vec<String> = crate::fingerprints::changed(store, &found.locked)
+        .into_iter()
         .filter(|l| selected(paths, l))
-        .cloned()
         .collect();
     for p in paths.unwrap_or_default() {
-        if vault_locked.iter().any(|l| covers(p, l)) {
+        if found.locked.iter().any(|l| covers(p, l)) {
             return Err(DwError::new(
                 Kind::VaultLocked,
                 format!(

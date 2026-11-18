@@ -66,7 +66,8 @@ pub struct Status {
     /// Variables whose value HOME holds differently at a reference position.
     pub value_changes: Vec<crate::values::ValueChange>,
     pub vault: VaultStatus,
-    /// Files that need the vault to render and are skipped while it is locked.
+    /// Files that need the vault to render and are skipped while it is locked:
+    /// those changed since their fingerprints (T28).
     pub vault_locked_files: Vec<String>,
     /// The repository's fixed templates are older than this version's.
     pub templates_outdated: bool,
@@ -248,7 +249,9 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         .filter(|i| !i.action.needs_approval())
         .filter_map(|i| i.id)
         .collect();
+    // The rule sync uses: unchanged vault files need no unlock (T28).
     let vault_locked_files: Vec<String> = crate::values::locked_files(store)
+        .map(|l| crate::fingerprints::changed(store, &l))
         .unwrap_or_default()
         .into_iter()
         .collect();

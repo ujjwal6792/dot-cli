@@ -1523,7 +1523,8 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             ],
         ),
         Dialog::Sync(plan) => {
-            let l: Vec<Line> = plan.lines().into_iter().map(Line::from).collect();
+            let mut l: Vec<Line> = plan.lines().into_iter().map(Line::from).collect();
+            l.extend(plan.question().map(Line::from));
             (" Sync ", l)
         }
         Dialog::SyncUnlock { plan, text } => {
