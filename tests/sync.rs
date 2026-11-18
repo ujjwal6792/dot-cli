@@ -358,6 +358,11 @@ fn tui_s_shows_the_plan_and_y_syncs() {
 
 /// Run dw on a pseudo-terminal (stdin, stdout and stderr), with `input` typed ahead.
 fn dw_tty(t: &TestEnv, args: &[&str], input: &str) -> (bool, String) {
+    let (code, out) = dw_tty_code(t, args, input);
+    (code == 0, out)
+}
+
+fn dw_tty_code(t: &TestEnv, args: &[&str], input: &str) -> (i32, String) {
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::process::{Command, Stdio};
@@ -394,9 +399,9 @@ fn dw_tty(t: &TestEnv, args: &[&str], input: &str) -> (bool, String) {
         }
         String::from_utf8_lossy(&buf).into_owned()
     });
-    let ok = child.wait().unwrap().success();
+    let code = child.wait().unwrap().code().unwrap_or(-1);
     drop(master);
-    (ok, out.join().unwrap())
+    (code, out.join().unwrap())
 }
 
 #[test]
@@ -493,6 +498,17 @@ fn in_a_terminal_sync_asks_for_the_passphrase_and_continues() {
     );
     assert!(!out.contains("skip    ~/.ssh/id_test"), "{out}");
     assert_eq!(head(&a), a.git(&remote, &["rev-parse", "main"]), "pushed");
+}
+
+#[test]
+fn in_a_terminal_an_empty_passphrase_skips_the_vault_files_and_exits_4() {
+    let (mut a, remote) = locked_vault_with_an_edit();
+    a.set("DOTWARDEN_TEST_PASSPHRASE", "");
+    let (code, out) = dw_tty_code(&a, &["sync"], "\n");
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("skipped ~/.ssh/id_test"), "{out}");
+    assert_eq!(head(&a), a.git(&remote, &["rev-parse", "main"]), "pushed");
+    assert_eq!(a.git(&remote, &["show", "main:home/dot_zshrc"]), "z2");
 }
 
 #[test]

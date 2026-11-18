@@ -90,7 +90,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "V, u / L",
-        "Values: u unlock (masked prompt), L lock, s new secret",
+        "Values: u unlock (masked prompt), L lock, s new secret, Space show or hide the selected secret",
     ),
 ];
 
@@ -146,8 +146,11 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from("No values yet. n creates a variable."));
     }
     for (i, r) in v.rows.iter().enumerate() {
-        // Secret values are shown only while unlocked (the reveal is TUI-only).
-        let revealed = v.reveal.get(&r.name);
+        // A secret's value shows only while unlocked and only for the row Space showed.
+        let revealed = v
+            .reveal
+            .get(&r.name)
+            .filter(|_| v.shown.as_deref() == Some(r.name.as_str()));
         let default = revealed.map_or(r.default.as_str(), |x| x.default.as_str());
         let overrides = match revealed {
             Some(x) => &x.overrides,
@@ -180,7 +183,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Values · Enter edit · o override · n new variable · s new secret · u unlock · L lock · Esc back "),
+                .title(" Values · Enter edit · o override · n variable · s secret · Space show/hide · u unlock · L lock · Esc "),
         ),
         table,
     );

@@ -326,6 +326,8 @@ pub struct ValuesScreen {
     pub reveal: std::collections::BTreeMap<String, crate::values::Reveal>,
     pub selected: usize,
     pub input: Option<ValueInput>,
+    /// The secret whose value `Space` shows; cleared when the selection moves.
+    pub shown: Option<String>,
 }
 
 /// The Conflicts screen (Enter on the Conflicts tab): hunks of one file.
@@ -877,6 +879,7 @@ impl App {
                         v.selected = v.selected.min(view.rows.len().saturating_sub(1));
                         v.rows = view.rows;
                         v.reveal = view.reveal;
+                        v.shown = None;
                     }
                 }
                 Err(e) => self.message = Some(e),
@@ -2202,8 +2205,21 @@ impl App {
         let last = v.rows.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => self.values = None,
-            KeyCode::Char('j') | KeyCode::Down => v.selected = (v.selected + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => v.selected = v.selected.saturating_sub(1),
+            KeyCode::Char('j') | KeyCode::Down => {
+                v.shown = None;
+                v.selected = (v.selected + 1).min(last);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                v.shown = None;
+                v.selected = v.selected.saturating_sub(1);
+            }
+            KeyCode::Char(' ') => {
+                let name = v.rows.get(v.selected).map(|r| r.name.clone());
+                v.shown = match name {
+                    Some(n) if v.shown.as_ref() != Some(&n) && v.reveal.contains_key(&n) => Some(n),
+                    _ => None,
+                };
+            }
             KeyCode::Char('n') => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::New,

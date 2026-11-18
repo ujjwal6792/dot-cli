@@ -106,6 +106,9 @@ pub enum Command {
         /// Show the grouping, the items and the skips without adding anything.
         #[arg(long)]
         dry_run: bool,
+        /// Print every path, item and skip instead of capped lists and groups.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Add untracking of files or folders to the pending list.
     ///
@@ -1224,13 +1227,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             from_file,
             apply,
             dry_run,
+            verbose,
         } => {
             let from = match (bare, from_file) {
                 (Some(dir), _) => crate::import::From::Bare(dir),
                 (None, Some(list)) => crate::import::From::List(list),
                 (None, None) => unreachable!("clap requires one source"),
             };
-            return cmds::import_cmd(&store, &from, apply, dry_run, json);
+            return cmds::import_cmd(&store, &from, apply, dry_run, json, verbose);
         }
         Command::Untrack {
             paths,
