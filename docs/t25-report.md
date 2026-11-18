@@ -27,8 +27,7 @@ Tests (green): pty unlock in place; no-terminal sync pushes the other edit, exit
 agent `--json` exit 4 naming both; TUI `u` re-plan; F17 sequence exits 7 and keeps
 the newer line; `undo --list` / `snapshot`. Disabling the discard guard fails F17.
 
-Gaps: the prompt is driven through `DOTWARDEN_TEST_PASSPHRASE`, not typed input.
-
+Gaps: the prompt is driven by `DOTWARDEN_TEST_PASSPHRASE`, not typed input.
 ## Part 2: import at scale, Values masking
 
 Built
@@ -46,7 +45,6 @@ Built
 Decisions
 - Skips of a tracked folder with nothing new count as "already tracked" too.
 - The summary line still counts secret-skipped files under "single file(s)" (as before).
-- Part 1's `dw_tty` now wraps `dw_tty_code` (exit code); behaviour unchanged.
 
 Tests (all green): 300 paths mixed: < 40 lines; 300 tracked paths, rerun: < 40 lines,
 `300 already tracked`, exit 0; `--verbose` lists every path and skip; TUI: masked
