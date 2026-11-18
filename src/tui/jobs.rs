@@ -34,6 +34,7 @@ pub const KEY_MACHINE: &str = "machine";
 pub const KEY_VALUES: &str = "values";
 pub const KEY_CONFLICT: &str = "conflict";
 pub const KEY_STAGING: &str = "staging";
+pub const KEY_LOG: &str = "log";
 
 /// The Values screen's data, read off the event loop.
 #[derive(Debug, Default)]
@@ -136,6 +137,8 @@ pub enum Payload {
         path: String,
         view: Result<Box<crate::hunks::View>, String>,
     },
+    /// The activity records for the `@` log (the command log is synced too).
+    Log(Result<Vec<crate::agent::Entry>, String>),
     /// What a registry machine would receive.
     MachinePreview {
         name: String,

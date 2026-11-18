@@ -192,6 +192,7 @@ fn arrow_and_vim_keys_move_the_selection() {
     drive(&mut app, &rx);
     app.handle_event(ch('?'));
     app.handle_event(key(KeyCode::PageDown));
+    app.handle_event(key(KeyCode::PageDown));
     let screen = render(&mut app, 80, 24);
     assert!(
         screen.contains("first: Select the first entry") && screen.contains("< / Home"),

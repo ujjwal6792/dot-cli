@@ -131,6 +131,62 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+/// The `@` log: a tab line, then the commands of this session or the
+/// activity records (newest last), scrolled like the main view.
+fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(l) = &app.log else { return };
+    let mut tabs: Vec<Span> = Vec::new();
+    for (i, name) in super::app::LOG_TABS.iter().enumerate() {
+        if i > 0 {
+            tabs.push(Span::raw(" · "));
+        }
+        let style = if i == l.tab {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        tabs.push(Span::styled(format!(" {name} "), style));
+    }
+    let mut lines = Vec::new();
+    if l.tab == 0 {
+        let commands = app.commands.lock().expect("command log");
+        if commands.lines.is_empty() {
+            lines.push(Line::from(
+                "No commands yet: the git and chezmoi commands dotwarden runs appear here.",
+            ));
+        }
+        lines.extend(commands.lines.iter().map(|c| Line::from(c.clone())));
+    } else {
+        tabs.push(Span::raw(format!(
+            "   actor: {}",
+            l.actor.as_deref().unwrap_or("all")
+        )));
+        match &l.activity {
+            Load::Loading => lines.push(Line::from("loading…")),
+            Load::Failed(e) => lines.push(Line::from(e.clone())),
+            Load::Ready(entries) => {
+                let shown: Vec<_> = entries
+                    .iter()
+                    .filter(|e| l.actor.as_ref().is_none_or(|a| *a == e.actor))
+                    .collect();
+                if shown.is_empty() {
+                    lines.push(Line::from("No activity recorded."));
+                }
+                for e in shown {
+                    lines.push(Line::from(crate::detect::redact(
+                        &format!("{}  {:<10} {}  exit {}", e.time, e.actor, e.command, e.exit),
+                        &[],
+                    )));
+                }
+            }
+        }
+    }
+    let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    f.render_widget(Paragraph::new(Line::from(tabs)), bar);
+    let block = Block::default().borders(Borders::ALL).title(" Log ");
+    draw_scrolled(f, app, block, rest, Text::from(lines));
+}
+
 fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
     use crate::conflicts::Pick;
     let Some(c) = &app.conflict else { return };
@@ -310,6 +366,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_staging(f, app, body);
     } else if app.conflict.is_some() {
         draw_conflict(f, app, body);
+    } else if app.log.is_some() {
+        draw_log(f, app, body);
     } else if app.values.is_some() {
         draw_values(f, app, body);
     } else if is_single_panel(area) {
@@ -1593,6 +1651,48 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
             l.extend(body);
             l.push(Line::from(""));
             (if e.variant { " Variant " } else { " Assign " }, l)
+        }
+        Dialog::Pick(p) => {
+            use super::app::PickFor;
+            let (title, question) = match &p.what {
+                PickFor::VariantRemove(path) => (
+                    " Remove variant ",
+                    format!("Remove which variant of ~/{path}?"),
+                ),
+                PickFor::Unset(name) => (" Unset ", format!("Unset what of {name}?")),
+                PickFor::Wire(name) => (" Wire ", format!("Wire {name} into which file?")),
+            };
+            let mut l = vec![Line::styled(
+                question,
+                Style::default().add_modifier(Modifier::BOLD),
+            )];
+            let shown = p.shown();
+            if matches!(p.what, PickFor::Wire(_)) {
+                l.push(Line::from(format!(
+                    "/{}█ {}/{}",
+                    p.filter,
+                    shown.len(),
+                    p.rows.len()
+                )));
+            }
+            if shown.is_empty() {
+                l.push(Line::from("No file matches; Backspace widens the list."));
+            }
+            let window = usize::from(area.height.saturating_sub(4 + 4)).max(1);
+            let start = p
+                .cursor
+                .saturating_sub(window / 2)
+                .min(shown.len().saturating_sub(window));
+            for (i, (text, _)) in shown.iter().enumerate().skip(start).take(window) {
+                let style = if i == p.cursor {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default()
+                };
+                l.push(Line::styled(format!("  {text}"), style));
+            }
+            l.push(Line::from(""));
+            (title, l)
         }
         Dialog::ConfirmDiscard(paths) => (
             " Discard ",

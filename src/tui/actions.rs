@@ -88,6 +88,7 @@ pub enum Act {
     Focus(Panel),
     Review,
     Values,
+    Log,
     Fetch,
     Pull,
     Push,
@@ -124,6 +125,10 @@ pub enum Act {
     Assign,
     Hide,
     Variant,
+    RemoveVariant,
+    EditFile,
+    OpenFile,
+    CopyPath,
     Encrypt,
     Range,
     CancelRange,
@@ -172,8 +177,12 @@ pub enum Act {
     NewVariable,
     NewSecret,
     Show,
+    Wire,
+    UnsetValue,
     Unlock,
     Lock,
+    // Log.
+    Actor,
     // Conflict view.
     PickLocal,
     PickIncoming,
@@ -276,10 +285,14 @@ pub enum Scope {
     RemoteUrl,
     Assign,
     Variant,
+    Log,
+    VariantRemove,
+    ValueUnset,
+    WirePath,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 41] = [
+    pub const ALL: [Scope; 45] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -321,6 +334,10 @@ impl Scope {
         Scope::RemoteUrl,
         Scope::Assign,
         Scope::Variant,
+        Scope::Log,
+        Scope::VariantRemove,
+        Scope::ValueUnset,
+        Scope::WirePath,
     ];
 
     /// A panel of the main screen: global keys apply after its own.
@@ -348,7 +365,7 @@ impl Scope {
     pub fn is_screen(self) -> bool {
         matches!(
             self,
-            Scope::Values | Scope::Conflict | Scope::Staging | Scope::Unstaging
+            Scope::Values | Scope::Conflict | Scope::Staging | Scope::Unstaging | Scope::Log
         )
     }
 
@@ -394,6 +411,10 @@ impl Scope {
             Scope::RemoteName | Scope::RemoteUrl => "New remote",
             Scope::Assign => "Assign",
             Scope::Variant => "Variant",
+            Scope::Log => "Log",
+            Scope::VariantRemove => "Remove variant",
+            Scope::ValueUnset => "Unset",
+            Scope::WirePath => "Wire",
         }
     }
 }
@@ -465,6 +486,34 @@ const VARIANT: Action = a!(
     &[ch('t')],
     "variant",
     "Add a variant of the selected file for one target",
+    M,
+);
+const REMOVE_VARIANT: Action = a!(
+    Act::RemoveVariant,
+    &[ch('D')],
+    "remove variant",
+    "Remove one variant of the selected file (pending item)",
+    M,
+);
+const EDIT_FILE: Action = a!(
+    Act::EditFile,
+    &[ch('e')],
+    "editor",
+    "Edit the selected file in $EDITOR",
+    M,
+);
+const OPEN_FILE: Action = a!(
+    Act::OpenFile,
+    &[ch('o')],
+    "open in app",
+    "Open the selected file with the system opener",
+    M,
+);
+const COPY_PATH: Action = a!(
+    Act::CopyPath,
+    &[ch('y')],
+    "copy path",
+    "Copy the selected file's path (~/…) to the clipboard",
     M,
 );
 const HISTORY: Action = a!(
@@ -585,6 +634,13 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         &[ch('V')],
                         "values",
                         "Open the Values screen (variables and secrets)",
+                        M,
+                    ),
+                    a!(
+                        Act::Log,
+                        &[ch('@')],
+                        "log",
+                        "Open the log: the commands this session ran and the activity records",
                         M,
                     ),
                     a!(
@@ -743,6 +799,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     VARIANT,
+                    REMOVE_VARIANT,
+                    EDIT_FILE,
+                    OPEN_FILE,
+                    COPY_PATH,
                     a!(
                         Act::Encrypt,
                         &[ch('E')],
@@ -851,6 +911,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     AMEND,
                     ASSIGN,
                     VARIANT,
+                    REMOVE_VARIANT,
+                    EDIT_FILE,
+                    OPEN_FILE,
+                    COPY_PATH,
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
@@ -891,6 +955,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     AMEND,
                     ASSIGN,
                     VARIANT,
+                    REMOVE_VARIANT,
+                    EDIT_FILE,
+                    OPEN_FILE,
+                    COPY_PATH,
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
@@ -923,6 +991,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     NEXT_TAB,
                     ASSIGN,
                     VARIANT,
+                    REMOVE_VARIANT,
+                    EDIT_FILE,
+                    OPEN_FILE,
+                    COPY_PATH,
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
@@ -947,6 +1019,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     NEXT_TAB,
                     ASSIGN,
                     VARIANT,
+                    REMOVE_VARIANT,
+                    EDIT_FILE,
+                    OPEN_FILE,
+                    COPY_PATH,
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
@@ -1268,6 +1344,20 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         &[ch('o')],
                         "override",
                         "Set an override for one target: TARGET VALUE",
+                        F,
+                    ),
+                    a!(
+                        Act::Wire,
+                        &[ch('w')],
+                        "wire",
+                        "Put references to the selected variable into a tracked file (pick the file)",
+                        F,
+                    ),
+                    a!(
+                        Act::UnsetValue,
+                        &[ch('-')],
+                        "unset",
+                        "Remove one override of the selected variable, or the variable when no file uses it",
                         F,
                     ),
                     a!(
@@ -1802,6 +1892,158 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
+        Scope::VariantRemove => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "remove variant",
+                        "Remove the selected variant as a pending item",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    UP,
+                ]
+            }
+        }
+        Scope::ValueUnset => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "unset",
+                        "Remove the selected override (or the variable) as a pending item",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    UP,
+                ]
+            }
+        }
+        Scope::WirePath => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "wire",
+                        "Wire the variable into the selected file as a pending item",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back to the Values screen",
+                        F,
+                    ),
+                    DELETE_CHAR,
+                    a!(
+                        Act::Down,
+                        &[code(KeyCode::Down)],
+                        "down",
+                        "Move down in the list",
+                        H,
+                    ),
+                    a!(
+                        Act::Up,
+                        &[code(KeyCode::Up)],
+                        "up",
+                        "Move up in the list",
+                        H,
+                    ),
+                ]
+            }
+        }
+        Scope::Log => {
+            const {
+                &[
+                    a!(
+                        Act::NextTab,
+                        &[ch(']')],
+                        "next tab",
+                        "Show the other tab (Commands, Activity)",
+                        F,
+                    ),
+                    a!(
+                        Act::Actor,
+                        &[ch('a')],
+                        "actor",
+                        "Activity: show one actor's records, then the next, then all",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc), ch('@')],
+                        "close",
+                        "Back to the panels",
+                        F,
+                    ),
+                    PREV_TAB,
+                    HELP,
+                    a!(
+                        Act::ScrollDown,
+                        &[J, ch('J'), code(KeyCode::Down)],
+                        "scroll down",
+                        "Scroll down a line",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollUp,
+                        &[K, ch('K'), code(KeyCode::Up)],
+                        "scroll up",
+                        "Scroll up a line",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollHalfDown,
+                        &[with(KeyCode::Char('d'), KeyModifiers::CONTROL)],
+                        "half page down",
+                        "Scroll down half a page",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollHalfUp,
+                        &[with(KeyCode::Char('u'), KeyModifiers::CONTROL)],
+                        "half page up",
+                        "Scroll up half a page",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollPageDown,
+                        &[code(KeyCode::PageDown)],
+                        "page down",
+                        "Scroll down a page",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollPageUp,
+                        &[code(KeyCode::PageUp)],
+                        "page up",
+                        "Scroll up a page",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollTop,
+                        &[code(KeyCode::Home)],
+                        "top",
+                        "Scroll to the top",
+                        H,
+                    ),
+                    a!(
+                        Act::ScrollBottom,
+                        &[code(KeyCode::End)],
+                        "bottom",
+                        "Scroll to the bottom",
+                        H,
+                    ),
+                ]
+            }
+        }
     }
 }
 
@@ -1897,7 +2139,7 @@ pub fn footer(scope: Scope, width: usize) -> String {
 /// Help lines: the scope's group first, then the global keys, then every
 /// other panel and screen. Each entry is (key column, text).
 pub fn help(first: Scope) -> Vec<(String, Vec<(String, String)>)> {
-    const ORDER: [Scope; 20] = [
+    const ORDER: [Scope; 21] = [
         Scope::Status,
         Scope::Files,
         Scope::ChangesLocal,
@@ -1918,6 +2160,7 @@ pub fn help(first: Scope) -> Vec<(String, Vec<(String, String)>)> {
         Scope::ConflictConfirm,
         Scope::Staging,
         Scope::Unstaging,
+        Scope::Log,
     ];
     let mut scopes = vec![first];
     if first != Scope::Global {
