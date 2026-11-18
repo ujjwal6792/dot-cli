@@ -96,16 +96,23 @@ pub fn read_secret(store: &Store, prompt: Prompt, label: &str) -> Result<String>
 /// Ask twice and require both to match.
 pub fn read_new_passphrase(store: &Store, label: &str) -> Result<String> {
     let a = read_secret(store, Prompt::NewPassphrase, label)?;
-    if a.chars().count() < 8 {
+    check_new_passphrase(&a, None)?;
+    let b = read_secret(store, Prompt::NewPassphrase, "Repeat the passphrase")?;
+    check_new_passphrase(&a, Some(&b))?;
+    Ok(a)
+}
+
+/// A new passphrase is at least 8 characters and, once repeated, matches.
+pub fn check_new_passphrase(pass: &str, repeated: Option<&str>) -> Result<()> {
+    if pass.chars().count() < 8 {
         return Err(refuse(
             "the passphrase must be at least 8 characters".into(),
         ));
     }
-    let b = read_secret(store, Prompt::NewPassphrase, "Repeat the passphrase")?;
-    if a != b {
+    if repeated.is_some_and(|b| b != pass) {
         return Err(refuse("the passphrases differ".into()));
     }
-    Ok(a)
+    Ok(())
 }
 
 // ---- age helpers -------------------------------------------------------

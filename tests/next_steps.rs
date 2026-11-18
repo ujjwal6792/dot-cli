@@ -52,7 +52,7 @@ fn the_first_backup_walk_runs_each_next_line_in_turn() {
     fs::write(t.home.join(".zshrc"), "export EDITOR=vi\n").unwrap();
     let remote = bare(&t);
 
-    let (code, out) = t.dw_tty(&["init", "--name", "mac"], "");
+    let (code, out) = t.dw_tty(&["init", "--name", "mac", "--no-vault", "--no-remote"], "");
     assert_eq!(code, 0, "{out}");
     let track = next_of(&out);
     assert_eq!(track, "dw track ~/.zshrc ~/.gitconfig");

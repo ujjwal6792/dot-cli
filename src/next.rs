@@ -63,15 +63,19 @@ const COMMON: &[&str] = &[
     ".config/git/config",
 ];
 
-/// `dw track` with up to three common dotfiles that exist and are not tracked.
-pub fn first_track(store: &Store) -> Step {
+/// The common dotfiles (`~/…`) that exist in HOME and are not tracked.
+pub fn common_dotfiles(store: &Store) -> Vec<String> {
     let tracked = crate::source::load(&store.repo()).unwrap_or_default();
-    let found: Vec<String> = COMMON
+    COMMON
         .iter()
         .filter(|rel| store.dirs.home.join(rel).is_file() && !tracked.is_tracked(rel))
-        .take(3)
         .map(|rel| format!("~/{rel}"))
-        .collect();
+        .collect()
+}
+
+/// `dw track` with up to three common dotfiles that exist and are not tracked.
+pub fn first_track(store: &Store) -> Step {
+    let found: Vec<String> = common_dotfiles(store).into_iter().take(3).collect();
     let paths = if found.is_empty() {
         "PATH".to_string()
     } else {

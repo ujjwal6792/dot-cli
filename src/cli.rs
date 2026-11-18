@@ -13,7 +13,7 @@ use crate::machine;
 use crate::repo::{self, DEFAULT_BRANCH};
 use crate::store::Store;
 use crate::track::Plan;
-use crate::{cmds, doctor, remote, status, tui, vault_cmds};
+use crate::{cmds, doctor, onboard, remote, status, tui, vault_cmds};
 
 /// Dotfiles, secrets and variables in sync across your machines.
 ///
@@ -108,6 +108,12 @@ pub enum Command {
         /// Show exactly what would be created without changing anything.
         #[arg(long)]
         dry_run: bool,
+        /// In a terminal, do not offer to set a vault passphrase.
+        #[arg(long)]
+        no_vault: bool,
+        /// In a terminal, do not offer to add a remote.
+        #[arg(long)]
+        no_remote: bool,
     },
     /// Clone an existing repository and register this computer
     Clone {
@@ -1276,9 +1282,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             name,
             branch,
             dry_run,
+            no_vault,
+            no_remote,
         } => {
-            let name = resolve_name(name, &[], dry_run)?;
-            cmd_init(&store, name, &branch, dry_run, json)?;
+            let name = resolve_name(&store, name, &[], dry_run)?;
+            let ask = InitQuestions {
+                vault: !no_vault,
+                remote: !no_remote,
+            };
+            cmd_init(&store, name, &branch, dry_run, json, ask)?;
         }
         Command::Clone {
             url,
@@ -1720,7 +1732,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 /// Use `--name` when given; otherwise prompt on a terminal, or fail. With
 /// `dry_run` nothing is prompted: no name stays `None`.
-fn resolve_name(given: Option<String>, taken: &[String], dry_run: bool) -> Result<Option<String>> {
+fn resolve_name(
+    store: &Store,
+    given: Option<String>,
+    taken: &[String],
+    dry_run: bool,
+) -> Result<Option<String>> {
     if let Some(n) = given {
         machine::validate_name(&n)?;
         return Ok(Some(n));
@@ -1734,20 +1751,11 @@ fn resolve_name(given: Option<String>, taken: &[String], dry_run: bool) -> Resul
         )
         .into());
     }
-    prompt_name(taken).map(Some)
+    prompt_name(store, taken).map(Some)
 }
 
-fn prompt_name(taken: &[String]) -> Result<String> {
-    let host = std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        })
-        .unwrap_or_default();
-    let suggestion = machine::suggest_name(&host);
+fn prompt_name(store: &Store, taken: &[String]) -> Result<String> {
+    let suggestion = onboard::suggest_machine_name(store);
     if !taken.is_empty() {
         eprintln!("Machines already registered: {}", taken.join(", "));
     }
@@ -1770,20 +1778,6 @@ fn prompt_name(taken: &[String]) -> Result<String> {
     }
 }
 
-fn describe_machine(m: &machine::Machine) -> String {
-    format!(
-        "{} ({}/{}{})",
-        m.name,
-        m.platform,
-        m.distribution,
-        if m.families.is_empty() {
-            String::new()
-        } else {
-            format!(", family {}", m.families.join(", "))
-        }
-    )
-}
-
 fn report_registration(
     store: &Store,
     reg: &repo::Registration,
@@ -1791,6 +1785,7 @@ fn report_registration(
     json: bool,
     shared: Option<&std::result::Result<(), String>>,
     incoming: Option<&crate::changes::Applied>,
+    print_next: bool,
 ) -> Result<()> {
     let next = match incoming {
         None => Some(crate::next::first_track(store)),
@@ -1821,7 +1816,7 @@ fn report_registration(
         println!(
             "{} machine {}",
             if reg.created { "Registered" } else { "Adopted" },
-            describe_machine(&reg.machine)
+            onboard::describe_machine(&reg.machine)
         );
         match shared {
             Some(Ok(())) => println!("Pushed the machine registration to origin"),
@@ -1839,29 +1834,11 @@ fn report_registration(
             };
             println!("{} incoming file(s){replaced}", a.applied.len());
         }
-        if let Some(n) = &next {
+        if let Some(n) = next.as_ref().filter(|_| print_next) {
             n.print(store);
         }
     }
     Ok(())
-}
-
-/// Push the "Register machine" commit to the remote the repository was cloned
-/// from, after the privacy check. Only a human does this; a host that cannot be
-/// verified is asked about on the terminal like `dw remote add` does (local
-/// paths are never public). `Err` carries why the commit stayed local.
-fn share_registration(store: &Store) -> std::result::Result<(), String> {
-    if crate::agent::name(store.env()).is_some() {
-        return Err("run by an agent".into());
-    }
-    let share = || -> Result<()> {
-        let url = remote::remote_url(store, "origin")?
-            .ok_or_else(|| anyhow::anyhow!("the clone has no origin remote"))?;
-        remote::ensure_not_public(store, &url, Some(&remote::ask_tty))?;
-        remote::push(store, &["origin".to_string()])?;
-        Ok(())
-    };
-    share().map_err(|e| format!("{e:#}").replace('\n', " "))
 }
 
 fn print_plan(plan: &serde_json::Value, human: &[String], json: bool) -> Result<()> {
@@ -1876,54 +1853,183 @@ fn print_plan(plan: &serde_json::Value, human: &[String], json: bool) -> Result<
     Ok(())
 }
 
+/// Which of the onboarding questions `dw init` may ask in a terminal.
+struct InitQuestions {
+    vault: bool,
+    remote: bool,
+}
+
 fn cmd_init(
     store: &Store,
     name: Option<String>,
     branch: &str,
     dry_run: bool,
     json: bool,
+    ask: InitQuestions,
 ) -> Result<()> {
     if dry_run {
-        repo::require_empty_repo_location(store)?;
-        repo::require_git_identity(store)?;
+        let human = onboard::create_preview(store, name.as_deref(), branch)?;
         let detected = machine::detect()?;
-        let files = repo::layout_paths();
         let machine = name.as_deref().map(|n| detected.clone().into_machine(n));
         let plan = json!({
             "dry_run": true,
             "command": "init",
             "repository": store.repo(),
             "branch": branch,
-            "files": files,
+            "files": repo::layout_paths(),
             "commits": ["Initialise Dotwarden repository", "Register machine"],
             "machine": machine,
             "machine_name": if machine.is_none() { json!("prompted for") } else { json!(null) },
             "writes": [store.dirs.chezmoi_config(), store.dirs.machine_toml()],
         });
-        let mut human = vec![format!(
-            "create the repository at {} on branch {branch}",
-            store.repo().display()
-        )];
-        human.extend(files.iter().map(|f| format!("write {f}")));
-        human.push(match &machine {
-            Some(m) => format!("register machine {}", describe_machine(m)),
-            None => format!(
-                "register this computer ({}/{}) under a name you are prompted for",
-                detected.platform, detected.distribution
-            ),
-        });
-        human.push(format!("write {}", store.dirs.chezmoi_config().display()));
-        human.push(format!("write {}", store.dirs.machine_toml().display()));
         return print_plan(&plan, &human, json);
     }
     let name = name.expect("a name is always resolved outside dry runs");
-    let _lock = store.lock()?;
-    repo::init(store, branch)?;
-    match repo::register_machine(store, &name, false) {
-        Ok(reg) => report_registration(store, &reg, "Initialised", json, None, None),
+    let reg = onboard::create(store, &name, branch)?;
+    let interactive = !json
+        && crate::changes::agent(store).is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    let asking = interactive && (ask.vault || ask.remote);
+    report_registration(store, &reg, "Initialised", json, None, None, !asking)?;
+    if !asking {
+        return Ok(());
+    }
+    if ask.vault {
+        init_vault(store)?;
+    }
+    if ask.remote {
+        init_remote(store)?;
+    }
+    crate::next::first_track(store).print(store);
+    Ok(())
+}
+
+/// One line from the terminal; `None` when the input ended.
+fn read_answer(prompt: &str) -> Result<Option<String>> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line)? == 0 {
+        println!();
+        return Ok(None);
+    }
+    Ok(Some(line.trim().to_string()))
+}
+
+fn yes(answer: Option<&str>) -> bool {
+    matches!(answer, Some("" | "y" | "Y" | "yes"))
+}
+
+/// `dw init`'s vault question: the `dw vault init` flow, writing nothing until
+/// the recovery code is confirmed. A failure is reported and the init goes on.
+fn init_vault(store: &Store) -> Result<()> {
+    println!();
+    let answer = read_answer("Set a vault passphrase now? [Y/n] ")?;
+    if !yes(answer.as_deref()) {
+        println!("No vault created; run `dw vault init` when you need one.");
+        return Ok(());
+    }
+    let made = (|| -> Result<bool> {
+        onboard::vault_preview(store)?
+            .iter()
+            .for_each(|l| println!("{l}"));
+        let pass = crate::vault::read_secret(
+            store,
+            crate::vault::Prompt::NewPassphrase,
+            "New vault passphrase",
+        )?;
+        crate::vault::check_new_passphrase(&pass, None)?;
+        let repeated = crate::vault::read_secret(
+            store,
+            crate::vault::Prompt::NewPassphrase,
+            "Repeat the passphrase",
+        )?;
+        let new = onboard::vault_prepare(store, &pass, &repeated)?;
+        println!("Recovery code (shown once; store it somewhere safe, offline):");
+        println!("  {}", new.code);
+        if !vault_cmds::confirm_saved()? {
+            return Ok(false);
+        }
+        onboard::vault_write(store, new)?;
+        Ok(true)
+    })();
+    match made {
+        Ok(true) => println!("Vault created and unlocked; its files are staged."),
+        Ok(false) => println!(
+            "The recovery code was not confirmed, so no vault was created; run `dw vault init` later."
+        ),
+        Err(e) => println!(
+            "No vault created ({}); run `dw vault init` later.",
+            format!("{e:#}").replace('\n', " ")
+        ),
+    }
+    Ok(())
+}
+
+/// `dw init`'s remote question: `gh repo create` when gh is signed in, else
+/// (or when it fails) an SSH URL. An empty answer skips the remote.
+fn init_remote(store: &Store) -> Result<()> {
+    println!();
+    if onboard::gh_status(store) == onboard::Gh::Ready {
+        let name = onboard::GH_DEFAULT_NAME;
+        println!("gh is signed in, so a private GitHub repository can hold the backup.");
+        let answer = read_answer(&format!(
+            "Run `gh repo create {name} --private` and add it as remote origin? [Y/n, or another name] "
+        ))?;
+        let name = match answer.as_deref() {
+            None => return skip_remote(),
+            Some(a) if yes(Some(a)) => Some(name.to_string()),
+            Some("n" | "N" | "no") => None,
+            Some(other) => Some(other.to_string()),
+        };
+        if let Some(name) = name {
+            match onboard::gh_create(store, &name) {
+                Ok(url) => {
+                    println!("Created the private GitHub repository {name}");
+                    if add_remote_reporting(store, &url) {
+                        return Ok(());
+                    }
+                }
+                Err(e) => println!("{}", format!("{e:#}").replace('\n', " ")),
+            }
+        }
+    }
+    loop {
+        let answer = read_answer(&format!(
+            "Remote for backups: an SSH URL such as {} (Enter skips): ",
+            onboard::REMOTE_EXAMPLE
+        ))?;
+        let url = match answer.as_deref() {
+            None | Some("") => return skip_remote(),
+            Some(u) => u.to_string(),
+        };
+        if add_remote_reporting(store, &url) {
+            return Ok(());
+        }
+    }
+}
+
+fn skip_remote() -> Result<()> {
+    println!("No remote added; add one later with `dw remote add origin URL`.");
+    Ok(())
+}
+
+/// Add remote origin; true when it was added (errors are printed).
+fn add_remote_reporting(store: &Store, url: &str) -> bool {
+    let added = onboard::remote_preview(store, &onboard::RemoteChoice::Url(url.into()))
+        .and_then(|_| onboard::remote_add(store, url, Some(&remote::ask_tty)));
+    match added {
+        Ok(warning) => {
+            println!("Added remote origin ({url})");
+            if let Some(w) = warning {
+                println!("warning: {w}");
+            }
+            true
+        }
         Err(e) => {
-            let _ = std::fs::remove_dir_all(store.repo());
-            Err(e)
+            println!("error: {}", format!("{e:#}").replace('\n', " "));
+            false
         }
     }
 }
@@ -1945,8 +2051,7 @@ fn cmd_clone(
         .into());
     }
     if dry_run {
-        repo::require_empty_repo_location(store)?;
-        repo::require_git_identity(store)?;
+        let human = onboard::clone_preview(store, url, name.as_deref(), adopt)?;
         let detected = machine::detect()?;
         let machine = name.as_deref().map(|n| detected.clone().into_machine(n));
         let plan = json!({
@@ -1961,54 +2066,29 @@ fn cmd_clone(
             "writes": [store.dirs.chezmoi_config(), store.dirs.machine_toml()],
             "note": "the registry of the remote is only known after cloning, so name conflicts are not checked",
         });
-        let human = vec![
-            format!("clone {url} into {}", store.repo().display()),
-            match &machine {
-                Some(m) => format!(
-                    "register machine {}{}",
-                    describe_machine(m),
-                    if adopt {
-                        " (adopting an existing entry)"
-                    } else {
-                        ""
-                    }
-                ),
-                None => "register this computer under a name you are prompted for".to_string(),
-            },
-            format!("write {}", store.dirs.chezmoi_config().display()),
-            format!("write {}", store.dirs.machine_toml().display()),
-            "name conflicts with the remote registry are only checked after cloning".to_string(),
-        ];
         return print_plan(&plan, &human, json);
     }
-    let _lock = store.lock()?;
-    repo::clone(store, url)?;
-    let result = (|| {
-        let name = match name {
-            Some(n) => n,
-            None => {
-                let taken: Vec<String> = repo::read_registry(&store.repo())?
-                    .into_iter()
-                    .map(|m| m.name)
-                    .collect();
-                resolve_name(None, &taken, false)?.expect("prompted")
-            }
-        };
-        repo::register_machine(store, &name, adopt)
-    })();
-    match result {
-        Ok(reg) => {
-            let shared = share_registration(store);
-            let incoming = crate::changes::apply_incoming(store, None, true)
-                .unwrap_or_else(|_| crate::changes::Applied::default());
-            report_registration(store, &reg, "Cloned", json, Some(&shared), Some(&incoming))?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(store.repo());
-            Err(e)
-        }
-    }
+    let (reg, shared) = onboard::clone(
+        store,
+        url,
+        |taken| match name {
+            Some(n) => Ok(n),
+            None => Ok(resolve_name(store, None, taken, false)?.expect("prompted")),
+        },
+        adopt,
+        Some(&remote::ask_tty),
+    )?;
+    let incoming =
+        onboard::incoming_summary(store).unwrap_or_else(|_| crate::changes::Applied::default());
+    report_registration(
+        store,
+        &reg,
+        "Cloned",
+        json,
+        Some(&shared),
+        Some(&incoming),
+        true,
+    )
 }
 
 #[cfg(test)]
