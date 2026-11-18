@@ -35,6 +35,7 @@ pub const KEY_VALUES: &str = "values";
 pub const KEY_CONFLICT: &str = "conflict";
 pub const KEY_STAGING: &str = "staging";
 pub const KEY_LOG: &str = "log";
+pub const KEY_ONBOARD: &str = "onboard";
 
 /// The Values screen's data, read off the event loop.
 #[derive(Debug, Default)]
@@ -139,6 +140,8 @@ pub enum Payload {
     },
     /// The activity records for the `@` log (the command log is synced too).
     Log(Result<Vec<crate::agent::Entry>, String>),
+    /// The outcome of one onboarding step's work.
+    Onboard(Box<super::onboarding::Reply>),
     /// What a registry machine would receive.
     MachinePreview {
         name: String,

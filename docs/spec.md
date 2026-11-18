@@ -575,8 +575,8 @@ removes pending requests to add the same remote (name and URL) (T24).
 shows the commits it would push now and pushes the branch's current HEAD, also
 when commits were added after the request; a moved HEAD does not make the item
 stale. When nothing is left to push, the item is removed and says so. A push
-request made when nothing is ahead of the remote is refused instead of added
-(T26).
+request made when nothing is ahead of the remote adds no pending item: it says
+there is nothing to push and exits 0 (T26).
 
 **HTTPS remotes** work through the user's own credential helpers from the global
 git config (for example the one `gh auth setup-git` writes), passed through as in
@@ -611,7 +611,11 @@ first step that needs a decision:
    continues; without a terminal, for agents, or when the passphrase is not
    given (left empty, cancelled, or wrong three times), those files are skipped
    and listed with `dw vault unlock`, the rest is backed up, and sync exits 4 at
-   the end (T25).
+   the end (T25). A file needs the vault only when it changed: sync keeps a local
+   fingerprint of each vault file's HOME content and repository content (state
+   directory, never committed, keyed so that it reveals nothing about the
+   content), and a file whose two fingerprints still match is neither asked for
+   nor skipped (T28).
 3. Stage every Local file and every New file in a tracked folder (the several-paths
    rule, §5: flagged secrets without a vault, clashed variants and refused
    templates are skipped and listed). Pending items are never applied.
@@ -624,7 +628,9 @@ first step that needs a decision:
    and exits 0; `dw status` keeps reporting the commits as unbacked.
 
 In a terminal, sync first prints the plan (files applied, staged, skipped, the
-message, the push target) and asks `Proceed? [Y/n]`; `--yes` skips the question.
+message, the push target) and asks a question that names what will happen, for
+example `Commit 3 files and push to origin? [Y/n]` (T28); `--yes` skips the
+question.
 Without a terminal and without `--yes`, and for agents, steps 1–4 run (they need
 no approval) and the push becomes a pending item (exit 3). `--dry-run` prints the
 plan using the last fetch, without network. Staging and the commit are journalled
@@ -813,7 +819,7 @@ count), 2 Files (HOME browser, yazi-like, hidden items toggled with `.`), 3 Chan
 (Local / Staged / Incoming / Conflicts), 4 Git (Commits / Branches / Remotes /
 Stash), 5 Machines (registry, assignments, preview-as). Right: main view (diff via
 delta, preview, assignment editor). Bottom-right: Pending list. `V` opens Values
-full screen. Narrow terminals show the focused panel only.
+full screen. Narrow terminals show the focused panel with the main view below it.
 
 Default keys (lazygit-compatible, remappable in preferences): `Space` stage/track,
 `a` stage all (in Files: track all visible entries of the folder, or untrack/drop them when all already are); `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
@@ -823,7 +829,11 @@ tabs, `h`/`l` panels, `1`–`5` panels, `x` menu, `z` undo, `?` help, `@` comman
 `V` values, `G` open lazygit on the repository (suspends dotwarden), `H` history
 of the selected file (Files, Changes) on the Commits tab, `Enter` drill
 in / staging view, `Esc` back, `q` quit, `S` sync (plan dialog, then y/n; §6a),
-`,` settings.
+`,` settings. `e` uses `$VISUAL`, then `$EDITOR`, then `vi`, here and in the
+conflict view. `o` runs `DOTWARDEN_OPENER` when set, else `open` (macOS) or
+`xdg-open`; `y` runs `DOTWARDEN_CLIPBOARD` when set, else `pbcopy`, `wl-copy` or
+`xclip -selection clipboard`. The `@` log masks secret values; the values the
+session remembers for that are dropped when the vault locks.
 
 **Onboarding.** Without a repository the TUI opens an onboarding screen instead
 of the panels, with three paths, each previewing and running the same code as the
@@ -833,14 +843,16 @@ CLI:
   now? [Y/n]" (vault init; the recovery code is shown once and must be confirmed
   with "I saved it"), then the remote: when `gh` is on `PATH` and authenticated,
   offer `gh repo create <name> --private` (default `dotfiles`) and use its SSH
-  URL; else ask for an SSH URL with an example. Then a first `track` suggestion
+  URL, asking separately whether to add that URL as `origin`; else ask for an
+  SSH URL with an example. Then a first `track` suggestion
   list (common dotfiles that exist in HOME, none preselected).
 - *Clone*: URL and machine name, then the vault unlock if the repository has one,
   then the Incoming tab with the "replaced existing files" summary (§5).
 - *Import*: the bare repository path (default `~/.dotfiles`, `~/.cfg` if present),
-  then the New path's vault step, the import preview (§5a) and the New path's
-  remote step. The vault comes first so that flagged secrets move into it instead
-  of being skipped.
+  then the New path's machine step (it creates the repository the import goes
+  into), its vault step, the import preview (§5a) and its remote step. The vault
+  comes before the import so that flagged secrets move into it instead of being
+  skipped.
 
 `dw init` in a terminal asks the same vault and remote questions after creating
 the repository (`--no-vault`, `--no-remote` skip them; agents never get them).

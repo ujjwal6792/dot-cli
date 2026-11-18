@@ -681,8 +681,8 @@ pub struct App {
     /// The file whose history the Commits tab shows (`H`); `None` is all history.
     pub commit_path: Option<String>,
     pub store: Arc<Store>,
-    rules: Arc<HideRules>,
-    jobs: Jobs,
+    pub(super) rules: Arc<HideRules>,
+    pub(super) jobs: Jobs,
     pub focus: Panel,
     pub show_help: bool,
     /// First line of help shown; bounded when drawn.
@@ -707,6 +707,8 @@ pub struct App {
     /// One-line feedback shown in the footer until the next key press.
     pub message: Option<String>,
     pub dialog: Option<Dialog>,
+    /// The onboarding screen, shown instead of the panels while there is no repository.
+    pub onboarding: Option<Box<super::onboarding::Onboarding>>,
     /// Paths in the current folder that a toggle refused in this session; `a`
     /// does not wait for them. Cleared whenever the listing reloads.
     refused_paths: Arc<Mutex<BTreeSet<std::path::PathBuf>>>,
@@ -777,6 +779,7 @@ impl App {
             range_anchor: None,
             message: None,
             dialog: None,
+            onboarding: None,
             changes_tab: 0,
             changes_selected: 0,
             diff: Load::Ready(ratatui::text::Text::default()),
@@ -808,6 +811,9 @@ impl App {
 
     /// Kick off the initial loads. Returns immediately.
     pub fn start(&mut self) {
+        if self.onboarding.is_some() {
+            return;
+        }
         self.refresh_status();
         self.refresh_tracking();
         self.refresh_hide();
@@ -968,6 +974,7 @@ impl App {
             },
             Event::Input(_) => {}
             Event::Job(done) => self.handle_job(done),
+            Event::Tick if self.onboarding.is_some() => {}
             Event::Tick => {
                 if self.last_fetch.is_none_or(|t| t.elapsed() >= FETCH_EVERY) {
                     self.background_fetch();
@@ -1200,6 +1207,7 @@ impl App {
                 self.refresh_status();
                 self.pump_actions();
             }
+            Payload::Onboard(reply) => self.onboarding_reply(*reply),
             Payload::Fetch(r) => match r {
                 Ok(_) => self.refresh_status(),
                 Err(e) => self.message = Some(e),
@@ -1963,6 +1971,9 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit = true;
         }
+        if self.onboarding.is_some() {
+            return self.onboarding_key(key);
+        }
         match actions::resolve(self.scope(), &key) {
             Some((scope, act)) => {
                 self.act(scope, act);
@@ -1974,6 +1985,9 @@ impl App {
     /// The action table that takes keys now: the open dialog, the menu, help,
     /// a full screen, or the focused panel (per tab).
     pub fn scope(&self) -> Scope {
+        if let Some(o) = &self.onboarding {
+            return o.scope();
+        }
         if let Some(d) = &self.dialog {
             return d.scope();
         }
@@ -2060,6 +2074,16 @@ impl App {
             Scope::Menu => self.menu_act(act),
             Scope::Filter => self.filter_act(act),
             Scope::Log => self.log_act(act),
+            Scope::OnboardMenu
+            | Scope::OnboardInput
+            | Scope::OnboardGh
+            | Scope::OnboardAsk
+            | Scope::OnboardConfirm
+            | Scope::OnboardPick
+            | Scope::OnboardDone
+            | Scope::OnboardDoneFirst
+            | Scope::OnboardRetry
+            | Scope::OnboardWorking => self.onboarding_act(scope, act),
             _ => self.dialog_act(act),
         };
         done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
@@ -4308,6 +4332,19 @@ mod tests {
                     _ => PickFor::Wire("FONT".into()),
                 };
                 Some(Dialog::Pick(Picker::new(what, Vec::new())))
+            }
+            Scope::OnboardMenu
+            | Scope::OnboardInput
+            | Scope::OnboardGh
+            | Scope::OnboardAsk
+            | Scope::OnboardConfirm
+            | Scope::OnboardPick
+            | Scope::OnboardDone
+            | Scope::OnboardDoneFirst
+            | Scope::OnboardRetry
+            | Scope::OnboardWorking => {
+                a.onboarding = Some(Box::new(crate::tui::onboarding::Onboarding::sample(scope)));
+                None
             }
         };
         a.dialog = dialog;

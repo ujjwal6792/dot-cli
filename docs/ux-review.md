@@ -297,6 +297,22 @@ Second round, same day, again all as recommended:
   after T15. Changed the same evening: two lanes in parallel, T27 → T19 → T14 and
   T20a → T21 → T22 (second worktree); see `docs/tickets.md`.
 
+Third round, 2026-11-19, from what the tickets left open; all as recommended:
+
+- **D15 Passphrase on sync**: a locked vault asks (or exits 4) only when a vault file
+  changed; sync keeps a local fingerprint per vault file. New ticket T28. Spec §6a.
+- **D16 Empty push request** is a no-op that exits 0, not a refusal. Spec §6.
+- **D17 Narrow terminals** show the focused panel with the main view below. Spec §10.
+- **D18 Import order** in onboarding: source, machine, vault, import preview, remote.
+  Spec §10.
+- **D19 Secrets after lock**: the values remembered for masking the `@` log are
+  dropped when the vault locks (T21).
+- **D20 Editor not set**: `e` and the conflict view fall back to `vi` (T21).
+- **D21 `DOTWARDEN_OPENER` and `DOTWARDEN_CLIPBOARD`** stay and are documented.
+- **D22 Before rc.1**: the sync question names its action and the undo journal says
+  "files tracked" (T28); `w` in Values offers `--literal` (T21); `gh repo create` and
+  adding the remote are two confirmations, and init shows `~/…` (T19).
+
 Applied 2026-11-18: spec §6 (D3), §6a (D2, D6, D12, D13), §7 (D4, D11), §8 (D1, D10),
 §10 (D5), §11 (D9), ADR 0009 (D2, D6) and GLOSSARY.md (D7) are amended, and T25–T27,
 T20a/T20b and the changes to T19, T21, T14 and T22 are in `docs/tickets.md`. The ticket

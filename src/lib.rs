@@ -25,6 +25,7 @@ pub mod lock;
 pub mod machine;
 pub mod machines;
 pub mod next;
+pub mod onboard;
 pub mod paths;
 pub mod pending;
 pub mod pins;
