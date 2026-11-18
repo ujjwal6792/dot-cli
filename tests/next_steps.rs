@@ -162,3 +162,19 @@ fn vault_init_in_a_terminal_waits_for_i_saved_it() {
     );
     assert!(out.contains("next: dw sync"), "{out}");
 }
+
+#[test]
+fn vault_init_declined_in_a_terminal_leaves_no_vault() {
+    let mut t = TestEnv::new();
+    t.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+    t.set("DOTWARDEN_TEST_NEW_PASSPHRASE", "correct horse battery");
+    t.dw_ok(&["init", "--name", "mac"]);
+    let (code, out) = t.dw_tty(&["vault", "init"], "q\n");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no vault was created"), "{out}");
+    let (code, out) = t.dw_tty(&["vault", "init"], "I saved it\n");
+    assert_eq!(
+        code, 0,
+        "a second init succeeds, so nothing was left:\n{out}"
+    );
+}

@@ -216,8 +216,27 @@ pub(crate) fn read_wrapped(store: &Store, file: &str) -> Result<Vec<u8>> {
         .map_err(|_| refuse("there is no vault yet; run `dw vault init`".into()))
 }
 
-/// Create the vault; returns the recovery code (shown once by the caller).
-pub fn init(store: &Store, pass: &str) -> Result<String> {
+/// A new vault made in memory: nothing is written until `write`.
+pub struct NewVault {
+    /// The recovery code, shown once before the vault is written.
+    pub code: String,
+    id: x25519::Identity,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl NewVault {
+    /// Write and stage the vault files and start the unlock session.
+    pub fn write(self, store: &Store) -> Result<()> {
+        if exists(store) {
+            return Err(refuse("the vault already exists".into()));
+        }
+        write_staged(store, &self.files, &[])?;
+        session::start(store, &self.id)
+    }
+}
+
+/// The keys and recovery code of a new vault, in memory only.
+pub fn prepare(store: &Store, pass: &str) -> Result<NewVault> {
     if exists(store) {
         return Err(refuse("the vault already exists".into()));
     }
@@ -242,9 +261,7 @@ pub fn init(store: &Store, pass: &str) -> Result<String> {
             )?,
         ),
     ];
-    write_staged(store, &files, &[])?;
-    session::start(store, &id)?;
-    Ok(code)
+    Ok(NewVault { code, id, files })
 }
 
 pub fn unlock(store: &Store, pass: &str) -> Result<()> {

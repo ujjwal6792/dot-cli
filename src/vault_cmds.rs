@@ -32,16 +32,23 @@ pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
         );
     }
     let pass = vault::read_new_passphrase(store, "New vault passphrase")?;
-    let code = vault::init(store, &pass)?;
+    // Nothing is written until a human in a terminal has confirmed the code.
+    let new = vault::prepare(store, &pass)?;
+    let code = new.code.clone();
     let next = crate::next::Step::new(store, "dw sync", false);
     if json {
+        new.write(store)?;
         print_json(&json!({"vault": "unlocked", "recovery_code": code, "next": [next]}))?;
     } else {
         println!("Recovery code (shown once; store it somewhere safe, offline):");
         println!("  {code}");
-        if tty {
-            confirm_saved()?;
+        if tty && !confirm_saved()? {
+            return Err(crate::track::refuse(
+                "the recovery code was not confirmed, so no vault was created; run `dw vault init` again"
+                    .into(),
+            ));
         }
+        new.write(store)?;
         println!("Vault created and unlocked; its files are staged.");
         next.print(store);
     }
@@ -49,20 +56,20 @@ pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
 }
 
 /// Wait until the human types "I saved it" (spec §10 onboarding wording).
-fn confirm_saved() -> Result<()> {
+/// False when the input ends or they quit (`q`, `n` or Esc).
+fn confirm_saved() -> Result<bool> {
     use std::io::{BufRead, Write};
     loop {
-        print!("Type \"I saved it\" once the recovery code is stored: ");
+        print!("Type \"I saved it\" once the recovery code is stored (q quits): ");
         std::io::stdout().flush()?;
         let mut line = String::new();
         if std::io::stdin().lock().read_line(&mut line)? == 0 {
-            return Err(crate::track::refuse(
-                "the recovery code was not confirmed; the vault was created, but the code is not shown again"
-                    .into(),
-            ));
+            return Ok(false);
         }
-        if line.trim().eq_ignore_ascii_case("i saved it") {
-            return Ok(());
+        match line.trim() {
+            l if l.eq_ignore_ascii_case("i saved it") => return Ok(true),
+            "q" | "Q" | "n" | "N" | "no" | "quit" | "\x1b" => return Ok(false),
+            _ => {}
         }
     }
 }

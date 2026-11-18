@@ -16,10 +16,10 @@ Decisions / deviations
 - A human's `next:` is the bare command; T26's approval hints (`run `dw approve 4` in a terminal`) are unchanged.
 - `URL` / `PATH` stay as placeholders only where the value is unknown (remote URL; no common dotfile in HOME).
 - `dw resolve` without a choice and without a terminal (or for an agent) is now exit 2 (usage), not 1 (F14); `tests/conflicts.rs` updated.
-- `dw vault init` with the code not confirmed (EOF) exits 1; the vault already exists then (it cannot be undone safely).
+- `dw vault init` in a terminal builds the keys and recovery code in memory (`vault::prepare`) and writes the vault only after `I saved it`; input ending, `q`/`n`/Esc or Ctrl-C write nothing ("no vault was created", exit 1).
 - `dw init`'s terminal vault/remote questions (spec §10) are left to T19.
 
-Tests: `tests/next_steps.rs` (7: first-backup walk in a pty taking each `next:` as the next command; track `y`; track `n`; track without a terminal; status `Next:` and JSON without a remote; sync empty plan not asking; vault init `I saved it`), `tests/conflicts.rs` (resolve asks in a terminal). Full suite 445 passed, 0 failed.
+Tests: `tests/next_steps.rs` (8: first-backup walk in a pty taking each `next:` as the next command; track `y`; track `n`; track without a terminal; status `Next:` and JSON without a remote; sync empty plan not asking; vault init `I saved it`; vault init declined leaves no vault), `tests/conflicts.rs` (resolve asks in a terminal). Full suite 446 passed, 0 failed.
 
 Gaps
 - F8: sync's own `Proceed? [Y/n]` is not yet an action-named question. F12: row labels `modified`, `1 folders`, UTC stamps unchanged (wording). F13: TUI part out of scope. F3, F5, F7, F10 count: part 2.
