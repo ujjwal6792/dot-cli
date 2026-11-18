@@ -762,7 +762,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
         screen.contains("Track ~/.a") && screen.contains("Track ~/.c"),
         "{screen}"
     );
-    assert!(screen.contains("home/dot_a"), "files are listed:\n{screen}");
+    assert!(screen.contains("+ ~/.a"), "files are listed:\n{screen}");
     assert!(
         !screen.contains("Track ~/.b  ") || !screen.contains("— Track ~/.b"),
         "{screen}"
