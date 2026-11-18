@@ -144,6 +144,9 @@ pub enum ActionReq {
     SyncPlan,
     /// `y` in the sync dialog: apply, stage, commit and push as planned.
     Sync(Box<crate::sync::Plan>),
+    /// `u` in the sync dialog: unlock the vault, then make the plan again
+    /// (after the same pull).
+    SyncUnlock(Box<crate::sync::Plan>, Secret),
     /// Add one pending assignment item for these HOME-relative paths.
     Assign(Vec<String>, Vec<crate::machines::Edit>),
     /// Add a pending variant of this HOME-relative file for a target.
@@ -466,6 +469,11 @@ pub enum Dialog {
     ConfirmPush,
     /// `S`: the sync plan (spec §6a); y runs it.
     Sync(Box<crate::sync::Plan>),
+    /// `u` in the sync dialog: the vault passphrase (masked).
+    SyncUnlock {
+        plan: Box<crate::sync::Plan>,
+        text: String,
+    },
     ConfirmRevert(String),
     /// `m`: the assignment editor.
     Assign(AssignEditor),
@@ -1088,8 +1096,27 @@ impl App {
             },
             Some(Dialog::Sync(plan)) => match key.code {
                 KeyCode::Char('y') => self.request_action(ActionReq::Sync(plan)),
+                KeyCode::Char('u') if !plan.vault_locked.is_empty() => {
+                    self.dialog = Some(Dialog::SyncUnlock {
+                        plan,
+                        text: String::new(),
+                    })
+                }
                 KeyCode::Esc | KeyCode::Char('n') => {}
                 _ => self.dialog = Some(Dialog::Sync(plan)),
+            },
+            Some(Dialog::SyncUnlock { plan, mut text }) => match key.code {
+                KeyCode::Esc => self.dialog = Some(Dialog::Sync(plan)),
+                KeyCode::Enter => self.request_action(ActionReq::SyncUnlock(plan, Secret(text))),
+                KeyCode::Backspace => {
+                    text.pop();
+                    self.dialog = Some(Dialog::SyncUnlock { plan, text });
+                }
+                KeyCode::Char(c) => {
+                    text.push(c);
+                    self.dialog = Some(Dialog::SyncUnlock { plan, text });
+                }
+                _ => self.dialog = Some(Dialog::SyncUnlock { plan, text }),
             },
             Some(Dialog::ConfirmPush) => match key.code {
                 KeyCode::Char('y') => self.request_action(ActionReq::Push),
@@ -2895,6 +2922,25 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 ..report("Sync plan ready: y runs it".into())
             })
         }
+        ActionReq::SyncUnlock(plan, pass) => {
+            if let Err(e) = crate::vault::unlock(store, &pass.0) {
+                return Ok(ActionReport {
+                    sync_plan: Some(plan),
+                    ..report(format!("Vault not unlocked: {e:#}"))
+                });
+            }
+            let opts = crate::sync::Opts::default();
+            let now = crate::sync::plan(
+                store,
+                &opts,
+                Some(plan.pull.clone()),
+                crate::sync::PushMode::Run,
+            )?;
+            Ok(ActionReport {
+                sync_plan: Some(Box::new(now)),
+                ..report("Vault unlocked: the plan is made again; y runs it".into())
+            })
+        }
         ActionReq::Sync(plan) => {
             let opts = crate::sync::Opts::default();
             if let Some(now) =
@@ -2907,6 +2953,10 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             }
             let done = crate::sync::run(store, &opts, &plan, crate::sync::PushMode::Run, false);
             let lines = done.lines();
+            let left_out = match done.vault_locked.len() {
+                0 => String::new(),
+                n => format!("; {n} need the vault and were left out (S, then u unlocks)"),
+            };
             if let Some(stop) = &done.stop {
                 let mut text = lines;
                 text.push(format!("sync stopped: {}", stop.message));
@@ -2916,7 +2966,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 "Synced: nothing to do".into()
             } else {
                 format!(
-                    "Synced: {} applied, {} staged{}{}",
+                    "Synced: {} applied, {} staged{}{}{left_out}",
                     done.applied.len(),
                     done.staged.len(),
                     done.commit

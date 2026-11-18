@@ -43,6 +43,10 @@ pub struct Entry {
     /// Copy of chezmoi's state from before the action (`undo/` in the state directory).
     #[serde(default)]
     pub state: Option<String>,
+    /// A discard's files as it left them in HOME: path and content hash (`None`
+    /// when absent). Undo is stale when one of them changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Vec<(String, Option<String>)>>,
 }
 
 /// The repository, and chezmoi's state, before an action.
@@ -130,13 +134,38 @@ pub fn record(store: &Store, before: Option<Mark>, kind: &str, summary: String, 
             after: Some(after),
             snapshot: None,
             state,
+            home: None,
         },
     );
+}
+
+/// Content hash of a HOME file (the link target of a symlink); `None` when absent.
+fn home_sha(store: &Store, rel: &str) -> Option<String> {
+    let path = store.dirs.home.join(rel);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    let bytes = if meta.file_type().is_symlink() {
+        fs::read_link(&path)
+            .ok()?
+            .to_string_lossy()
+            .into_owned()
+            .into_bytes()
+    } else {
+        fs::read(&path).ok()?
+    };
+    Some(crate::changes::sha256(&bytes))
 }
 
 /// Journal a discard whose files were preserved in `snapshot`.
 pub fn record_discard(store: &Store, snapshot: Option<String>, files: &[String], actor: &str) {
     let Some(snapshot) = snapshot else { return };
+    let home = crate::snapshot::find(store, &snapshot)
+        .map(|s| {
+            s.files
+                .iter()
+                .map(|f| (f.path.clone(), home_sha(store, &f.path)))
+                .collect()
+        })
+        .ok();
     push(
         store,
         Entry {
@@ -148,13 +177,15 @@ pub fn record_discard(store: &Store, snapshot: Option<String>, files: &[String],
             after: None,
             snapshot: Some(snapshot),
             state: None,
+            home,
         },
     );
 }
 
-/// "stage ~/.zshrc" or "stage 3 files".
+/// "stage ~/.zshrc" or "stage 3 files"; paths are HOME-relative or already shown.
 pub fn describe(verb: &str, paths: &[String]) -> String {
     match paths {
+        [one] if one.starts_with("~/") || one.starts_with("repo:") => format!("{verb} {one}"),
         [one] => format!("{verb} ~/{one}"),
         many => format!("{verb} {} files", many.len()),
     }
@@ -177,6 +208,8 @@ pub struct Undone {
     pub dry_run: bool,
     /// What the undo does, one line each.
     pub effects: Vec<String>,
+    /// Snapshot of what the undo overwrote in HOME.
+    pub snapshot: Option<String>,
 }
 
 fn stale(why: String) -> anyhow::Error {
@@ -191,6 +224,7 @@ pub fn undo(store: &Store, dry_run: bool) -> Result<Undone> {
         return Err(refuse("there is nothing to undo".into()));
     };
     let mut effects = Vec::new();
+    let mut taken = None;
     match (&entry.before, &entry.after, &entry.snapshot) {
         (Some(before), Some(after), _) => {
             let now = span(store)?;
@@ -231,11 +265,18 @@ pub fn undo(store: &Store, dry_run: bool) -> Result<Undone> {
         }
         (_, _, Some(snapshot)) => {
             let snap = crate::snapshot::find(store, snapshot)?;
+            discard_guard(store, &entry, snapshot)?;
             for f in &snap.files {
                 effects.push(format!("put ~/{} back from snapshot {snapshot}", f.path));
             }
             if !dry_run {
-                crate::snapshot::restore(store, snapshot, &[], &actor(store))?;
+                let (_, safety) = crate::snapshot::restore(store, snapshot, &[], &actor(store))?;
+                if let Some(id) = &safety {
+                    effects.push(format!(
+                        "snapshot {id} holds what HOME had; bring it back with `dw snapshot restore {id}`"
+                    ));
+                }
+                taken = safety;
             }
         }
         _ => return Err(refuse("the journal entry is unusable".into())),
@@ -250,5 +291,29 @@ pub fn undo(store: &Store, dry_run: bool) -> Result<Undone> {
         summary: entry.summary,
         dry_run,
         effects,
+        snapshot: taken,
     })
+}
+
+/// A discard's undo writes HOME: it is stale when one of the files changed in
+/// HOME since the discard (or the journal does not say how it left them).
+fn discard_guard(store: &Store, entry: &Entry, snapshot: &str) -> Result<()> {
+    let changed: Vec<String> = match &entry.home {
+        Some(files) => files
+            .iter()
+            .filter(|(path, sha)| home_sha(store, path) != *sha)
+            .map(|(path, _)| format!("~/{path}"))
+            .collect(),
+        None => vec!["a file it would write".into()],
+    };
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(stale(format!(
+        "{} changed in HOME since \"{}\"; nothing was undone. Snapshot {snapshot} holds the \
+         content from before the discard; bring it back on purpose with \
+         `dw snapshot restore {snapshot}`",
+        changed.join(", "),
+        entry.summary
+    )))
 }

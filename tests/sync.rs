@@ -155,7 +155,7 @@ fn a_conflict_stops_sync_before_anything_is_staged() {
     write(&b, ".vimrc", "v from b\n");
     let r = dw(&b, &["sync", "--yes"]);
     assert_eq!(r.code, 5, "{}{}", r.out, r.err);
-    assert!(r.err.contains("dw resolve"), "{}", r.err);
+    assert!(r.err.contains("`dw resolve ~/.zshrc`"), "{}", r.err);
     assert!(nothing_staged(&b), "nothing was staged");
     assert_eq!(read(&b, ".zshrc"), "z from b\n", "HOME side kept");
     assert_eq!(
@@ -435,4 +435,119 @@ fn sync_e_writes_the_message_in_the_editor() {
         a.git(&repo(&a), &["log", "-1", "--format=%s"]),
         "from the editor"
     );
+}
+
+const PASS: &str = "correct horse battery";
+
+/// Machine A with a vault and an encrypted file tracked and pushed, then the
+/// vault locked, and an unrelated edit to `.zshrc`.
+fn locked_vault_with_an_edit() -> (TestEnv, PathBuf) {
+    let (mut a, remote) = machine_a();
+    let rt = a.root.path().canonicalize().unwrap().join("rt");
+    fs::create_dir_all(&rt).unwrap();
+    a.set("XDG_RUNTIME_DIR", rt);
+    a.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+    a.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+    a.dw_ok(&["vault", "init"]);
+    a.env
+        .remove(std::ffi::OsStr::new("DOTWARDEN_TEST_NEW_PASSPHRASE"));
+    write(
+        &a,
+        ".ssh/id_test",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAC3NzaC1lZDI1NTE5key0001\n-----END OPENSSH PRIVATE KEY-----\n",
+    );
+    a.dw_ok(&["track", ".ssh/id_test", "--apply"]);
+    a.dw_ok(&["sync", "--yes"]);
+    a.dw_ok(&["vault", "lock"]);
+    write(&a, ".zshrc", "z2\n");
+    (a, remote)
+}
+
+#[test]
+fn without_a_terminal_sync_skips_files_that_need_the_vault_and_exits_4() {
+    let (a, remote) = locked_vault_with_an_edit();
+    let r = dw(&a, &["sync", "--yes"]);
+    assert_eq!(r.code, 4, "{}{}", r.out, r.err);
+    assert!(
+        r.out.contains("skipped ~/.ssh/id_test") && r.out.contains("dw vault unlock"),
+        "{}",
+        r.out
+    );
+    assert_eq!(head(&a), a.git(&remote, &["rev-parse", "main"]), "pushed");
+    assert_eq!(
+        a.git(&remote, &["show", "main:home/dot_zshrc"]),
+        "z2",
+        "the other edit is on the remote"
+    );
+}
+
+#[test]
+fn in_a_terminal_sync_asks_for_the_passphrase_and_continues() {
+    let (mut a, remote) = locked_vault_with_an_edit();
+    a.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    let (ok, out) = dw_tty(&a, &["sync"], "\n");
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("~/.ssh/id_test need the vault") && out.contains("Vault unlocked"),
+        "{out}"
+    );
+    assert!(!out.contains("skip    ~/.ssh/id_test"), "{out}");
+    assert_eq!(head(&a), a.git(&remote, &["rev-parse", "main"]), "pushed");
+}
+
+#[test]
+fn an_agent_sync_with_vault_files_and_a_pending_push_exits_4_and_names_both() {
+    let (a, _remote) = locked_vault_with_an_edit();
+    let r = run_with(&a, true, &["sync", "--json"]);
+    assert_eq!(r.code, 4, "{}{}", r.out, r.err);
+    let v: serde_json::Value = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["done"]["vault_locked"][0], "~/.ssh/id_test", "{v}");
+    assert!(v["done"]["pending_push"].is_string(), "{v}");
+}
+
+#[test]
+fn tui_sync_dialog_u_unlocks_and_makes_the_plan_again() {
+    use dotwarden::tui::app::{App, Dialog};
+    use dotwarden::tui::event::Event;
+    let (a, _remote) = locked_vault_with_an_edit();
+    let store = Arc::new(a.store());
+    let rules = dotwarden::hide::HideRules::for_store(&store).unwrap();
+    let (tx, rx) = channel();
+    let mut app = App::new(store, rules, tx.clone());
+    app.start();
+    let settle = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(300)) {
+                Ok(ev) => app.handle_event(ev),
+                Err(_) if app.in_flight_jobs() == 0 && !app.actions_busy() => return,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the TUI never settled");
+        }
+    };
+    let press = |app: &mut App, code: KeyCode| {
+        app.handle_event(Event::Input(TermEvent::Key(KeyEvent {
+            code,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        })))
+    };
+    settle(&mut app);
+    press(&mut app, KeyCode::Char('S'));
+    settle(&mut app);
+    let Some(Dialog::Sync(plan)) = &app.dialog else {
+        panic!("no sync dialog: {:?}", app.message);
+    };
+    assert_eq!(plan.vault_locked, ["~/.ssh/id_test"]);
+    press(&mut app, KeyCode::Char('u'));
+    PASS.chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
+    press(&mut app, KeyCode::Enter);
+    settle(&mut app);
+    let Some(Dialog::Sync(plan)) = &app.dialog else {
+        panic!("no new plan: {:?}", app.message);
+    };
+    assert!(plan.vault_locked.is_empty(), "{:?}", plan.vault_locked);
+    assert_eq!(plan.stage, ["~/.zshrc"]);
 }

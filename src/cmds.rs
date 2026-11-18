@@ -990,6 +990,23 @@ pub fn undo_cmd(store: &Store, dry_run: bool, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+pub fn undo_list(store: &Store, json: bool) -> Result<ExitCode> {
+    require_initialised(store)?;
+    let mut entries = crate::undo::list(store);
+    entries.reverse();
+    if json {
+        print_json(&json!({"journal": entries}))?;
+    } else if entries.is_empty() {
+        println!("The journal is empty: there is nothing to undo.");
+    } else {
+        println!("Journal, newest first (`dw undo` takes back the first):");
+        for e in &entries {
+            println!("  {}  {:<8} {}", e.created, e.actor, e.summary);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 pub fn archive_export(
     store: &Store,
     file: &std::path::Path,
@@ -1747,12 +1764,25 @@ pub fn sync_cmd(
     }
     let pulled = sync::pull(store, &opts)?;
     let mut plan = sync::plan(store, &opts, Some(pulled), push)?;
+    if tty && !agent && plan.stop.is_none() && !plan.vault_locked.is_empty() {
+        println!(
+            "{} need the vault, which is locked.",
+            plan.vault_locked.join(", ")
+        );
+        if unlock_for_sync(store) {
+            plan = sync::plan(store, &opts, Some(plan.pull.clone()), push)?;
+        } else {
+            println!("Going on without them: they are skipped and sync exits 4.");
+        }
+    }
     if !json {
         plan.lines().iter().for_each(|l| println!("{l}"));
     }
     loop {
         // A known stop with nothing to apply first needs no question: it stops at once.
-        let work = !plan.apply.is_empty() || (plan.stop.is_none() && !plan.is_empty());
+        let work = !plan.apply.is_empty()
+            || (plan.stop.is_none()
+                && (plan.remote.is_none() || plan.message.is_some() || plan.push_commits > 0));
         if !tty || yes || agent || !work {
             break;
         }
@@ -1782,11 +1812,37 @@ pub fn sync_cmd(
         if let Some(s) = &done.stop {
             eprintln!("sync stopped: {}", s.message.trim_end());
         }
+        if let Some(v) = done.vault_summary() {
+            eprintln!("{v}");
+        }
     }
-    Ok(done
-        .stop
-        .as_ref()
-        .map_or(ExitCode::SUCCESS, |s| ExitCode::from(s.code)))
+    Ok(ExitCode::from(done.code()))
+}
+
+/// Ask for the vault passphrase inside `dw sync`, up to three times. False when
+/// it is not given (left empty, cancelled or wrong three times).
+fn unlock_for_sync(store: &Store) -> bool {
+    use crate::vault::{self, Prompt};
+    for _ in 0..3 {
+        let Ok(pass) = vault::read_secret(
+            store,
+            Prompt::Passphrase,
+            "Vault passphrase (empty skips those files)",
+        ) else {
+            return false;
+        };
+        if pass.is_empty() {
+            return false;
+        }
+        match vault::unlock(store, &pass) {
+            Ok(()) => {
+                println!("Vault unlocked.");
+                return true;
+            }
+            Err(e) => eprintln!("{e:#}"),
+        }
+    }
+    false
 }
 
 // ---- assignments and machines -------------------------------------------------

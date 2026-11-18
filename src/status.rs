@@ -328,7 +328,7 @@ impl Status {
         }
         if !self.vault_locked_files.is_empty() {
             s.push_str(&format!(
-                "Vault locked: {} file(s) need it and are not checked (`dw vault unlock`)\n",
+                "Vault locked: {} need the vault and are not checked (`dw vault unlock`)\n",
                 self.vault_locked_files.len()
             ));
         }

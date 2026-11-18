@@ -373,21 +373,26 @@ pub enum Command {
     ///
     /// Undoes stage, unstage, track, untrack, assign and other applied items,
     /// a discard (from its snapshot) or the last commit while it is unpushed.
-    /// Refused when the repository changed since the action. Never touches a remote.
+    /// Refused when the repository changed since the action, or, for a discard,
+    /// when a HOME file it would write changed since. Never touches a remote.
     Undo {
         /// Show what would be undone without changing anything.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "list")]
         dry_run: bool,
+        /// Show the journal of actions that can be undone, newest first.
+        #[arg(long)]
+        list: bool,
     },
     /// Export or import an encrypted archive of the repository (offline backup).
     Archive {
         #[command(subcommand)]
         action: ArchiveCmd,
     },
-    /// List or restore snapshots of HOME files taken before they were overwritten.
+    /// List or restore snapshots of HOME files taken before they were overwritten
+    /// (lists when no subcommand is given).
     Snapshot {
         #[command(subcommand)]
-        action: SnapshotCmd,
+        action: Option<SnapshotCmd>,
     },
     /// Manage the remotes this repository syncs with.
     ///
@@ -1560,7 +1565,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             return cmds::sync_cmd(&store, opts, yes, dry_run, json);
         }
-        Command::Undo { dry_run } => return cmds::undo_cmd(&store, dry_run, json),
+        Command::Undo { dry_run, list } => {
+            return if list {
+                cmds::undo_list(&store, json)
+            } else {
+                cmds::undo_cmd(&store, dry_run, json)
+            };
+        }
         Command::Archive { action } => {
             return match action {
                 ArchiveCmd::Export {
@@ -1574,7 +1585,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
         }
         Command::Snapshot { action } => {
-            return match action {
+            return match action.unwrap_or(SnapshotCmd::List { path: None }) {
                 SnapshotCmd::List { path } => cmds::snapshot_list(&store, path.as_deref(), json),
                 SnapshotCmd::Restore { id, paths, dry_run } => {
                     cmds::snapshot_restore(&store, &id, &paths, dry_run, json)

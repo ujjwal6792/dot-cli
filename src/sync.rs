@@ -80,6 +80,8 @@ pub struct Plan {
     /// Which of `stage` are New files.
     pub new_files: Vec<String>,
     pub skipped: Vec<Skip>,
+    /// Files that need the vault while it is locked: skipped, and sync exits 4.
+    pub vault_locked: Vec<String>,
     /// Changes staged before sync; they are committed too.
     pub staged_before: Vec<String>,
     pub notes: Vec<String>,
@@ -100,6 +102,7 @@ impl Plan {
     pub fn is_empty(&self) -> bool {
         self.remote.is_some()
             && self.apply.is_empty()
+            && self.vault_locked.is_empty()
             && self.message.is_none()
             && self.push_commits == 0
             && self.stop.is_none()
@@ -142,6 +145,9 @@ impl Plan {
                 s.path,
                 s.reason.replace('\n', " ")
             ));
+        }
+        for f in &self.vault_locked {
+            l.push(format!("  skip    {f}: {VAULT_SKIP}"));
         }
         for n in &self.notes {
             l.push(format!("  note    {n}"));
@@ -187,6 +193,8 @@ pub struct Done {
     pub replaced_existing: Vec<String>,
     pub staged: Vec<String>,
     pub skipped: Vec<Skip>,
+    /// Files left out because they need the locked vault.
+    pub vault_locked: Vec<String>,
     pub commit: Option<String>,
     pub subject: Option<String>,
     pub agent: Option<String>,
@@ -220,6 +228,9 @@ impl Done {
                 s.reason.replace('\n', " ")
             ));
         }
+        for f in &self.vault_locked {
+            l.push(format!("skipped {f}: {VAULT_SKIP}"));
+        }
         if let Some(c) = &self.commit {
             l.push(format!(
                 "committed {c} {}{}",
@@ -241,7 +252,38 @@ impl Done {
         l.extend(self.pending_removed.iter().cloned());
         l
     }
+
+    /// The exit code (spec §6a): the stopping step's, else 4 when files were
+    /// skipped for the locked vault (also when the push became a pending item),
+    /// else 0.
+    pub fn code(&self) -> u8 {
+        let vault = !self.vault_locked.is_empty();
+        match &self.stop {
+            Some(s) if !(vault && s.code == Kind::NeedsApproval.code()) => s.code,
+            _ if vault => Kind::VaultLocked.code(),
+            _ => 0,
+        }
+    }
+
+    /// Why sync exits 4, naming the pending push too; `None` otherwise.
+    pub fn vault_summary(&self) -> Option<String> {
+        if self.vault_locked.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{} need the vault, which is locked, and were left out; the rest was backed up{}. \
+             Run `dw vault unlock`, then `dw sync` again",
+            self.vault_locked.join(", "),
+            if self.pending_push.is_some() {
+                " up to the push, which is now a pending item (`dw pending apply`)"
+            } else {
+                ""
+            }
+        ))
+    }
 }
+
+const VAULT_SKIP: &str = "needs the vault, which is locked; run `dw vault unlock`";
 
 const NO_REMOTE: &str =
     "no remote yet: commits stay on this machine; add one with `dw remote add origin URL`";
@@ -367,6 +409,7 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
         stage: Vec::new(),
         new_files: Vec::new(),
         skipped: Vec::new(),
+        vault_locked: Vec::new(),
         staged_before: Vec::new(),
         notes: Vec::new(),
         message: None,
@@ -395,7 +438,8 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
         .iter()
         .map(|f| track::tilde(f))
         .collect();
-    if let Some(stop) = apply_stop(&a.conflicts, &a.vault_locked) {
+    plan.vault_locked = a.vault_locked.iter().map(|f| track::tilde(f)).collect();
+    if let Some(stop) = conflict_stop(&a.conflicts) {
         plan.stop = Some(Stop::from_error(&stop));
         return Ok(plan);
     }
@@ -464,39 +508,25 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
     Ok(plan)
 }
 
-/// Conflicts and files that need the locked vault stop sync before staging.
-fn apply_stop(conflicts: &[String], locked: &[String]) -> Option<anyhow::Error> {
-    let list = |v: &[String]| {
-        v.iter()
-            .map(|f| track::tilde(f))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    if !conflicts.is_empty() {
-        return Some(
-            DwError::new(
-                Kind::Conflict,
-                format!(
-                    "{} changed here and in the repository; resolve with `dw resolve PATH`, then run `dw sync` again. Nothing was staged",
-                    list(conflicts)
-                ),
-            )
-            .into(),
-        );
+/// Conflicts stop sync before staging, naming `dw resolve` for each file.
+fn conflict_stop(conflicts: &[String]) -> Option<anyhow::Error> {
+    if conflicts.is_empty() {
+        return None;
     }
-    if !locked.is_empty() {
-        return Some(
-            DwError::new(
-                Kind::VaultLocked,
-                format!(
-                    "{} need the vault, which is locked; run `dw vault unlock`, then `dw sync` again. Nothing was staged",
-                    list(locked)
-                ),
-            )
-            .into(),
-        );
-    }
-    None
+    let files: Vec<String> = conflicts.iter().map(|f| track::tilde(f)).collect();
+    let resolve: Vec<String> = files.iter().map(|f| format!("`dw resolve {f}`")).collect();
+    Some(
+        DwError::new(
+            Kind::Conflict,
+            format!(
+                "{} changed here and in the repository; nothing was staged. Resolve with {}, \
+                 then run `dw sync` again",
+                files.join(", "),
+                resolve.join(", ")
+            ),
+        )
+        .into(),
+    )
 }
 
 /// Run steps 2–5 (step 1 ran before the plan). `interactive` allows the
@@ -551,7 +581,8 @@ fn steps(
             a.error.as_deref().unwrap_or("chezmoi failed")
         );
     }
-    if let Some(stop) = apply_stop(&a.conflicts, &a.vault_locked) {
+    done.vault_locked = a.vault_locked.iter().map(|f| track::tilde(f)).collect();
+    if let Some(stop) = conflict_stop(&a.conflicts) {
         return Err(stop);
     }
     // 3. Stage every Local and New file that can be.
