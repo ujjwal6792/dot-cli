@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 
 use std::collections::BTreeSet;
 
-use super::actions::{self, Scope};
+use super::actions::{self, Keymap, Scope};
 use super::app::{App, Dialog, Load, Panel, Review, TABS};
 use crate::paths::tilde;
 use crate::source::TrackState;
@@ -200,7 +200,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
                 format!(" Wire {name} into ~/{path}: stand-in text ")
             }
         };
-        let keys = actions::footer(
+        let keys = app.keymap.footer(
             Scope::ValueInput,
             usize::from(input.width.saturating_sub(2)),
         );
@@ -374,12 +374,13 @@ fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
                 "A snapshot is taken first."
             }),
             Line::styled(
-                actions::footer(
-                    Scope::ConflictConfirm,
-                    usize::from(confirm.width.saturating_sub(2)),
-                )
-                .trim_start()
-                .to_string(),
+                app.keymap
+                    .footer(
+                        Scope::ConflictConfirm,
+                        usize::from(confirm.width.saturating_sub(2)),
+                    )
+                    .trim_start()
+                    .to_string(),
                 Style::default().fg(Color::Yellow),
             ),
         ];
@@ -450,7 +451,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
     if let Some(o) = &app.onboarding {
-        return super::onboarding::draw(f, o);
+        return super::onboarding::draw(f, o, &app.keymap);
     }
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
     let banners: Vec<String> = [
@@ -514,7 +515,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let hint = match &app.dialog {
         Some(_) => String::new(),
         None if matches!(app.scope(), Scope::ConflictConfirm | Scope::ValueInput) => String::new(),
-        None => actions::footer(app.scope(), usize::from(area.width)),
+        None => app.keymap.footer(app.scope(), usize::from(area.width)),
     };
     let (text, style) = match &app.message {
         Some(m) => (format!(" {m}"), Style::default().fg(Color::Yellow)),
@@ -529,7 +530,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_menu(f, app, area);
     }
     if let Some(d) = &app.dialog {
-        draw_dialog(f, d, area, &app.unchecked);
+        draw_dialog(f, d, area, &app.unchecked, &app.keymap);
     }
 }
 
@@ -1579,7 +1580,13 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     lines
 }
 
-fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<u64>) {
+fn draw_dialog(
+    f: &mut Frame,
+    dialog: &Dialog,
+    area: Rect,
+    unchecked: &BTreeSet<u64>,
+    keymap: &Keymap,
+) {
     let (title, lines): (String, Vec<Line>) = match dialog {
         Dialog::Review(r) => (
             " Review pending items ".to_string(),
@@ -1890,7 +1897,7 @@ fn draw_dialog(f: &mut Frame, dialog: &Dialog, area: Rect, unchecked: &BTreeSet<
     let w = area.width.saturating_sub(4).min(90);
     let mut lines = lines;
     lines.push(Line::styled(
-        dialog_keys(dialog, w),
+        dialog_keys(dialog, w, keymap),
         Style::default().fg(Color::Yellow),
     ));
     let inner = usize::from(w.saturating_sub(2).max(1));
@@ -1956,8 +1963,9 @@ fn wrapped_rows(line: &Line, width: usize) -> usize {
 }
 
 /// The keys of a dialog, for its last line (R4): from the action table.
-fn dialog_keys(dialog: &Dialog, width: u16) -> String {
-    actions::footer(dialog.scope(), usize::from(width.saturating_sub(2)))
+fn dialog_keys(dialog: &Dialog, width: u16, keymap: &Keymap) -> String {
+    keymap
+        .footer(dialog.scope(), usize::from(width.saturating_sub(2)))
         .trim_start()
         .to_string()
 }
@@ -1967,10 +1975,10 @@ const HELP_KEYS: usize = 12;
 
 /// Help: every action of the table grouped by scope, the one in use first,
 /// wrapped to `width` so nothing is cut.
-pub fn help_lines(first: Scope, width: usize) -> Vec<Line<'static>> {
+pub fn help_lines(keymap: &Keymap, first: Scope, width: usize) -> Vec<Line<'static>> {
     let width = width.max(HELP_KEYS + 10);
     let mut out = Vec::new();
-    for (title, rows) in actions::help(first) {
+    for (title, rows) in keymap.help(first) {
         if !out.is_empty() {
             out.push(Line::from(""));
         }
@@ -2025,7 +2033,11 @@ fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
         width: w,
         height: h,
     };
-    let lines = help_lines(app.base_scope(), usize::from(w.saturating_sub(2)));
+    let lines = help_lines(
+        &app.keymap,
+        app.base_scope(),
+        usize::from(w.saturating_sub(2)),
+    );
     let last = lines.len().saturating_sub(usize::from(h.saturating_sub(2)));
     app.help_scroll = app.help_scroll.min(last as u16);
     f.render_widget(Clear, rect);
@@ -2040,7 +2052,7 @@ fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
 /// The `x` menu: the focused panel's actions; Enter runs the selected one.
 fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
     let Some(m) = &app.menu else { return };
-    let entries = actions::menu(m.scope);
+    let entries = app.keymap.menu(m.scope);
     let w = area.width.saturating_sub(4).min(44);
     let h = (entries.len() as u16 + 2).min(area.height.saturating_sub(1));
     let inner_h = usize::from(h.saturating_sub(2)).max(1);

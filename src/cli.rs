@@ -13,7 +13,7 @@ use crate::machine;
 use crate::repo::{self, DEFAULT_BRANCH};
 use crate::store::Store;
 use crate::track::Plan;
-use crate::{cmds, doctor, onboard, remote, status, tui, vault_cmds};
+use crate::{cmds, doctor, onboard, remote, settings_cmds, status, tui, vault_cmds};
 
 /// Dotfiles, secrets and variables in sync across your machines.
 ///
@@ -40,7 +40,9 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Set up",
-        &["init", "clone", "import", "remote", "vault", "hide"],
+        &[
+            "init", "clone", "import", "remote", "vault", "hide", "settings",
+        ],
     ),
     (
         "Pending items and agents",
@@ -313,6 +315,15 @@ pub enum Command {
     Hide {
         #[command(subcommand)]
         action: Option<HideCmd>,
+    },
+    /// Show and change preferences and repository-wide settings
+    ///
+    /// Lists when no subcommand is given. Preferences belong to this machine
+    /// (~/.config/dotwarden/config.toml) and change at once; repository-wide
+    /// settings reach every machine and change through pending items.
+    Settings {
+        #[command(subcommand)]
+        action: Option<SettingsCmd>,
     },
     /// Show which files in a folder are tracked
     ///
@@ -1119,6 +1130,37 @@ pub enum PendingCmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum SettingsCmd {
+    /// List every setting: value, default and where the value comes from.
+    List,
+    /// Print one setting's value (or a binding's keys: keys.<scope>.<action>).
+    Get {
+        /// A setting from `dw settings list`, or keys.<scope>.<action>.
+        key: String,
+    },
+    /// Change a setting; a repository-wide one becomes a pending item.
+    Set {
+        /// A setting from `dw settings list`, or keys.<scope>.<action>.
+        key: String,
+        /// The new value; for a binding, one key or several separated by spaces.
+        value: String,
+        /// Show exactly what would change without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove a setting so that its default applies again.
+    Unset {
+        /// A setting from `dw settings list`, or keys.<scope>.<action>.
+        key: String,
+        /// Show exactly what would change without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List every action of the TUI by scope with its default and current keys.
+    Keys,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum HideCmd {
     /// List the hide rules.
     List,
@@ -1223,6 +1265,9 @@ fn is_read_only(command: &str) -> bool {
                 | "log"
                 | "pending"
                 | "hide"
+                | "settings"
+                | "settings get"
+                | "settings keys"
                 | "tui"
                 | "activity"
                 | "helper-secret"
@@ -1528,6 +1573,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     dry_run,
                     yes,
                 } => cmds::pending_apply(&store, &ids, all, dry_run, yes, json),
+            };
+        }
+        Command::Settings { action } => {
+            return match action.unwrap_or(SettingsCmd::List) {
+                SettingsCmd::List => settings_cmds::list(&store, json),
+                SettingsCmd::Get { key } => settings_cmds::get(&store, &key, json),
+                SettingsCmd::Set {
+                    key,
+                    value,
+                    dry_run,
+                } => settings_cmds::set(&store, &key, &value, dry_run, json),
+                SettingsCmd::Unset { key, dry_run } => {
+                    settings_cmds::unset(&store, &key, dry_run, json)
+                }
+                SettingsCmd::Keys => settings_cmds::keys(&store, json),
             };
         }
         Command::Hide { action } => {

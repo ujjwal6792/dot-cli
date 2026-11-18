@@ -1198,11 +1198,7 @@ fn edit_message(store: &Store, initial: &str) -> Result<String> {
         "{initial}\n# Write the commit message. Lines starting with '#' are ignored;\n# an empty message aborts the commit.\n"
     );
     crate::fsutil::write_atomic(&file, body)?;
-    let editor = ["VISUAL", "EDITOR"]
-        .iter()
-        .find_map(|k| store.env().get(OsStr::new(k)).filter(|v| !v.is_empty()))
-        .cloned()
-        .unwrap_or_else(|| "vi".into());
+    let editor = crate::prefs::editor(store);
     let mut cmd = std::process::Command::new("sh");
     let mut script = editor;
     script.push(" \"$1\"");
@@ -1533,8 +1529,10 @@ pub fn through_delta(
     cancel: Option<&exec::CancelToken>,
 ) -> Option<String> {
     let mut cmd = std::process::Command::new(store.tools.delta());
+    let light = crate::prefs::Prefs::load(store).theme().is_light();
     cmd.env_clear()
-        .args(["--paging=never", "--no-gitconfig", "--true-color=never"]);
+        .args(["--paging=never", "--no-gitconfig", "--true-color=never"])
+        .arg(if light { "--light" } else { "--dark" });
     let out = exec::run_with_input(cmd, Some(plain.as_bytes().to_vec()), cancel).ok()?;
     (out.success() && !out.stdout.trim().is_empty()).then_some(out.stdout)
 }

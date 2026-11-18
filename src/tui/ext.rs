@@ -24,15 +24,11 @@ fn shell(script: &std::ffi::OsString, path: &Path, env: &Env) -> Command {
     cmd
 }
 
-/// The editor for `path`: `$VISUAL`, else `$EDITOR`, else `vi` (found on the
-/// store's `PATH`, as the conflict view's editor does).
+/// The editor for `path`: the `editor` preference, else `$VISUAL`, else
+/// `$EDITOR`, else `vi` (found on the store's `PATH`, as the conflict view's
+/// editor does).
 pub fn editor(store: &Store, path: &Path) -> Command {
-    let env = store.env();
-    let fallback = std::ffi::OsString::from("vi");
-    let editor = var(env, "VISUAL")
-        .or_else(|| var(env, "EDITOR"))
-        .unwrap_or(&fallback);
-    shell(editor, path, env)
+    shell(&crate::prefs::editor(store), path, store.env())
 }
 
 /// A program found on `PATH`.

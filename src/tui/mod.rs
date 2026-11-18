@@ -8,8 +8,10 @@ pub mod event;
 pub mod ext;
 pub mod files;
 pub mod jobs;
+pub mod keymap;
 pub mod log;
 pub mod onboarding;
+pub mod theme;
 pub mod ui;
 
 use std::sync::Arc;

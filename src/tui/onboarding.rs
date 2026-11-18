@@ -1295,7 +1295,7 @@ impl App {
         let Some(o) = self.onboarding.as_mut() else {
             return;
         };
-        match actions::resolve(o.scope(), &key) {
+        match self.keymap.resolve(o.scope(), &key) {
             Some((scope, act)) => {
                 self.onboarding_act(scope, act);
             }
@@ -1387,7 +1387,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-pub fn draw(f: &mut Frame, o: &Onboarding) {
+pub fn draw(f: &mut Frame, o: &Onboarding, keymap: &actions::Keymap) {
     let area = f.area();
     let w = area.width.saturating_sub(4).min(90);
     let inner = usize::from(w.saturating_sub(2));
@@ -1409,7 +1409,7 @@ pub fn draw(f: &mut Frame, o: &Onboarding) {
     }
     let keys = match o.scope() {
         Scope::OnboardWorking => "working… please wait".to_string(),
-        s => actions::footer(s, inner).trim_start().to_string(),
+        s => keymap.footer(s, inner).trim_start().to_string(),
     };
     lines.push(Line::from(""));
     lines.push(Line::styled(keys, Style::default().fg(Color::Yellow)));

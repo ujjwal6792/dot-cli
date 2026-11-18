@@ -21,7 +21,6 @@ use crate::store::Store;
 use crate::track::refuse;
 
 pub const ROOT: &str = "home/.dotwarden/vault";
-const DEFAULT_MINUTES: u64 = 15;
 const WORK_FACTOR: u8 = 18;
 
 pub fn locked() -> anyhow::Error {
@@ -614,10 +613,7 @@ pub mod session {
     }
 
     fn minutes(store: &Store) -> u64 {
-        crate::prefs::Prefs::load(store)
-            .uint(&["vault", "unlock_minutes"])
-            .filter(|m| *m > 0)
-            .unwrap_or(DEFAULT_MINUTES)
+        crate::prefs::Prefs::load(store).unlock_timeout_minutes()
     }
 
     pub fn start(store: &Store, id: &x25519::Identity) -> Result<()> {

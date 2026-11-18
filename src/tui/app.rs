@@ -737,6 +737,14 @@ pub struct App {
     actions: VecDeque<ActionReq>,
     action_running: bool,
     last_fetch: Option<std::time::Instant>,
+    /// The preferences in effect (the last good ones while the file is broken).
+    pub prefs: crate::prefs::Prefs,
+    /// The action table with the preferences' remaps.
+    pub keymap: actions::Keymap,
+    /// The theme's colours with the preferences' overrides (not drawn with yet).
+    pub palette: super::theme::Palette,
+    /// Change marker of the preferences file last loaded.
+    prefs_stamp: crate::prefs::Stamp,
 }
 
 impl App {
@@ -797,7 +805,69 @@ impl App {
             refused_paths: Arc::default(),
             action_running: false,
             last_fetch: None,
+            prefs: crate::prefs::Prefs::default(),
+            keymap: actions::Keymap::default(),
+            palette: super::theme::Palette::of(crate::prefs::Theme::Dark),
+            prefs_stamp: None,
         }
+        .with_prefs()
+    }
+
+    /// Load the preferences and the keymap; problems go to the message line.
+    fn with_prefs(mut self) -> Self {
+        let path = self.store.dirs.preferences();
+        self.prefs_stamp = crate::prefs::stamp(&path);
+        let prefs = crate::prefs::Prefs::load_path(&path);
+        self.apply_prefs(prefs);
+        self
+    }
+
+    /// Re-read the preferences when the file changed since the last load. A
+    /// broken file keeps the preferences in effect.
+    pub fn reload_prefs(&mut self) {
+        let path = self.store.dirs.preferences();
+        let stamp = crate::prefs::stamp(&path);
+        if stamp == self.prefs_stamp {
+            return;
+        }
+        self.prefs_stamp = stamp;
+        let prefs = crate::prefs::Prefs::load_path(&path);
+        if prefs.broken {
+            let why = prefs
+                .problems
+                .first()
+                .map_or(String::new(), |p| p.problem.clone());
+            self.message = Some(format!(
+                "Preferences not reloaded: {} {why}; keeping the last good ones",
+                crate::paths::tilde(&self.store.dirs.home, &path)
+            ));
+            return;
+        }
+        self.apply_prefs(prefs);
+        if self.message.is_none() {
+            self.message = Some("Preferences reloaded".into());
+        }
+    }
+
+    fn apply_prefs(&mut self, prefs: crate::prefs::Prefs) {
+        let (keymap, keys) = super::keymap::effective(&prefs);
+        let problems: Vec<String> = prefs
+            .problems
+            .iter()
+            .chain(&keys)
+            .map(ToString::to_string)
+            .collect();
+        self.message = match problems.as_slice() {
+            [] => None,
+            [one] => Some(format!("Preferences: {one}")),
+            [first, rest @ ..] => Some(format!(
+                "Preferences: {first} (and {} more: dw doctor)",
+                rest.len()
+            )),
+        };
+        self.palette = super::theme::Palette::from_prefs(&prefs);
+        self.prefs = prefs;
+        self.keymap = keymap;
     }
 
     /// Actions queued or running.
@@ -818,7 +888,9 @@ impl App {
         self.refresh_tracking();
         self.refresh_hide();
         self.reload_listing(None);
-        self.background_fetch();
+        if self.prefs.fetch_interval_minutes() > 0 {
+            self.background_fetch();
+        }
         self.refresh_commits();
     }
 
@@ -976,7 +1048,13 @@ impl App {
             Event::Job(done) => self.handle_job(done),
             Event::Tick if self.onboarding.is_some() => {}
             Event::Tick => {
-                if self.last_fetch.is_none_or(|t| t.elapsed() >= FETCH_EVERY) {
+                self.reload_prefs();
+                let every = self.prefs.fetch_interval_minutes() * 60;
+                if every > 0
+                    && self
+                        .last_fetch
+                        .is_none_or(|t| t.elapsed().as_secs() >= every)
+                {
                     self.background_fetch();
                 }
                 self.refresh_status();
@@ -1974,7 +2052,7 @@ impl App {
         if self.onboarding.is_some() {
             return self.onboarding_key(key);
         }
-        match actions::resolve(self.scope(), &key) {
+        match self.keymap.resolve(self.scope(), &key) {
             Some((scope, act)) => {
                 self.act(scope, act);
             }
@@ -2161,7 +2239,7 @@ impl App {
         let Some(m) = &mut self.menu else {
             return false;
         };
-        let n = actions::menu(m.scope).len();
+        let n = self.keymap.menu(m.scope).len();
         match act {
             Act::Close => self.menu = None,
             Act::Down => m.cursor = (m.cursor + 1).min(n.saturating_sub(1)),
@@ -2169,8 +2247,8 @@ impl App {
             Act::Run => {
                 let (scope, cursor) = (m.scope, m.cursor);
                 self.menu = None;
-                if let Some(a) = actions::menu(scope).get(cursor) {
-                    self.act(scope, a.act);
+                if let Some(act) = self.keymap.menu(scope).get(cursor).map(|a| a.act) {
+                    self.act(scope, act);
                 }
             }
             _ => return false,
@@ -3301,9 +3379,6 @@ fn done_message(verb: &str, d: &changes::Done) -> String {
     m
 }
 
-/// How often the background fetch repeats (the preference comes later).
-const FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
-
 fn tab_of(s: State) -> usize {
     match s {
         State::Local | State::New => 0,
@@ -4431,7 +4506,8 @@ mod tests {
             }
             let rows = screen(&mut a, w, h);
             // The help box ends above the footer: its last inner row is h - 3.
-            let lines = crate::tui::ui::help_lines(a.base_scope(), usize::from(w - 4 - 2));
+            let lines =
+                crate::tui::ui::help_lines(&a.keymap, a.base_scope(), usize::from(w - 4 - 2));
             let want = lines.last().unwrap().to_string();
             let last = &rows[usize::from(h) - 3];
             assert!(last.contains(want.trim()), "{w}×{h}:\n{}", rows.join("\n"));

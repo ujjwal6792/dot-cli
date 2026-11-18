@@ -780,11 +780,7 @@ impl EditSession {
 
     /// The editor command: `$VISUAL` / `$EDITOR`, with nvim in diff mode.
     pub fn command(&self, store: &Store) -> std::process::Command {
-        let editor = ["VISUAL", "EDITOR"]
-            .iter()
-            .find_map(|k| store.env().get(OsStr::new(k)).filter(|v| !v.is_empty()))
-            .cloned()
-            .unwrap_or_else(|| "vi".into());
+        let editor = crate::prefs::editor(store);
         let name = Path::new(&editor)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

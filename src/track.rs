@@ -566,6 +566,7 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
         | Action::MachineRetire { .. } => {
             g.repo.extend(crate::machines::guard(store, action)?);
         }
+        Action::SettingSet { .. } => g.repo.extend(crate::settings::guard(store, action)),
     }
     Ok(g)
 }
@@ -591,6 +592,7 @@ fn describe_key(home_side: bool, key: &str) -> String {
         Some(("data", _)) => "the assignment and variant data".to_string(),
         Some(("rule", p)) => format!("the hide rule `{p}`"),
         Some(("remote", p)) => format!("the remote {p}"),
+        Some(("setting", p)) => format!("the setting {p}"),
         Some(("head", _)) => "the repository's latest commit".to_string(),
         Some(("branch", _)) => "the current branch".to_string(),
         _ => key.to_string(),
@@ -1826,6 +1828,10 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
             let staged = verify_and_stage(store, &expected, &[])?;
             crate::detect::prune(store)?;
             Ok(staged)
+        }
+        Action::SettingSet { .. } => {
+            let expected = crate::settings::exec(store, &item.action)?;
+            verify_and_stage(store, &expected, &[])
         }
         Action::Assign { .. }
         | Action::MachineAdd { .. }

@@ -1,8 +1,12 @@
 //! The action table (spec §10, R5, R6): every key of every panel, screen and
 //! dialog with its action name and one line of help. Keys reach the handlers in
 //! `app.rs` only through this table, footers, help and the `x` menu are made
-//! from it, and preferences will remap keys by these names (T14), so the names
-//! stay stable.
+//! from it, and preferences remap keys by these names (T14, `keymap.rs`), so
+//! the names stay stable. The TUI uses a [`Keymap`]: this table with the
+//! preferences' remaps applied.
+
+use std::borrow::Cow;
+use std::sync::LazyLock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -220,10 +224,10 @@ pub enum Show {
     Help,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Action {
     pub act: Act,
-    pub keys: &'static [Key],
+    pub keys: Cow<'static, [Key]>,
     pub name: &'static str,
     pub help: &'static str,
     pub show: Show,
@@ -233,7 +237,7 @@ macro_rules! a {
     ($act:expr, $keys:expr, $name:expr, $help:expr, $show:expr $(,)?) => {
         Action {
             act: $act,
-            keys: $keys,
+            keys: Cow::Borrowed($keys),
             name: $name,
             help: $help,
             show: $show,
@@ -305,6 +309,43 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Position in [`Scope::ALL`].
+    pub fn index(self) -> usize {
+        Scope::ALL
+            .iter()
+            .position(|s| *s == self)
+            .expect("every scope is in ALL")
+    }
+
+    /// The scope's name in preferences (`[keys.changes_local]`).
+    pub fn id(self) -> String {
+        let mut id = String::new();
+        for c in format!("{self:?}").chars() {
+            if c.is_ascii_uppercase() && !id.is_empty() {
+                id.push('_');
+            }
+            id.push(c.to_ascii_lowercase());
+        }
+        id
+    }
+
+    /// A text field: unbound characters are typed into it, so its character
+    /// keys cannot be remapped.
+    pub fn is_text_input(self) -> bool {
+        matches!(
+            self,
+            Scope::ValueInput
+                | Scope::Filter
+                | Scope::Commit
+                | Scope::SyncUnlock
+                | Scope::NewBranch
+                | Scope::RemoteName
+                | Scope::RemoteUrl
+                | Scope::WirePath
+                | Scope::OnboardInput
+        )
+    }
+
     pub const ALL: [Scope; 55] = [
         Scope::Global,
         Scope::Status,
@@ -2296,16 +2337,158 @@ const STAGING_BACK: Action = a!(
     F,
 );
 
-/// The action a key runs in a scope, with the scope whose table bound it:
-/// panels fall back to the global keys.
-pub fn resolve(scope: Scope, key: &KeyEvent) -> Option<(Scope, Act)> {
-    let find = |s: Scope| {
-        table(s)
+/// The action table with the keys in effect: the built-in [`table`] with the
+/// preferences' remaps applied (`keymap::effective`). Lookups, footers, help
+/// and the `x` menu all come from it.
+#[derive(Debug, Clone)]
+pub struct Keymap {
+    /// One table per scope, in [`Scope::ALL`] order.
+    tables: Vec<Vec<Action>>,
+}
+
+static BUILTIN: LazyLock<Keymap> = LazyLock::new(Keymap::builtin);
+
+impl Default for Keymap {
+    fn default() -> Self {
+        BUILTIN.clone()
+    }
+}
+
+impl Keymap {
+    pub fn builtin() -> Self {
+        Self {
+            tables: Scope::ALL.iter().map(|s| table(*s).to_vec()).collect(),
+        }
+    }
+
+    pub fn table(&self, scope: Scope) -> &[Action] {
+        &self.tables[scope.index()]
+    }
+
+    /// Bind `keys` to the action at `index` of `scope`'s table.
+    pub fn set_keys(&mut self, scope: Scope, index: usize, keys: Vec<Key>) {
+        self.tables[scope.index()][index].keys = Cow::Owned(keys);
+    }
+
+    /// The action a key runs in a scope, with the scope whose table bound it:
+    /// panels fall back to the global keys.
+    pub fn resolve(&self, scope: Scope, key: &KeyEvent) -> Option<(Scope, Act)> {
+        let find = |s: Scope| {
+            self.table(s)
+                .iter()
+                .find(|a| a.keys.iter().any(|k| k.matches(key)))
+                .map(|a| (s, a.act))
+        };
+        find(scope).or_else(|| scope.is_panel().then(|| find(Scope::Global)).flatten())
+    }
+
+    /// The actions the `x` menu offers in a scope.
+    pub fn menu(&self, scope: Scope) -> Vec<&Action> {
+        self.table(scope)
             .iter()
-            .find(|a| a.keys.iter().any(|k| k.matches(key)))
-            .map(|a| (s, a.act))
-    };
-    find(scope).or_else(|| scope.is_panel().then(|| find(Scope::Global)).flatten())
+            .filter(|a| a.show != Show::Help)
+            .collect()
+    }
+
+    /// `key name` entries, most useful first, ending with `? help` in panels and
+    /// screens; whole entries are dropped until the line fits `width` (R6).
+    pub fn footer(&self, scope: Scope, width: usize) -> String {
+        let mut tail: Vec<String> = Vec::new();
+        if scope.is_panel() {
+            tail.push(format!("{} menu", self.key_of(Scope::Global, Act::Menu)));
+        }
+        if scope.is_panel() || scope.is_screen() {
+            let help = if scope.is_panel() {
+                self.key_of(Scope::Global, Act::Help)
+            } else {
+                self.key_of(scope, Act::Help)
+            };
+            tail.push(format!("{help} help"));
+        }
+        let mut entries: Vec<String> = self
+            .table(scope)
+            .iter()
+            .filter(|a| a.show == Show::Footer)
+            .map(|a| format!("{} {}", key_label(a), a.name))
+            .collect();
+        let line = |e: &[String], tail: &[String]| format!(" {}", [e, tail].concat().join(" · "));
+        while !entries.is_empty() && line(&entries, &tail).chars().count() > width {
+            entries.pop();
+        }
+        if line(&entries, &tail).chars().count() > width && tail.len() > 1 {
+            tail.remove(0);
+        }
+        line(&entries, &tail)
+    }
+
+    /// The first key of `act` in `scope` (`?` for help when the scope has none).
+    fn key_of(&self, scope: Scope, act: Act) -> String {
+        self.table(scope)
+            .iter()
+            .chain(self.table(Scope::Global))
+            .find(|a| a.act == act)
+            .map_or_else(|| "?".into(), |a| a.keys[0].label())
+    }
+
+    /// Help lines: the scope's group first, then the global keys, then every
+    /// other panel and screen. Each entry is (key column, text).
+    pub fn help(&self, first: Scope) -> Vec<(String, Vec<(String, String)>)> {
+        const ORDER: [Scope; 21] = [
+            Scope::Status,
+            Scope::Files,
+            Scope::ChangesLocal,
+            Scope::ChangesStaged,
+            Scope::ChangesIncoming,
+            Scope::ChangesConflicts,
+            Scope::Commits,
+            Scope::CommitFiles,
+            Scope::CommitDiff,
+            Scope::Branches,
+            Scope::Remotes,
+            Scope::Stash,
+            Scope::Machines,
+            Scope::Pending,
+            Scope::Values,
+            Scope::ValueInput,
+            Scope::Conflict,
+            Scope::ConflictConfirm,
+            Scope::Staging,
+            Scope::Unstaging,
+            Scope::Log,
+        ];
+        let mut scopes = vec![first];
+        if first != Scope::Global {
+            scopes.push(Scope::Global);
+        }
+        scopes.extend(
+            ORDER
+                .iter()
+                .filter(|s| !scopes.contains(s))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        scopes
+            .into_iter()
+            .map(|s| {
+                let rows = self
+                    .table(s)
+                    .iter()
+                    .map(|a| (all_keys(a), format!("{}: {}", a.name, a.help)))
+                    .collect();
+                (s.title().to_string(), rows)
+            })
+            .collect()
+    }
+}
+
+/// [`Keymap::resolve`] with the built-in keys.
+pub fn resolve(scope: Scope, key: &KeyEvent) -> Option<(Scope, Act)> {
+    BUILTIN.resolve(scope, key)
+}
+
+/// [`Keymap::footer`] with the built-in keys.
+pub fn footer(scope: Scope, width: usize) -> String {
+    BUILTIN.footer(scope, width)
 }
 
 /// The key shown for an action: the first key, and Enter or Esc when they
@@ -2330,88 +2513,6 @@ pub fn all_keys(action: &Action) -> String {
         .join(" / ")
 }
 
-/// The actions the `x` menu offers in a scope.
-pub fn menu(scope: Scope) -> Vec<&'static Action> {
-    table(scope)
-        .iter()
-        .filter(|a| a.show != Show::Help)
-        .collect()
-}
-
-/// `key name` entries, most useful first, ending with `? help` in panels and
-/// screens; whole entries are dropped until the line fits `width` (R6).
-pub fn footer(scope: Scope, width: usize) -> String {
-    let mut tail: Vec<String> = Vec::new();
-    if scope.is_panel() {
-        tail.push("x menu".into());
-    }
-    if scope.is_panel() || scope.is_screen() {
-        tail.push("? help".into());
-    }
-    let mut entries: Vec<String> = table(scope)
-        .iter()
-        .filter(|a| a.show == Show::Footer)
-        .map(|a| format!("{} {}", key_label(a), a.name))
-        .collect();
-    let line = |e: &[String], tail: &[String]| format!(" {}", [e, tail].concat().join(" · "));
-    while !entries.is_empty() && line(&entries, &tail).chars().count() > width {
-        entries.pop();
-    }
-    if line(&entries, &tail).chars().count() > width && tail.len() > 1 {
-        tail.remove(0);
-    }
-    line(&entries, &tail)
-}
-
-/// Help lines: the scope's group first, then the global keys, then every
-/// other panel and screen. Each entry is (key column, text).
-pub fn help(first: Scope) -> Vec<(String, Vec<(String, String)>)> {
-    const ORDER: [Scope; 21] = [
-        Scope::Status,
-        Scope::Files,
-        Scope::ChangesLocal,
-        Scope::ChangesStaged,
-        Scope::ChangesIncoming,
-        Scope::ChangesConflicts,
-        Scope::Commits,
-        Scope::CommitFiles,
-        Scope::CommitDiff,
-        Scope::Branches,
-        Scope::Remotes,
-        Scope::Stash,
-        Scope::Machines,
-        Scope::Pending,
-        Scope::Values,
-        Scope::ValueInput,
-        Scope::Conflict,
-        Scope::ConflictConfirm,
-        Scope::Staging,
-        Scope::Unstaging,
-        Scope::Log,
-    ];
-    let mut scopes = vec![first];
-    if first != Scope::Global {
-        scopes.push(Scope::Global);
-    }
-    scopes.extend(
-        ORDER
-            .iter()
-            .filter(|s| !scopes.contains(s))
-            .copied()
-            .collect::<Vec<_>>(),
-    );
-    scopes
-        .into_iter()
-        .map(|s| {
-            let rows = table(s)
-                .iter()
-                .map(|a| (all_keys(a), format!("{}: {}", a.name, a.help)))
-                .collect();
-            (s.title().to_string(), rows)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2422,7 +2523,7 @@ mod tests {
         for s in Scope::ALL {
             let mut seen = Vec::new();
             for a in table(s) {
-                for k in a.keys {
+                for k in a.keys.iter() {
                     assert!(!seen.contains(k), "{s:?}: {} bound twice", k.label());
                     seen.push(*k);
                 }
