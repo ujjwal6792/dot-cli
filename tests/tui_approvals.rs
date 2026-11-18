@@ -192,6 +192,12 @@ fn the_humans_own_item_is_checked_the_agents_request_is_not_and_the_keys_end_the
     fs::write(t.home.join(".b"), "b\n").unwrap();
     t.dw_ok(&["track", ".b"]);
     let mut tui = Tui::open(t);
+    let pane = tui.screen().join("\n");
+    assert!(pane.contains("#1 fable: Push main to origin"), "{pane}");
+    assert!(
+        !pane.contains("(requested by fable)"),
+        "the pane names the requester once:\n{pane}"
+    );
     tui.press(KeyCode::Char('W'));
     let lines = tui.screen();
     let text = lines.join("\n");

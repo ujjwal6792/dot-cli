@@ -365,8 +365,8 @@ fn the_footer_fits_100_columns() {
     let mut tui = open(initialised());
     let screen = tui.screen();
     let last = screen.lines().last().unwrap();
-    assert!(last.contains("? help") && last.contains("q quit"), "{last}");
-    assert!(last.ends_with("r refresh"), "cut off: {last}");
+    assert!(last.starts_with(" Space track"), "{last}");
+    assert!(last.ends_with("? help"), "cut off: {last}");
 }
 
 #[test]
@@ -559,8 +559,10 @@ fn enter_on_a_commit_drills_into_its_files_and_the_diff_scrolls() {
     tui.press('j');
     assert_eq!(tui.app.main_scroll, 2);
     assert_eq!(tui.app.commit_selected, commit);
+    let page = tui.app.main_page - 1;
+    assert!(page > 1, "a page is the height of the main view");
     tui.press_key(KeyCode::PageDown);
-    assert_eq!(tui.app.main_scroll, 12);
+    assert_eq!(tui.app.main_scroll, 2 + page);
     tui.app
         .handle_event(Event::Input(TermEvent::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollDown,
@@ -568,7 +570,11 @@ fn enter_on_a_commit_drills_into_its_files_and_the_diff_scrolls() {
             row: 5,
             modifiers: KeyModifiers::NONE,
         })));
-    assert_eq!(tui.app.main_scroll, 15, "the wheel scrolls the main view");
+    assert_eq!(
+        tui.app.main_scroll,
+        5 + page,
+        "the wheel scrolls the main view"
+    );
 
     tui.press_key(KeyCode::Esc);
     assert_eq!(tui.app.commit_level, 1);
@@ -789,7 +795,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
         ["Track ~/.b"],
         "the unchecked item stays"
     );
-    tui.press('x'); // any key closes the result
+    tui.press_key(KeyCode::Enter); // Enter closes the result
     assert!(tui.app.dialog.is_none());
     let screen = tui.screen();
     assert!(
@@ -875,12 +881,20 @@ fn help_lists_the_new_keys() {
     for needle in [
         "Space",
         "range selection",
-        "hide (or un-hide) the path",
-        "drop the selected pending item",
-        "review and apply",
+        "Hide (or un-hide) the selected path",
+        "Review the pending list and apply",
     ] {
         assert!(screen.contains(needle), "{needle}:\n{screen}");
     }
+    // The focused panel's group comes first.
+    tui.press_key(KeyCode::Esc);
+    tui.press('0');
+    tui.press('?');
+    let screen = tui.screen_at(100, 40);
+    assert!(
+        screen.contains("Drop the selected pending item"),
+        "{screen}"
+    );
 }
 
 // ---- off the event loop, and alongside the CLI -------------------------------------------------
@@ -1042,7 +1056,7 @@ fn i_hides_a_path_through_a_pending_item_and_the_list_updates_after_it_is_applie
     let hide = fs::read_to_string(tui.t.dirs().repo().join("hide")).unwrap();
     assert!(hide.lines().any(|l| l == "/Projects/"), "{hide}");
     assert_eq!(git_status(&tui.t), "M  hide");
-    tui.press_key(KeyCode::Char('x')); // close the result
+    tui.press_key(KeyCode::Enter); // close the result
     tui.press('2');
     let screen = tui.screen();
     assert!(
