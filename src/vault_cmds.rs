@@ -24,16 +24,47 @@ pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
     if vault::exists(store) {
         return Err(crate::track::refuse("the vault already exists".into()));
     }
+    use std::io::IsTerminal;
+    let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if tty {
+        println!(
+            "The passphrase protects the secrets in the vault; every machine needs it to unlock them."
+        );
+    }
     let pass = vault::read_new_passphrase(store, "New vault passphrase")?;
     let code = vault::init(store, &pass)?;
+    let next = crate::next::Step::new(store, "dw sync", false);
     if json {
-        print_json(&json!({"vault": "unlocked", "recovery_code": code}))?;
+        print_json(&json!({"vault": "unlocked", "recovery_code": code, "next": [next]}))?;
     } else {
-        println!("Vault created and unlocked (changes are staged; commit them).");
         println!("Recovery code (shown once; store it somewhere safe, offline):");
         println!("  {code}");
+        if tty {
+            confirm_saved()?;
+        }
+        println!("Vault created and unlocked; its files are staged.");
+        next.print(store);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Wait until the human types "I saved it" (spec §10 onboarding wording).
+fn confirm_saved() -> Result<()> {
+    use std::io::{BufRead, Write};
+    loop {
+        print!("Type \"I saved it\" once the recovery code is stored: ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            return Err(crate::track::refuse(
+                "the recovery code was not confirmed; the vault was created, but the code is not shown again"
+                    .into(),
+            ));
+        }
+        if line.trim().eq_ignore_ascii_case("i saved it") {
+            return Ok(());
+        }
+    }
 }
 
 pub fn unlock(store: &Store, json: bool) -> Result<ExitCode> {

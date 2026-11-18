@@ -21,7 +21,10 @@ pub fn require_initialised(store: &Store) -> Result<()> {
     if !store.is_initialised() {
         return Err(DwError::usage(match store.dirs.repo_elsewhere() {
             Some(why) => format!("not initialised here: {why}"),
-            None => "not initialised; run `dw init` or `dw clone <url>` first".into(),
+            None => "not initialised; start with `dw init` (a new backup), `dw clone URL` \
+                     (restore from a remote) or `dw init`, then `dw import --bare DIR` \
+                     (an existing bare repository)"
+                .into(),
         })
         .into());
     }
@@ -224,6 +227,8 @@ fn print_json_with(v: serde_json::Value, extra: Option<&serde_json::Value>) -> R
 struct Extras<'a> {
     json: Option<&'a serde_json::Value>,
     brief: bool,
+    /// After staging, name the next step toward a backup (track, import).
+    toward_backup: bool,
 }
 
 fn submit_with(
@@ -235,7 +240,11 @@ fn submit_with(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
-    let Extras { json: extra, brief } = extras;
+    let Extras {
+        json: extra,
+        brief,
+        toward_backup,
+    } = extras;
     let skipped_out = |skipped: &[track::Skipped]| {
         if brief {
             print_skipped_brief(store, skipped);
@@ -279,8 +288,17 @@ fn submit_with(
     }
     if apply {
         let results = track::apply_now(store, &items)?;
+        let staged = results
+            .iter()
+            .any(|r| r.status == Outcome::Applied && !r.staged.is_empty());
+        let next = (toward_backup && staged).then(|| crate::next::after_staging(store));
         if json {
-            print_json(json!({"dry_run": false, "applied": results, "skipped": skipped}))?;
+            print_json(json!({
+                "dry_run": false,
+                "applied": results,
+                "skipped": skipped,
+                "next": crate::next::Step::json(next.as_ref()),
+            }))?;
         } else {
             if brief {
                 let (done, rest): (Vec<_>, Vec<_>) = results
@@ -304,6 +322,9 @@ fn submit_with(
                 print_results(&results);
             }
             skipped_out(skipped);
+            if let Some(n) = &next {
+                n.print(store);
+            }
         }
         return Ok(results_exit(&results));
     }
@@ -313,12 +334,26 @@ fn submit_with(
     let ctx = Ctx::load(store)?;
     let stale = track::stale_checker(store, &ctx);
     let added = pending::add(store, &lock, items, &stale)?;
+    drop(lock);
+    let own: Vec<u64> = added
+        .iter()
+        .filter(|a| !a.item.action.needs_approval())
+        .filter_map(|a| a.item.id)
+        .collect();
+    let next = crate::next::pending_apply(store, &own);
     if json {
-        print_json(json!({"dry_run": false, "added": added, "skipped": skipped}))?;
+        print_json(json!({
+            "dry_run": false,
+            "added": added,
+            "skipped": skipped,
+            "next": crate::next::Step::json(next.as_ref()),
+        }))?;
     } else if brief {
         println!("Added {} pending item(s).", added.len());
         skipped_out(skipped);
-        println!("Review with `dw pending list`, apply with `dw pending apply --all`.");
+        if let Some(n) = &next {
+            n.print(store);
+        }
     } else {
         for a in &added {
             println!(
@@ -347,7 +382,9 @@ fn submit_with(
             .map(|i| i.to_string())
             .collect();
         if waiting.is_empty() {
-            println!("Review with `dw pending show <id>`, apply with `dw pending apply --all`.");
+            if let Some(n) = &next {
+                n.print(store);
+            }
         } else {
             let command = format!("dw approve {}", waiting.join(" "));
             println!("next: {}", for_actor(store, &command));
@@ -364,10 +401,41 @@ pub fn track_cmd(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
+    use std::io::IsTerminal;
     require_initialised(store)?;
     let requester = pending::requester(store);
     let planned = track::plan_paths(store, plan, paths, &cwd()?, &requester)?;
-    submit_skipping(store, planned.items, &planned.skipped, apply, dry_run, json)
+    let extras = || Extras {
+        toward_backup: plan == Plan::Track,
+        ..Extras::default()
+    };
+    // A human tracking in a terminal sees the preview and applies at once (spec §8).
+    let ask = plan == Plan::Track
+        && !apply
+        && !dry_run
+        && !json
+        && !planned.items.is_empty()
+        && changes::agent(store).is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    if !ask {
+        return submit_with(
+            store,
+            planned.items,
+            &planned.skipped,
+            extras(),
+            apply,
+            dry_run,
+            json,
+        );
+    }
+    for i in &planned.items {
+        println!("{}", i.summary);
+        i.render().lines().skip(1).for_each(|l| println!("{l}"));
+    }
+    print_skipped(&planned.skipped);
+    let now = approve::ask("Apply now?", true, false)? == approve::Answer::Yes;
+    submit_with(store, planned.items, &[], extras(), now, false, false)
 }
 
 pub fn import_cmd(
@@ -378,6 +446,11 @@ pub fn import_cmd(
     json: bool,
     verbose: bool,
 ) -> Result<ExitCode> {
+    if !store.is_initialised() && store.dirs.repo_elsewhere().is_none() {
+        return Err(
+            DwError::usage("not initialised; run `dw init`, then this import again").into(),
+        );
+    }
     require_initialised(store)?;
     let requester = pending::requester(store);
     let p = crate::import::plan(store, from, &cwd()?, &requester)?;
@@ -449,6 +522,7 @@ pub fn import_cmd(
         Extras {
             json: Some(&extra),
             brief,
+            toward_backup: true,
         },
         apply,
         dry_run,
@@ -1091,12 +1165,26 @@ pub fn resolve_cmd(
     use crate::conflicts::{self, How};
     use std::io::IsTerminal;
     require_initialised(store)?;
-    if take.is_none() && !merge {
-        return Err(changes_refuse(
-            "choose --take local, --take incoming or --merge",
-        ));
-    }
     let agent = changes::agent(store);
+    let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let (take, merge) = if take.is_none() && !merge {
+        if dry_run || agent.is_some() || !tty {
+            return Err(DwError::usage(
+                "choose --take local, --take incoming or --merge (in a terminal `dw resolve` asks)",
+            )
+            .into());
+        }
+        let shown = match conflicts::find_merge_path(store, path)? {
+            Some(p) => p,
+            None => track::resolve_home_path(store, path, &cwd()?)?.rel,
+        };
+        match ask_resolution(store, &shown)? {
+            Some(choice) => choice,
+            None => return Err(anyhow::anyhow!("cancelled; nothing was changed")),
+        }
+    } else {
+        (take, merge)
+    };
     let requester = agent.clone().unwrap_or_else(|| "human".into());
     let merge_path = match conflicts::find_merge_path(store, path)? {
         Some(p) => Some(p),
@@ -1254,6 +1342,56 @@ fn resolve_merge_cmd(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Show both sides of the conflict at `rel` and ask which to take (F14):
+/// `--take` or `--merge` as `(take, merge)`, `None` to quit.
+fn ask_resolution(store: &Store, rel: &str) -> Result<Option<(Option<&'static str>, bool)>> {
+    use crate::conflicts;
+    use std::io::{BufRead, Write};
+    let shown = if conflicts::is_merge_path(store, rel)? {
+        rel.to_string()
+    } else {
+        track::tilde(rel)
+    };
+    match conflicts::load(store, rel) {
+        Ok(l) => {
+            println!(
+                "{shown} changed here and in an incoming commit: {}",
+                l.describe()
+            );
+            let side = |title: &str, mark: char, lines: &[String]| {
+                println!("  {title}:");
+                for line in lines.iter().take(LIST_CAP) {
+                    println!("    {mark} {}", conflicts::masked(store, line));
+                }
+                if lines.len() > LIST_CAP {
+                    println!("    … and {} more line(s)", lines.len() - LIST_CAP);
+                }
+            };
+            for (n, h) in conflicts::hunks(&l.chunks).iter().enumerate().take(3) {
+                println!("hunk {}:", n + 1);
+                side("local (this machine)", '-', &h.local);
+                side("incoming", '+', &h.incoming);
+            }
+        }
+        Err(e) => println!("{shown}: {e:#}"),
+    }
+    loop {
+        print!("Take [l]ocal, [i]ncoming, [m]erge in the editor, or [q]uit? ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        match line.trim() {
+            "l" | "local" => return Ok(Some((Some("local"), false))),
+            "i" | "incoming" => return Ok(Some((Some("incoming"), false))),
+            "m" | "merge" => return Ok(Some((None, true))),
+            "q" | "quit" => return Ok(None),
+            _ => {}
+        }
+    }
 }
 
 fn changes_refuse(msg: &str) -> anyhow::Error {
@@ -1583,16 +1721,30 @@ pub fn remote_add(
         let lock = store.lock()?;
         let warning = remote::add_locked(store, name, url, Some(&remote::ask_tty))?;
         let removed = remote::forget_added(store, &lock, name, url);
+        let next = crate::next::Step::new(
+            store,
+            if name == "origin" || remote::names(store).unwrap_or_default().len() == 1 {
+                "dw sync".to_string()
+            } else {
+                format!("dw sync --remote {name}")
+            },
+            false,
+        );
         if json {
-            print_json(
-                &json!({"added": name, "url": url, "warning": warning, "pending_removed": removed}),
-            )?;
+            print_json(&json!({
+                "added": name,
+                "url": url,
+                "warning": warning,
+                "pending_removed": removed,
+                "next": [next],
+            }))?;
         } else {
             println!("Added remote {name} ({url})");
             if let Some(w) = warning {
                 println!("warning: {w}");
             }
             removed.iter().for_each(|l| println!("{l}"));
+            next.print(store);
         }
         Ok(ExitCode::SUCCESS)
     })
@@ -2212,10 +2364,10 @@ pub fn sync_cmd(
         plan.lines().iter().for_each(|l| println!("{l}"));
     }
     loop {
-        // A known stop with nothing to apply first needs no question: it stops at once.
+        // A known stop with nothing to apply first, or a plan that writes nothing,
+        // needs no question (R3).
         let work = !plan.apply.is_empty()
-            || (plan.stop.is_none()
-                && (plan.remote.is_none() || plan.message.is_some() || plan.push_commits > 0));
+            || (plan.stop.is_none() && (plan.message.is_some() || plan.push_commits > 0));
         if !tty || yes || agent || !work {
             break;
         }

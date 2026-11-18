@@ -69,6 +69,8 @@ pub struct Status {
     pub templates_outdated: bool,
     /// Last push from this machine and the unbacked changes (spec §6).
     pub backup: Option<crate::backup::Backup>,
+    /// At most three next commands, most urgent first (R1, R9).
+    pub next: Vec<crate::next::Step>,
 }
 
 fn trimmed(store: &Store, args: &[&str], cancel: Option<&CancelToken>) -> Option<String> {
@@ -148,6 +150,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             vault_locked_files: Vec::new(),
             templates_outdated: false,
             backup: None,
+            next: Vec::new(),
         });
     }
     let machine = store.local_machine_name()?.map(|name| {
@@ -182,7 +185,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         .map_or((None, None), |(a, b)| (Some(a), Some(b))),
         None => (None, None),
     };
-    let remotes = store
+    let remotes: Vec<String> = store
         .git_cancellable(&["remote"], cancel)?
         .stdout
         .lines()
@@ -227,7 +230,35 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         }
         None => Vec::new(),
     };
-    let backup = crate::backup::collect(store, &changes, upstream.as_deref(), cancel);
+    let mut backup = crate::backup::collect(store, &changes, upstream.as_deref(), cancel);
+    let nothing_tracked = !merging && tracked.files.is_empty() && tracked.folders.is_empty();
+    if nothing_tracked {
+        // The repository's own first commits are no backup worth warning about (F2).
+        backup.summary = None;
+        backup.warning = false;
+    }
+    let own: Vec<u64> = list
+        .items
+        .iter()
+        .filter(|i| !i.action.needs_approval())
+        .filter_map(|i| i.id)
+        .collect();
+    let vault_locked_files: Vec<String> = crate::values::locked_files(store)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let next = next_steps(
+        store,
+        &Facts {
+            changes: &changes,
+            waiting: !waiting.is_empty(),
+            vault_locked: !vault_locked_files.is_empty(),
+            own: &own,
+            nothing_tracked,
+            no_remote: remotes.is_empty(),
+            unbacked: backup.unbacked > 0,
+        },
+    );
     Ok(Status {
         initialised: true,
         repo_path,
@@ -252,12 +283,52 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         value_changes,
         templates_outdated: crate::templates::needs_upgrade(&store.repo()),
         vault: vault_status(store),
-        vault_locked_files: crate::values::locked_files(store)
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
+        vault_locked_files,
         backup: Some(backup),
+        next,
     })
+}
+
+struct Facts<'a> {
+    changes: &'a [crate::changes::Change],
+    waiting: bool,
+    vault_locked: bool,
+    own: &'a [u64],
+    nothing_tracked: bool,
+    no_remote: bool,
+    unbacked: bool,
+}
+
+/// The `Next:` block: at most three commands, most urgent first.
+fn next_steps(store: &Store, f: &Facts) -> Vec<crate::next::Step> {
+    use crate::changes::State;
+    use crate::next::{self, Step};
+    let mut out = Vec::new();
+    if let Some(c) = f.changes.iter().find(|c| c.state == State::Conflict) {
+        let path = if c.kind == "repo" || c.kind == "merge" {
+            c.path.clone()
+        } else {
+            format!("~/{}", c.path)
+        };
+        out.push(Step::new(store, format!("dw resolve {path}"), true));
+    }
+    if f.waiting {
+        out.push(Step::new(store, "dw approve", true));
+    }
+    if f.vault_locked {
+        out.push(Step::new(store, "dw vault unlock", true));
+    }
+    out.extend(next::pending_apply(store, f.own));
+    if f.nothing_tracked && f.own.is_empty() {
+        out.push(next::first_track(store));
+    }
+    if f.no_remote {
+        out.push(next::add_remote(store));
+    } else if f.unbacked || f.changes.iter().any(|c| c.state == State::Incoming) {
+        out.push(Step::new(store, "dw sync", false));
+    }
+    out.truncate(3);
+    out
 }
 
 impl Status {
@@ -397,6 +468,12 @@ impl Status {
         }
         s.push_str(&format!("Vault:      {}\n", self.vault.label()));
         s.push_str(&format!("Repository: {}\n", self.repo_path));
+        if !self.next.is_empty() {
+            s.push_str("Next:\n");
+            for n in &self.next {
+                s.push_str(&format!("  {}\n", n.hint(agent)));
+            }
+        }
         s
     }
 }

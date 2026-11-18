@@ -138,7 +138,11 @@ fn take_local_stages_the_local_file_and_clears_the_conflict() {
         "a file that is not a conflict is refused: {}",
         r.all()
     );
-    assert_eq!(dw(&b, &["resolve", ".a"]).code, 1, "a choice is required");
+    assert_eq!(
+        dw(&b, &["resolve", ".a"]).code,
+        2,
+        "without a terminal a choice is required"
+    );
 
     let r = dw(&b, &["resolve", ".a", "--take", "local"]);
     assert_eq!(r.code, 0, "{}", r.all());
@@ -153,6 +157,19 @@ fn take_local_stages_the_local_file_and_clears_the_conflict() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn in_a_terminal_resolve_shows_both_sides_and_asks_which_to_take() {
+    let (_a, b) = conflicted(OVERLAP_LOCAL, OVERLAP_INCOMING);
+    let (code, out) = b.dw_tty(&["resolve", ".a"], "l\n");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("- BETA") && out.contains("+ ALPHA") && out.contains("[l]ocal, [i]ncoming"),
+        "{out}"
+    );
+    assert_eq!(read(&b, ".a"), OVERLAP_LOCAL);
+    assert_eq!(states(&b, "staged"), [".a"]);
 }
 
 #[test]

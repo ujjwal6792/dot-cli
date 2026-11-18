@@ -1031,7 +1031,7 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
 
 // ---- apply incoming ------------------------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct Applied {
     pub dry_run: bool,
     pub applied: Vec<String>,

@@ -180,6 +180,12 @@ impl Plan {
         }
         if self.is_empty() {
             l.push("  nothing to sync: everything is backed up".into());
+        } else if self.remote.is_none()
+            && self.apply.is_empty()
+            && self.message.is_none()
+            && self.stop.is_none()
+        {
+            l.push("  nothing to commit".into());
         }
         l
     }

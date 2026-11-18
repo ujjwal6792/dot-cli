@@ -1707,13 +1707,24 @@ fn report_registration(
     verb: &str,
     json: bool,
     shared: Option<&std::result::Result<(), String>>,
+    incoming: Option<&crate::changes::Applied>,
 ) -> Result<()> {
+    let next = match incoming {
+        None => Some(crate::next::first_track(store)),
+        Some(a) if !a.applied.is_empty() => Some(crate::next::Step::new(store, "dw sync", false)),
+        Some(_) => None,
+    };
     if json {
         let mut out = json!({
             "repository": store.repo(),
             "machine": reg.machine,
             "registered": reg.created,
+            "next": crate::next::Step::json(next.as_ref()),
         });
+        if let Some(a) = incoming {
+            out["incoming"] = json!(a.applied);
+            out["replaced_existing"] = json!(a.replaced_existing);
+        }
         if let Some(shared) = shared {
             out["pushed"] = json!(shared.is_ok());
             if let Err(why) = shared {
@@ -1736,6 +1747,17 @@ fn report_registration(
                 println!("run dw push to share this machine with the others");
             }
             None => {}
+        }
+        if let Some(a) = incoming.filter(|a| !a.applied.is_empty()) {
+            let replaced = match a.replaced_existing.len() {
+                0 => String::new(),
+                1 => " (1 replaces an existing file)".into(),
+                n => format!(" ({n} replace existing files)"),
+            };
+            println!("{} incoming file(s){replaced}", a.applied.len());
+        }
+        if let Some(n) = &next {
+            n.print(store);
         }
     }
     Ok(())
@@ -1815,7 +1837,7 @@ fn cmd_init(
     let _lock = store.lock()?;
     repo::init(store, branch)?;
     match repo::register_machine(store, &name, false) {
-        Ok(reg) => report_registration(store, &reg, "Initialised", json, None),
+        Ok(reg) => report_registration(store, &reg, "Initialised", json, None, None),
         Err(e) => {
             let _ = std::fs::remove_dir_all(store.repo());
             Err(e)
@@ -1894,7 +1916,9 @@ fn cmd_clone(
     match result {
         Ok(reg) => {
             let shared = share_registration(store);
-            report_registration(store, &reg, "Cloned", json, Some(&shared))?;
+            let incoming = crate::changes::apply_incoming(store, None, true)
+                .unwrap_or_else(|_| crate::changes::Applied::default());
+            report_registration(store, &reg, "Cloned", json, Some(&shared), Some(&incoming))?;
             Ok(())
         }
         Err(e) => {
