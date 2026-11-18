@@ -14,7 +14,7 @@ lazygit-style, multi-machine dotfiles tool on bundled chezmoi + git + delta, wit
 an encrypted vault that agents cannot read. Spec: `docs/spec.md` on branch `v2`.
 Glossary: `GLOSSARY.md`. Decisions: `docs/adr/0001`–`0009`.
 
-Children: #T1–#T27 below (order to v1.0.0 in "Road to v1.0.0"). v1 issues are
+Children: #T1–#T28 below (order to v1.0.0 in "Road to v1.0.0"). v1 issues are
 labelled `v1-retired`.
 
 ---
@@ -192,14 +192,14 @@ Agreed order after T13. Each milestone ends with the full suite green.
 1. **Backup workflow**: T16, T17, T18, T23. Then the **dogfooding gate**: the owner
    imports their bare repository and uses `dw sync` daily for 1–2 weeks; problems
    found become tickets before the Release step (round 1: T24; round 2: T25).
-2. **Approvals and messages**: T26, T27.
+2. **Approvals and messages**: T26, T27, T28.
 3. **TUI**: T19, T20a, T21.
 4. **Settings**: T14.
 5. **Release**: T22, T15 (tags `v1.0.0-rc.1`).
 6. **After rc.1**: T20b.
 
-Two lanes run in parallel from T27 on (owner, 2026-11-18): T27 → T19 → T14 in the
-checkout, and T20a → T21 → T22 in a second worktree; each ticket is merged into
+Two lanes run in parallel from T27 on (owner, 2026-11-18): T27 → T19 → T28 → T14 in
+the checkout, and T20a → T21 → T22 in a second worktree; each ticket is merged into
 `v2` when its suite is green on the merged result.
 
 T25–T27 and the changes to T19–T22 and T14 come from the UX review of 2026-11-18
@@ -449,6 +449,27 @@ Acceptance: one TUI test per flow; the secret-masking test covers both log tabs;
 each empty panel shows its hint at 80×24.
 
 Blocked by T20a.
+
+## T28: Sync asks for the vault only when it must
+
+Spec §6a, §11. (D15, D22)
+
+- Sync keeps a local fingerprint of each vault file's HOME content and repository
+  content (state directory, never committed, keyed so that it reveals nothing
+  about the content). With the vault locked, a file whose fingerprints still
+  match needs no passphrase and is not skipped; a file with no fingerprint yet
+  counts as changed.
+- The sync question names what will happen (`Commit 3 files and push to origin?
+  [Y/n]`) instead of `Proceed? [Y/n]`; the TUI Sync dialog uses the same sentence.
+- The undo journal describes a track as "N files tracked", not "N track items".
+
+Acceptance: with a locked vault and unchanged vault files, a sync without a
+terminal backs up a changed plain file and exits 0; after one vault file changes
+in HOME it is the only one skipped and sync exits 4; after it changes in the
+repository (incoming) the same; a pty test that the question names the commit and
+the push target; no fingerprint file content matches a hash of the plaintext.
+
+Blocked by T19.
 
 ## T14: Settings, preferences and integrations
 
