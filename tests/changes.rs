@@ -512,7 +512,7 @@ fn only_a_human_can_apply_approval_required_items() {
     ] {
         let r = dw_agent(&t, args);
         assert_eq!(r.code, 3, "{}", r.err);
-        assert!(r.err.contains("needs a human"), "{}", r.err);
+        assert!(r.err.contains("only a human can approve"), "{}", r.err);
     }
     // No terminal and no --yes: refused too. Nothing was touched.
     let r = dw(&t, &["pending", "apply", "--all"]);

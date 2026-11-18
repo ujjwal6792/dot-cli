@@ -98,6 +98,50 @@ impl TestEnv {
         serde_json::from_str(&self.dw_ok(&a)).expect("valid JSON")
     }
 
+    /// Run the binary on a pseudo-terminal (stdin, stdout and stderr) with
+    /// `input` typed up front; the exit code and everything it printed.
+    pub fn dw_tty(&self, args: &[&str], input: &str) -> (i32, String) {
+        use std::io::{Read, Write};
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::process::{Command, Stdio};
+        let (mut m, mut s) = (0, 0);
+        let none = std::ptr::null_mut();
+        let r = unsafe {
+            libc::openpty(
+                &mut m,
+                &mut s,
+                none,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0);
+        let mut master = unsafe { fs::File::from_raw_fd(m) };
+        let slave = unsafe { OwnedFd::from_raw_fd(s) };
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dotwarden"))
+            .args(args)
+            .env_clear()
+            .envs(&self.env)
+            .current_dir(&self.home)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .spawn()
+            .unwrap();
+        master.write_all(input.as_bytes()).unwrap();
+        let mut reader = master.try_clone().unwrap();
+        let out = std::thread::spawn(move || {
+            let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+            while let Ok(n @ 1..) = reader.read(&mut chunk) {
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let code = child.wait().unwrap().code().unwrap_or(-1);
+        drop(master);
+        (code, out.join().unwrap())
+    }
+
     /// Run bundled git in `dir` and return trimmed stdout.
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
         let mut c = self.store().git_command(dir);

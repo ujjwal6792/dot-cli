@@ -543,15 +543,15 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
             g.repo
                 .insert(format!("remote:{name}"), remote_state(store, name));
         }
+        // A push pushes what is there at approval (spec §6): a moved HEAD does
+        // not make it stale, another branch or remote does.
         Action::Push { remotes, .. } => {
             for r in remotes {
                 g.repo.insert(format!("remote:{r}"), remote_state(store, r));
             }
             g.repo.insert(
-                "head:HEAD".into(),
-                store
-                    .git(&["rev-parse", "HEAD"])
-                    .map_or("-".into(), |o| o.stdout.trim().to_string()),
+                "branch:current".into(),
+                crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
             );
         }
         Action::HideAdd { pattern } | Action::HideRemove { pattern } => {
@@ -592,6 +592,7 @@ fn describe_key(home_side: bool, key: &str) -> String {
         Some(("rule", p)) => format!("the hide rule `{p}`"),
         Some(("remote", p)) => format!("the remote {p}"),
         Some(("head", _)) => "the repository's latest commit".to_string(),
+        Some(("branch", _)) => "the current branch".to_string(),
         _ => key.to_string(),
     }
 }
@@ -612,12 +613,20 @@ fn differences(
 
 /// `None` when `item` still applies as previewed; otherwise why not.
 pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Result<Option<String>> {
-    let now = compute_guard(store, ctx, &item.action)?;
-    if now == item.guard {
+    let mut now = compute_guard(store, ctx, &item.action)?;
+    let mut then = item.guard.clone();
+    if let Action::Push { .. } = item.action {
+        // Push items stored before T26 recorded HEAD and no branch.
+        then.repo.remove("head:HEAD");
+        if !then.repo.contains_key("branch:current") {
+            now.repo.remove("branch:current");
+        }
+    }
+    if now == then {
         return Ok(None);
     }
-    let mut diff = differences(&item.guard.home, &now.home, true);
-    diff.extend(differences(&item.guard.repo, &now.repo, false));
+    let mut diff = differences(&then.home, &now.home, true);
+    diff.extend(differences(&then.repo, &now.repo, false));
     let more = diff.len().saturating_sub(3);
     diff.truncate(3);
     let mut s = format!("{} changed since this item was added", diff.join(", "));
