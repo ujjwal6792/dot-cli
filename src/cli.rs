@@ -1723,7 +1723,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return cmds::skill_cmd(install.as_deref(), force, json);
         }
         Command::Tui => {
-            cmds::require_initialised(&store)?;
+            if store.is_initialised() || store.dirs.repo_elsewhere().is_some() {
+                cmds::require_initialised(&store)?;
+            }
             tui::run(store)?;
         }
     }

@@ -197,6 +197,8 @@ pub enum Act {
     Include,
     Exclude,
     Unset,
+    // Onboarding.
+    Skip,
 }
 
 /// Where an action is offered: in the footer (and the `x` menu and help), in
@@ -276,10 +278,20 @@ pub enum Scope {
     RemoteUrl,
     Assign,
     Variant,
+    OnboardMenu,
+    OnboardInput,
+    OnboardGh,
+    OnboardAsk,
+    OnboardConfirm,
+    OnboardPick,
+    OnboardDone,
+    OnboardDoneFirst,
+    OnboardRetry,
+    OnboardWorking,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 41] = [
+    pub const ALL: [Scope; 51] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -321,6 +333,16 @@ impl Scope {
         Scope::RemoteUrl,
         Scope::Assign,
         Scope::Variant,
+        Scope::OnboardMenu,
+        Scope::OnboardInput,
+        Scope::OnboardGh,
+        Scope::OnboardAsk,
+        Scope::OnboardConfirm,
+        Scope::OnboardPick,
+        Scope::OnboardDone,
+        Scope::OnboardDoneFirst,
+        Scope::OnboardRetry,
+        Scope::OnboardWorking,
     ];
 
     /// A panel of the main screen: global keys apply after its own.
@@ -394,6 +416,13 @@ impl Scope {
             Scope::RemoteName | Scope::RemoteUrl => "New remote",
             Scope::Assign => "Assign",
             Scope::Variant => "Variant",
+            Scope::OnboardMenu => "Onboarding",
+            Scope::OnboardInput | Scope::OnboardGh | Scope::OnboardAsk => "Onboarding · question",
+            Scope::OnboardConfirm => "Onboarding · confirm",
+            Scope::OnboardPick => "Onboarding · first files",
+            Scope::OnboardDone | Scope::OnboardDoneFirst => "Onboarding · step done",
+            Scope::OnboardRetry => "Onboarding · failed",
+            Scope::OnboardWorking => "Onboarding · working",
         }
     }
 }
@@ -1802,6 +1831,196 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
+        Scope::OnboardMenu => {
+            const {
+                &[
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "down", "Move down", F),
+                    a!(Act::Up, &[K, code(KeyCode::Up)], "up", "Move up", F),
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "choose",
+                        "Start the highlighted path",
+                        F,
+                    ),
+                    a!(Act::Quit, &[ch('q')], "quit", "Quit dotwarden", F),
+                ]
+            }
+        }
+        Scope::OnboardInput => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "continue",
+                        "Use the answer and show what the step will do",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back one step; nothing is written",
+                        F,
+                    ),
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::OnboardGh => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "continue",
+                        "Show what creating the repository with gh will do",
+                        F,
+                    ),
+                    a!(
+                        Act::Edit,
+                        &[code(KeyCode::Tab)],
+                        "type a URL",
+                        "Use an SSH URL instead of creating a repository with gh",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back one step; nothing is written",
+                        F,
+                    ),
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::OnboardAsk => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "yes",
+                        "Answer yes and go on to the passphrase",
+                        F,
+                    ),
+                    a!(
+                        Act::Skip,
+                        &[ch('s')],
+                        "skip",
+                        "Skip this step; it can be done later",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back one step; nothing is written",
+                        F,
+                    ),
+                ]
+            }
+        }
+        Scope::OnboardConfirm => {
+            const {
+                &[
+                    a!(Act::Yes, &[ch('y')], "yes", "Do what the preview lists", F),
+                    a!(
+                        Act::Cancel,
+                        &[ch('n'), code(KeyCode::Esc)],
+                        "back",
+                        "Back to the question; nothing is written",
+                        F,
+                    ),
+                ]
+            }
+        }
+        Scope::OnboardPick => {
+            const {
+                &[
+                    a!(
+                        Act::Check,
+                        &[ch(' ')],
+                        "check",
+                        "Check or uncheck the file",
+                        F,
+                    ),
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "continue",
+                        "Show what tracking the checked files will do (none: skip)",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back one step; nothing is written",
+                        F,
+                    ),
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "down", "Move down", F),
+                    a!(Act::Up, &[K, code(KeyCode::Up)], "up", "Move up", F),
+                ]
+            }
+        }
+        Scope::OnboardDone => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "continue",
+                        "Go on to the next step",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back one step; what was done stays",
+                        F,
+                    ),
+                ]
+            }
+        }
+        Scope::OnboardDoneFirst => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "continue",
+                        "Go on to the next step",
+                        F,
+                    ),
+                    a!(Act::Quit, &[ch('q')], "quit", "Quit dotwarden", F),
+                ]
+            }
+        }
+        Scope::OnboardRetry => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "retry",
+                        "Try the step again",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back one step; what was done stays",
+                        F,
+                    ),
+                ]
+            }
+        }
+        Scope::OnboardWorking => const { &[] },
     }
 }
 
