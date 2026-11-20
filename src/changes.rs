@@ -27,6 +27,10 @@ use crate::store::Store;
 use crate::track::{self, Ctx, git_literal, refuse};
 
 const CHUNK: usize = 400;
+const VAULT_FIRST: &str =
+    "run `dw vault init` first: the secret then moves to the vault when you stage or sync";
+const VARIANT_WHOLE: &str = "it can only be stored as an encrypted file, which a variant cannot be; \
+     move it to a file of its own and run `dw encrypt` on that file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -539,7 +543,7 @@ pub(crate) fn stage_with(
     {
         let found = crate::detect::found_in(store, &files);
         if !found.is_empty() && !crate::vault::exists(store) {
-            let msg = crate::detect::no_vault_message(&found);
+            let msg = crate::detect::no_vault_message(&found, "stage");
             if found
                 .iter()
                 .any(|f| sel.is_some_and(|s| s.contains(&f.rel)))
@@ -549,7 +553,7 @@ pub(crate) fn stage_with(
                 for f in &found {
                     skipped.push(Skipped {
                         path: track::tilde(&f.rel),
-                        reason: "holds a secret — run `dw vault init` first: the secret then moves to the vault".into(),
+                        reason: format!("holds a secret ({}) — {VAULT_FIRST}", f.where_text()),
                     });
                 }
             }
@@ -582,6 +586,85 @@ pub(crate) fn stage_with(
                 ));
             }
             files.retain(|f| !found.iter().any(|x| &x.rel == f));
+        }
+    }
+    // Files with references and variant files are written from HOME as well: a
+    // secret in their new literal text moves to the vault the same way.
+    {
+        let vault = crate::vault::exists(store);
+        let mut taken = crate::detect::taken(store);
+        let mut blocked: Vec<(crate::detect::Found, String)> = Vec::new();
+        let mut kept = Vec::new();
+        for mut p in std::mem::take(&mut ref_files) {
+            let text = String::from_utf8_lossy(&p.bytes).into_owned();
+            let found = if p.extra.is_empty() && crate::render::file_id(&text).is_none() {
+                crate::detect::literal_secrets(store, &p.rel, &text)
+            } else {
+                None
+            };
+            let variant = vars.0.contains_key(&p.rel);
+            match found {
+                None => kept.push(p),
+                Some(f) if !vault => blocked.push((f, VAULT_FIRST.into())),
+                Some(f) if f.whole && variant => blocked.push((f, VARIANT_WHOLE.into())),
+                Some(f) if dry_run => {
+                    notes_secret.push(format!(
+                        "~/{} holds a secret: staging stores it in the vault",
+                        f.rel
+                    ));
+                    kept.push(p);
+                }
+                Some(f) => {
+                    let san = crate::detect::sanitize_stored(store, &f, &text, &mut taken)?;
+                    p.bytes = san.bytes;
+                    p.extra = san.extra;
+                    kept.push(p);
+                }
+            }
+        }
+        ref_files = kept;
+        for (rel, file) in std::mem::take(&mut variant_files) {
+            let home = fs::read_to_string(store.dirs.home.join(&rel)).unwrap_or_default();
+            match crate::detect::literal_secrets(store, &rel, &home) {
+                None => variant_files.push((rel, file)),
+                Some(f) if !vault => blocked.push((f, VAULT_FIRST.into())),
+                Some(f) if f.whole => blocked.push((f, VARIANT_WHOLE.into())),
+                Some(f) if dry_run => {
+                    notes_secret.push(format!(
+                        "~/{rel} holds a secret: staging stores it in the vault"
+                    ));
+                    variant_files.push((rel, file));
+                }
+                Some(f) => {
+                    let san = crate::detect::sanitize_stored(store, &f, &home, &mut taken)?;
+                    ref_files.push(crate::values::RefStage {
+                        rel,
+                        dest: crate::variants::repo_path(&file),
+                        bytes: san.bytes,
+                        changes: Vec::new(),
+                        unchanged: false,
+                        extra: san.extra,
+                        remove: None,
+                    });
+                }
+            }
+        }
+        for (f, what) in blocked {
+            if sel.is_some_and(|s| s.contains(&f.rel)) {
+                refusals.push((
+                    Kind::Error,
+                    format!(
+                        "possible secret in ~/{} ({}) — {what}",
+                        f.rel,
+                        f.where_text()
+                    ),
+                ));
+            } else {
+                skipped.push(Skipped {
+                    path: track::tilde(&f.rel),
+                    reason: format!("holds a secret ({}) — {what}", f.where_text()),
+                });
+            }
         }
     }
     if let Some((kind, _)) = refusals.first() {

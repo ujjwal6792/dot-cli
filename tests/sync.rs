@@ -179,7 +179,7 @@ fn a_secret_in_a_tracked_folder_is_skipped_and_never_committed() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert!(
         r.out
-            .contains("skipped ~/.config/app/token: holds a secret — run `dw vault init`"),
+            .contains("skipped ~/.config/app/token: holds a secret (line 1, GITHUB_TOKEN) — run `dw vault init`"),
         "{}",
         r.out
     );

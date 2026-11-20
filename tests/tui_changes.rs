@@ -614,3 +614,17 @@ fn staging_view_of_a_secret_file_is_read_only_and_masked() {
     );
     assert!(tui.changes().contains(&".env:local".to_string()));
 }
+
+#[test]
+fn space_and_a_never_stage_a_secret_without_a_vault() {
+    let mut tui = open(edited());
+    let secret = "Zq8x7Lm2Pq9wRt5vYb3nKd6HfJs1AaGc";
+    write(&tui.t, ".a", &format!("two\napi_token = {secret}\n"));
+    tui.press(' ');
+    tui.press('a');
+    assert_eq!(tui.changes(), [".a:local"]);
+    let repo = tui.t.dirs().repo();
+    for args in [&["diff", "--cached"][..], &["log", "-p", "--all"]] {
+        assert!(!tui.t.git(&repo, args).contains(secret), "{args:?}");
+    }
+}

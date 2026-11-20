@@ -885,7 +885,7 @@ fn prepare_track(store: &Store, ctx: &Ctx, hp: &HomePath) -> Result<TrackPrep> {
         if !found.is_empty() {
             files.retain(|f| !found.iter().any(|x| x.rel == f.path));
             if files.is_empty() && !record_folder {
-                return Err(refuse(crate::detect::no_vault_message(&found)));
+                return Err(refuse(crate::detect::no_vault_message(&found, "track")));
             }
             for f in &found {
                 notes.push(format!(
@@ -908,10 +908,17 @@ fn prepare_track(store: &Store, ctx: &Ctx, hp: &HomePath) -> Result<TrackPrep> {
         .map(|f| f.path.clone())
         .collect();
     for f in crate::detect::inspect(store, &rels)? {
-        notes.push(format!(
-            "~/{} holds a secret (hidden): applying stores it in the vault and the file keeps a reference",
-            f.rel
-        ));
+        notes.push(if f.whole {
+            format!(
+                "~/{} holds a secret (hidden): applying stores the whole file encrypted in the vault",
+                f.rel
+            )
+        } else {
+            format!(
+                "~/{} holds a secret (hidden): applying stores it in the vault and the file keeps a reference",
+                f.rel
+            )
+        });
     }
     Ok(TrackPrep {
         folder,
