@@ -1784,16 +1784,25 @@ fn prompt_name(store: &Store, taken: &[String]) -> Result<String> {
     }
 }
 
+/// What `dw clone` adds to the registration report.
+struct Cloned<'a> {
+    shared: &'a std::result::Result<(), String>,
+    incoming: &'a crate::changes::Applied,
+    /// Files that need the vault, which stayed locked.
+    vault_locked: &'a [String],
+}
+
 fn report_registration(
     store: &Store,
     reg: &repo::Registration,
     verb: &str,
     json: bool,
-    shared: Option<&std::result::Result<(), String>>,
-    incoming: Option<&crate::changes::Applied>,
+    cloned: Option<Cloned<'_>>,
     print_next: bool,
-    vault_locked: &[String],
 ) -> Result<()> {
+    let shared = cloned.as_ref().map(|c| c.shared);
+    let incoming = cloned.as_ref().map(|c| c.incoming);
+    let vault_locked = cloned.as_ref().map_or(&[][..], |c| c.vault_locked);
     let next = match incoming {
         _ if !vault_locked.is_empty() => {
             Some(crate::next::Step::new(store, "dw vault unlock", true))
@@ -1916,7 +1925,7 @@ fn cmd_init(
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     let asking = interactive && (ask.vault || ask.remote);
-    report_registration(store, &reg, "Initialised", json, None, None, !asking, &[])?;
+    report_registration(store, &reg, "Initialised", json, None, !asking)?;
     if !asking {
         return Ok(());
     }
@@ -2130,10 +2139,12 @@ fn cmd_clone(
         &reg,
         "Cloned",
         json,
-        Some(&shared),
-        Some(&incoming),
+        Some(Cloned {
+            shared: &shared,
+            incoming: &incoming,
+            vault_locked: &locked,
+        }),
         true,
-        &locked,
     )?;
     Ok(ExitCode::from(if locked.is_empty() {
         0
