@@ -392,3 +392,51 @@ fn a_locked_unattended_sync_still_moves_a_new_secret_to_the_vault() {
     assert!(t.git(&repo(&t), &["show", "HEAD:home/dot_vimrc"]).contains("rnu"));
     assert_eq!(r.code, 0, "{}", r.all());
 }
+
+const KEY_FILE: &str =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAC3NzaC1lZDI1NTE5key0001\n-----END OPENSSH PRIVATE KEY-----\n";
+
+/// A machine with a vault and an encrypted SSH key, pushed to a bare remote.
+fn pushed_with_a_vault_file() -> (TestEnv, PathBuf) {
+    let a = with_vault();
+    write(&a, ".ssh/id_test", KEY_FILE);
+    a.dw_ok(&["track", ".ssh/id_test", "--apply"]);
+    a.dw_ok(&["commit", "-m", "key"]);
+    let remote = bare_remote(&a);
+    a.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
+    a.dw_ok(&["push", "--yes"]);
+    (a, remote)
+}
+
+#[test]
+fn clone_in_a_terminal_asks_for_the_passphrase_so_the_vault_file_arrives() {
+    let (_a, remote) = pushed_with_a_vault_file();
+    let mut b = env();
+    b.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    let (code, out) = b.dw_tty(&["clone", remote.to_str().unwrap(), "--name", "srv"], "");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("~/.ssh/id_test needs the vault, which is locked.") && out.contains("Vault unlocked"),
+        "{out}"
+    );
+    assert!(out.contains("1 incoming file(s)") && out.contains("next: dw sync"), "{out}");
+    b.env.remove(std::ffi::OsStr::new("DOTWARDEN_TEST_PASSPHRASE"));
+    let r = run(&b, &["sync", "--yes"]);
+    assert_eq!(r.code, 0, "{}", r.all());
+    assert_eq!(read(&b, ".ssh/id_test"), KEY_FILE);
+}
+
+#[test]
+fn clone_without_a_terminal_lists_the_vault_files_and_exits_4() {
+    let (_a, remote) = pushed_with_a_vault_file();
+    let b = env();
+    let r = run(&b, &["clone", remote.to_str().unwrap(), "--name", "srv"]);
+    assert_eq!(r.code, 4, "{}", r.all());
+    assert!(
+        r.out.contains("~/.ssh/id_test needs the vault, which is locked")
+            && r.out.contains("next: dw vault unlock"),
+        "{}",
+        r.out
+    );
+    assert!(b.dirs().repo().join(".git").exists(), "the clone is kept");
+}

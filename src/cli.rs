@@ -1303,7 +1303,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             name,
             adopt,
             dry_run,
-        } => cmd_clone(&store, &url, name, adopt, dry_run, json)?,
+        } => return cmd_clone(&store, &url, name, adopt, dry_run, json),
         Command::Status => {
             if store.dirs.repo_elsewhere().is_some() {
                 cmds::require_initialised(&store)?;
@@ -1792,8 +1792,12 @@ fn report_registration(
     shared: Option<&std::result::Result<(), String>>,
     incoming: Option<&crate::changes::Applied>,
     print_next: bool,
+    vault_locked: &[String],
 ) -> Result<()> {
     let next = match incoming {
+        _ if !vault_locked.is_empty() => {
+            Some(crate::next::Step::new(store, "dw vault unlock", true))
+        }
         None => Some(crate::next::first_track(store)),
         Some(a) if !a.applied.is_empty() => Some(crate::next::Step::new(store, "dw sync", false)),
         Some(_) => None,
@@ -1808,6 +1812,9 @@ fn report_registration(
         if let Some(a) = incoming {
             out["incoming"] = json!(a.applied);
             out["replaced_existing"] = json!(a.replaced_existing);
+        }
+        if !vault_locked.is_empty() {
+            out["vault_locked"] = json!(vault_locked);
         }
         if let Some(shared) = shared {
             out["pushed"] = json!(shared.is_ok());
@@ -1842,6 +1849,15 @@ fn report_registration(
                 n => format!(" ({n} replace existing files)"),
             };
             println!("{} incoming file(s){replaced}", a.applied.len());
+        }
+        if !vault_locked.is_empty() {
+            let one = vault_locked.len() == 1;
+            println!(
+                "{} {} the vault, which is locked: after unlocking, `dw sync` applies {}",
+                vault_locked.join(", "),
+                if one { "needs" } else { "need" },
+                if one { "it" } else { "them" }
+            );
         }
         if let Some(n) = next.as_ref().filter(|_| print_next) {
             n.print(store);
@@ -1900,7 +1916,7 @@ fn cmd_init(
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     let asking = interactive && (ask.vault || ask.remote);
-    report_registration(store, &reg, "Initialised", json, None, None, !asking)?;
+    report_registration(store, &reg, "Initialised", json, None, None, !asking, &[])?;
     if !asking {
         return Ok(());
     }
@@ -2055,7 +2071,7 @@ fn cmd_clone(
     adopt: bool,
     dry_run: bool,
     json: bool,
-) -> Result<()> {
+) -> Result<ExitCode> {
     if let Some(n) = &name {
         machine::validate_name(n)?;
     } else if !dry_run && !std::io::stdin().is_terminal() {
@@ -2080,7 +2096,8 @@ fn cmd_clone(
             "writes": [store.dirs.chezmoi_config(), store.dirs.machine_toml()],
             "note": "the registry of the remote is only known after cloning, so name conflicts are not checked",
         });
-        return print_plan(&plan, &human, json);
+        print_plan(&plan, &human, json)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let (reg, shared) = onboard::clone(
         store,
@@ -2092,6 +2109,20 @@ fn cmd_clone(
         adopt,
         Some(&remote::ask_tty),
     )?;
+    // A vault: in a terminal ask for its passphrase as sync does, so the files
+    // that need it are Incoming like the others (spec §10, Clone).
+    let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mut locked = vault_locked_files(store);
+    if tty && crate::changes::agent(store).is_none() && !locked.is_empty() {
+        println!(
+            "{} {} the vault, which is locked.",
+            locked.join(", "),
+            if locked.len() == 1 { "needs" } else { "need" }
+        );
+        if cmds::unlock_in_terminal(store) {
+            locked = vault_locked_files(store);
+        }
+    }
     let incoming =
         onboard::incoming_summary(store).unwrap_or_else(|_| crate::changes::Applied::default());
     report_registration(
@@ -2102,7 +2133,22 @@ fn cmd_clone(
         Some(&shared),
         Some(&incoming),
         true,
-    )
+        &locked,
+    )?;
+    Ok(ExitCode::from(if locked.is_empty() {
+        0
+    } else {
+        error::Kind::VaultLocked.code()
+    }))
+}
+
+/// HOME paths (`~/x`) that need the vault while it is locked.
+fn vault_locked_files(store: &Store) -> Vec<String> {
+    crate::values::locked_files(store)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| format!("~/{p}"))
+        .collect()
 }
 
 #[cfg(test)]
