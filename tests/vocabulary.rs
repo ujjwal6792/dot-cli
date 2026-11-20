@@ -196,7 +196,7 @@ fn a_skipped_path_is_one_line_with_what_to_run_in_track_and_in_sync() {
     let token = "ghp_Abcdefghijklmnopqrstuvwxyz0123456789";
     fs::write(h.join(".config/app/token"), format!("token = {token}\n")).unwrap();
     let out = t.dw_ok(&["sync", "--yes"]);
-    let skip = "skipped ~/.config/app/token: holds a secret \
+    let skip = "skipped ~/.config/app/token: holds a secret (line 1, GITHUB_TOKEN) \
                 — run `dw vault init` first: the secret then moves to the vault";
     assert!(out.lines().any(|l| l == skip), "{out}");
 }

@@ -27,8 +27,7 @@ use crate::store::Store;
 use crate::track::{self, Ctx, git_literal, refuse};
 
 const CHUNK: usize = 400;
-const VAULT_FIRST: &str =
-    "run `dw vault init` first: the secret then moves to the vault when you stage or sync";
+const VAULT_FIRST: &str = "run `dw vault init` first: the secret then moves to the vault";
 const VARIANT_WHOLE: &str = "it can only be stored as an encrypted file, which a variant cannot be; \
      move it to a file of its own and run `dw encrypt` on that file";
 
