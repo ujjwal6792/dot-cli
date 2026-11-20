@@ -365,13 +365,16 @@ fn wiring_a_secret_only_in_home_names_a_sequence_that_works() {
     let value = "Hunter2Horse9";
     t.set("DOTWARDEN_TEST_SECRET_VALUE", value);
     t.dw_ok(&["values", "add-secret", "DEPLOY"]);
-    t.env.remove(std::ffi::OsStr::new("DOTWARDEN_TEST_SECRET_VALUE"));
+    t.env
+        .remove(std::ffi::OsStr::new("DOTWARDEN_TEST_SECRET_VALUE"));
     let content = format!("export EDITOR=vim\nalias deploy='deploy --pw {value}'\n");
     write(&t, ".zshrc", &content);
     let r = run(&t, &["values", "wire", ".zshrc", "DEPLOY"]);
     assert_eq!(r.code, 1, "{}", r.all());
     assert!(
-        r.all().contains("run `dw vault unlock`, then `dw stage ~/.zshrc`") && !r.all().contains(value),
+        r.all()
+            .contains("run `dw vault unlock`, then `dw stage ~/.zshrc`")
+            && !r.all().contains(value),
         "{}",
         r.all()
     );
@@ -389,12 +392,14 @@ fn a_locked_unattended_sync_still_moves_a_new_secret_to_the_vault() {
     let r = run(&t, &["sync", "--yes"]);
     assert!(!r.all().contains(API), "{}", r.all());
     assert_nowhere(&t, API);
-    assert!(t.git(&repo(&t), &["show", "HEAD:home/dot_vimrc"]).contains("rnu"));
+    assert!(
+        t.git(&repo(&t), &["show", "HEAD:home/dot_vimrc"])
+            .contains("rnu")
+    );
     assert_eq!(r.code, 0, "{}", r.all());
 }
 
-const KEY_FILE: &str =
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAC3NzaC1lZDI1NTE5key0001\n-----END OPENSSH PRIVATE KEY-----\n";
+const KEY_FILE: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAC3NzaC1lZDI1NTE5key0001\n-----END OPENSSH PRIVATE KEY-----\n";
 
 /// A machine with a vault and an encrypted SSH key, pushed to a bare remote.
 fn pushed_with_a_vault_file() -> (TestEnv, PathBuf) {
@@ -416,11 +421,16 @@ fn clone_in_a_terminal_asks_for_the_passphrase_so_the_vault_file_arrives() {
     let (code, out) = b.dw_tty(&["clone", remote.to_str().unwrap(), "--name", "srv"], "");
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("~/.ssh/id_test needs the vault, which is locked.") && out.contains("Vault unlocked"),
+        out.contains("~/.ssh/id_test needs the vault, which is locked.")
+            && out.contains("Vault unlocked"),
         "{out}"
     );
-    assert!(out.contains("1 incoming file(s)") && out.contains("next: dw sync"), "{out}");
-    b.env.remove(std::ffi::OsStr::new("DOTWARDEN_TEST_PASSPHRASE"));
+    assert!(
+        out.contains("1 incoming file(s)") && out.contains("next: dw sync"),
+        "{out}"
+    );
+    b.env
+        .remove(std::ffi::OsStr::new("DOTWARDEN_TEST_PASSPHRASE"));
     let r = run(&b, &["sync", "--yes"]);
     assert_eq!(r.code, 0, "{}", r.all());
     assert_eq!(read(&b, ".ssh/id_test"), KEY_FILE);
@@ -433,10 +443,59 @@ fn clone_without_a_terminal_lists_the_vault_files_and_exits_4() {
     let r = run(&b, &["clone", remote.to_str().unwrap(), "--name", "srv"]);
     assert_eq!(r.code, 4, "{}", r.all());
     assert!(
-        r.out.contains("~/.ssh/id_test needs the vault, which is locked")
+        r.out
+            .contains("~/.ssh/id_test needs the vault, which is locked")
             && r.out.contains("next: dw vault unlock"),
         "{}",
         r.out
     );
     assert!(b.dirs().repo().join(".git").exists(), "the clone is kept");
+}
+
+#[test]
+fn a_passphrase_change_reaches_a_new_clone_after_a_locked_sync() {
+    let (mut a, remote) = pushed_with_a_vault_file();
+    a.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    a.set("DOTWARDEN_TEST_NEW_PASSPHRASE", "second passphrase");
+    let out = a.dw_ok(&["vault", "passwd"]);
+    assert!(
+        out.contains("keep using the old passphrase until this change is backed up")
+            && out.trim_end().ends_with("next: dw sync"),
+        "{out}"
+    );
+    for k in ["DOTWARDEN_TEST_PASSPHRASE", "DOTWARDEN_TEST_NEW_PASSPHRASE"] {
+        a.env.remove(std::ffi::OsStr::new(k));
+    }
+    a.dw_ok(&["vault", "lock"]);
+    let r = run(&a, &["sync", "--yes"]);
+    // T28 counts a change to the vault identity as a change of every vault file.
+    assert_eq!(r.code, 4, "{}", r.all());
+    let identity = "home/.dotwarden/vault/identity.age";
+    assert_eq!(
+        a.git(&remote, &["rev-parse", &format!("main:{identity}")]),
+        a.git(&repo(&a), &["hash-object", identity]),
+        "the new identity is on the remote: {}",
+        r.all()
+    );
+    assert_eq!(read(&a, ".ssh/id_test"), KEY_FILE, "HOME is untouched");
+
+    let mut b = env();
+    b.set("DOTWARDEN_TEST_PASSPHRASE", "second passphrase");
+    let (code, out) = b.dw_tty(&["clone", remote.to_str().unwrap(), "--name", "srv"], "");
+    assert_eq!(code, 0, "{out}");
+    b.env
+        .remove(std::ffi::OsStr::new("DOTWARDEN_TEST_PASSPHRASE"));
+    b.dw_ok(&["sync", "--yes"]);
+    assert_eq!(read(&b, ".ssh/id_test"), KEY_FILE);
+}
+
+#[test]
+fn the_track_note_of_a_private_key_says_the_file_is_encrypted() {
+    let t = with_vault();
+    write(&t, ".ssh/id_test", KEY_FILE);
+    let dry = t.dw_ok(&["track", ".ssh/id_test", "--dry-run"]);
+    assert!(
+        dry.contains("stores the whole file encrypted in the vault") && !dry.contains("reference"),
+        "{dry}"
+    );
 }

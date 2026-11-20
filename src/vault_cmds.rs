@@ -115,9 +115,10 @@ pub fn passwd(store: &Store, json: bool) -> Result<ExitCode> {
     let old = vault::read_secret(store, Prompt::Passphrase, "Current passphrase")?;
     let new = vault::read_new_passphrase(store, "New passphrase")?;
     vault::passwd(store, &old, &new)?;
-    done(
+    staged_identity(
+        store,
         json,
-        "passphrase changed (identity.age rewritten and staged)",
+        "Passphrase changed on this machine (identity.age rewritten and staged).",
     )
 }
 
@@ -128,10 +129,25 @@ pub fn recover(store: &Store, json: bool) -> Result<ExitCode> {
     let code = vault::read_secret(store, Prompt::RecoveryCode, "Recovery code")?;
     let new = vault::read_new_passphrase(store, "New passphrase")?;
     vault::recover(store, &code, &new)?;
-    done(
+    staged_identity(
+        store,
         json,
-        "new passphrase set from the recovery code; vault unlocked",
+        "New passphrase set from the recovery code; vault unlocked (identity.age rewritten and staged).",
     )
+}
+
+/// The output of a passphrase change, which is only staged (R1).
+fn staged_identity(store: &Store, json: bool, msg: &str) -> Result<ExitCode> {
+    let note = "Other machines and new clones keep using the old passphrase until this \
+                change is backed up.";
+    let next = crate::next::Step::new(store, "dw sync", false);
+    if json {
+        print_json(&json!({"ok": true, "message": msg, "note": note, "next": [next]}))?;
+    } else {
+        println!("{msg}\n{note}");
+        next.print(store);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn done(json: bool, msg: &str) -> Result<ExitCode> {
