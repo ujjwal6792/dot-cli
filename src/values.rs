@@ -1152,16 +1152,20 @@ fn wiring(store: &Store, ctx: &Ctx, path: &str, name: &str, known: Option<&str>)
     };
     let (wired, count) = wire_segs(&segs, name, &value);
     if count == 0 {
-        return Err(refuse(format!(
-            "the value of {name} on this machine ({}) does not occur in the stored {} \
-             (a value that only exists in HOME needs `dw stage` first)",
-            if resolver.is_secret(name) {
-                "hidden".to_string()
-            } else {
-                format!("{shown:?}")
-            },
-            tilde(path)
-        )));
+        return Err(refuse(if resolver.is_secret(name) {
+            format!(
+                "the value of {name} on this machine (hidden) does not occur in the stored {0}; \
+                 if it is only in HOME, run `dw vault unlock`, then `dw stage {0}`: staging \
+                 replaces it by a reference to {name} and never stores the value",
+                tilde(path)
+            )
+        } else {
+            format!(
+                "the value of {name} on this machine ({shown:?}) does not occur in the stored {0}; \
+                 if it is only in HOME, run `dw stage {0}`, then wire again",
+                tilde(path)
+            )
+        }));
     }
     let rendered: String = segs
         .iter()

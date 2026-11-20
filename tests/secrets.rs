@@ -357,3 +357,38 @@ fn without_a_vault_a_variant_of_a_file_with_a_secret_is_refused() {
     );
     assert_nowhere(&t, API);
 }
+
+#[test]
+fn wiring_a_secret_only_in_home_names_a_sequence_that_works() {
+    let mut t = with_vault();
+    tracked_zshrc(&t);
+    let value = "Hunter2Horse9";
+    t.set("DOTWARDEN_TEST_SECRET_VALUE", value);
+    t.dw_ok(&["values", "add-secret", "DEPLOY"]);
+    t.env.remove(std::ffi::OsStr::new("DOTWARDEN_TEST_SECRET_VALUE"));
+    let content = format!("export EDITOR=vim\nalias deploy='deploy --pw {value}'\n");
+    write(&t, ".zshrc", &content);
+    let r = run(&t, &["values", "wire", ".zshrc", "DEPLOY"]);
+    assert_eq!(r.code, 1, "{}", r.all());
+    assert!(
+        r.all().contains("run `dw vault unlock`, then `dw stage ~/.zshrc`") && !r.all().contains(value),
+        "{}",
+        r.all()
+    );
+    t.dw_ok(&["stage", ".zshrc"]);
+    assert_nowhere(&t, value);
+    let stored = fs::read_to_string(repo(&t).join("home/dot_zshrc.tmpl")).unwrap();
+    assert!(stored.contains("\"DEPLOY\""), "{stored}");
+}
+
+#[test]
+fn a_locked_unattended_sync_still_moves_a_new_secret_to_the_vault() {
+    let t = with_vault();
+    synced_with_a_new_secret(&t);
+    t.dw_ok(&["vault", "lock"]);
+    let r = run(&t, &["sync", "--yes"]);
+    assert!(!r.all().contains(API), "{}", r.all());
+    assert_nowhere(&t, API);
+    assert!(t.git(&repo(&t), &["show", "HEAD:home/dot_vimrc"]).contains("rnu"));
+    assert_eq!(r.code, 0, "{}", r.all());
+}
