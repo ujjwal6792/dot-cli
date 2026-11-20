@@ -603,6 +603,30 @@ pub(crate) fn stage_with(
                 None
             };
             let variant = vars.0.contains_key(&p.rel);
+            // A variable is plain text: it never takes a value that is flagged in HOME.
+            if let Some(ch) = p.changes.iter().find(|c| {
+                !resolver.is_secret(&c.name)
+                    && (crate::detect::is_key_format(&c.new)
+                        || crate::detect::found_in(store, std::slice::from_ref(&p.rel))
+                            .iter()
+                            .any(|f| f.values.iter().any(|(v, _, _)| c.new.contains(v.as_str()))))
+            }) {
+                let why = format!(
+                    "the new value of variable {} looks like a secret, and variables are stored \
+                     in plain text; put the old value back, or make it a secret with \
+                     `dw values add-secret` and `dw values wire`",
+                    ch.name
+                );
+                if sel.is_some_and(|s| s.contains(&p.rel)) {
+                    refusals.push((Kind::Error, format!("~/{}: {why}", p.rel)));
+                } else {
+                    skipped.push(Skipped {
+                        path: track::tilde(&p.rel),
+                        reason: why,
+                    });
+                }
+                continue;
+            }
             match found {
                 None => kept.push(p),
                 Some(f) if !vault => blocked.push((f, VAULT_FIRST.into())),

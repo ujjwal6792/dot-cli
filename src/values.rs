@@ -257,7 +257,7 @@ impl Resolver {
         if self.is_secret(name) {
             crate::secrets::marker(name)
         } else {
-            value.to_string()
+            crate::detect::shown_value(value)
         }
     }
 
@@ -702,8 +702,8 @@ pub fn describe(resolver: &Resolver, c: &VarChange) -> String {
     format!(
         "variable {} changed: {} → {} (staging updates {})",
         c.name,
-        c.old,
-        c.new,
+        resolver.shown(&c.name, &c.old),
+        resolver.shown(&c.name, &c.new),
         update_target(resolver, &c.name)
     )
 }
@@ -860,6 +860,12 @@ pub fn plan_set(
     {
         return Err(refuse(format!(
             "{k} is a secret; its value is set with `dw values add-secret {k}` in a terminal"
+        )));
+    }
+    if crate::detect::is_key_format(value) {
+        return Err(refuse(format!(
+            "the value of {name} looks like a secret key, and variables are stored in plain \
+             text; store it as a secret with `dw values add-secret` under a name no variable uses"
         )));
     }
     let registry = repo::read_registry(&repo)?;

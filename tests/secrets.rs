@@ -499,3 +499,28 @@ fn the_track_note_of_a_private_key_says_the_file_is_encrypted() {
         "{dry}"
     );
 }
+
+#[test]
+fn a_variable_never_takes_a_value_that_looks_like_a_secret() {
+    let t = with_vault();
+    let gh = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let r = run(&t, &["values", "set-variable", "LOGIN", gh, "--apply"]);
+    assert_eq!(r.code, 1, "{}", r.all());
+    assert!(r.all().contains("dw values add-secret"), "{}", r.all());
+    write(&t, ".conf", "user = someone\n");
+    t.dw_ok(&["track", ".conf", "--apply"]);
+    t.dw_ok(&["values", "set-variable", "LOGIN", "someone", "--apply"]);
+    t.dw_ok(&["values", "wire", ".conf", "LOGIN", "--apply"]);
+    t.dw_ok(&["commit", "-m", "wire"]);
+    write(&t, ".conf", &format!("user = {gh}\n"));
+    let s = run(&t, &["status"]);
+    assert!(!s.all().contains(gh), "{}", s.all());
+    let r = run(&t, &["stage", ".conf"]);
+    assert_eq!(r.code, 1, "{}", r.all());
+    assert!(
+        r.all().contains("variable LOGIN looks like a secret") && !r.all().contains(gh),
+        "{}",
+        r.all()
+    );
+    assert_nowhere(&t, gh);
+}

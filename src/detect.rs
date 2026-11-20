@@ -229,6 +229,20 @@ fn skip_line(line: &str) -> bool {
     line.contains("includeTemplate") || line.len() > 2000
 }
 
+/// A value in a known key format (or a private key), whatever its context.
+pub fn is_key_format(value: &str) -> bool {
+    is_private_key(value) || scan_text(value).iter().any(|h| h.strong)
+}
+
+/// A variable's value as shown: hidden when it looks like a secret.
+pub fn shown_value(value: &str) -> String {
+    if is_key_format(value) || !scan_text(&format!("token = {value}")).is_empty() {
+        "«possible secret»".into()
+    } else {
+        value.to_string()
+    }
+}
+
 /// A PEM private key block (OpenSSH, RSA, EC, PKCS#8, PGP).
 pub fn is_private_key(text: &str) -> bool {
     private_key_begin().is_match(text)
