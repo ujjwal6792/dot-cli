@@ -209,13 +209,17 @@ fn passphrase_lifecycle_passwd_and_recovery() {
     );
 
     ok(&t, &[], &["vault", "lock"]);
-    ok(
+    let out = ok(
         &t,
         &[
             ("DOTWARDEN_TEST_RECOVERY_CODE", &code.to_lowercase()),
             ("DOTWARDEN_TEST_NEW_PASSPHRASE", "third passphrase"),
         ],
         &["vault", "recover"],
+    );
+    assert!(
+        out.contains("keep using the old passphrase") && out.trim_end().ends_with("next: dw sync"),
+        "{out}"
     );
     assert!(ok(&t, &[], &["vault", "status"]).contains("unlocked"));
     ok(&t, &[], &["vault", "lock"]);

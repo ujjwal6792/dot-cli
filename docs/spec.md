@@ -767,8 +767,14 @@ need the vault; `u` unlocks and makes the plan again.
   (lazygit behaviour); `z` undoes.
 - A human who runs `dw track` in a terminal is shown the item's preview and asked
   `Apply now? [Y/n]`: `y` applies it at once as a review of that one item, `n`
-  leaves it in the pending list. Without a terminal, for agents and in the TUI the
-  item is only added (T27).
+  leaves it in the pending list. Without a terminal and for agents the item is
+  only added (T27).
+- In the TUI a human's items are applied as soon as they are made, as lazygit
+  stages: Space/`a` in Files (track, untrack), `i` hide, `E` encrypt, `m` assign,
+  `t`/`D` variants, and the Values edits. Each is one journal entry, so `z`
+  undoes it; the footer says `… done · z undoes`. Exceptions stay in the pending
+  list for the review: an agent's items, and a folder of more than 100 files
+  (T30). Space on a path that already has a pending item drops that item.
 - Agents (CLI without an interactive human approval) may: inspect anything except
   secret values; track, untrack, import, stage, unstage, assign, commit, sync (its
   push becomes a pending item); add secret placeholders and wire references; add
@@ -814,18 +820,38 @@ need the vault; `u` unlocks and makes the plan again.
 
 ## 10. TUI
 
-Layout: left column 1 Status (machine, branch, ahead/behind, vault state, pending
-count), 2 Files (HOME browser, yazi-like, hidden items toggled with `.`), 3 Changes
-(Local / Staged / Incoming / Conflicts), 4 Git (Commits / Branches / Remotes /
-Stash), 5 Machines (registry, assignments, preview-as). Right: main view (diff via
-delta, preview, assignment editor). Bottom-right: Pending list. `V` opens Values
-full screen. Narrow terminals show the focused panel with the main view below it.
+Layout (numbered as lazygit's): left column 1 Status (branch, ahead/behind, the
+vault state when there is a vault, the backup state; the machine name only when
+it is not registered or when there are several), 2 Changes, 3 Git (Commits /
+Branches / Remotes / Stash), and 4 Machines (registry, assignments, preview-as)
+only once a second machine is registered. Right: main view (diff via delta,
+preview, assignment editor); the Pending list below it only while it holds
+items. `V` opens Values full screen. Narrow terminals show the focused panel
+with the main view below it. The TUI always opens on Changes; the browser is
+opened on purpose (T30).
+
+**File browser.** `t` opens the HOME browser over the whole screen, laid out as
+yazi: the parent folder, the folder with its tracking and pending markers, and
+the preview (the folder alone below 60 columns). Hidden items toggle with `.`.
+`Esc` (after ending a range or clearing a filter) and `q` go back to Changes.
+Every folder's last listing is kept, so a folder seen before shows at once while
+it is read again (T30).
+
+Changes is one list, as lazygit's Files panel: conflicts, then local changes,
+staged changes and incoming changes, each row with git's two-column code
+(` M` local, `M ` staged, `??` new, `↓` incoming, `UU` conflict). The keys are
+those of the selected row's kind; staging a local row moves it to the staged
+rows and the cursor to the next local one. Its first line counts the kinds that
+are not empty and the commits to push and to pull (`local 2 · staged 1 · ↑3 to
+push · ↓1 to pull`, initials and arrows when narrow, `clean`). An empty list
+says what waits (`↑1 commit(s) to push: P`), else that it is in step with the
+upstream; its footer starts with stage, commit, push, pull, undo and `t`.
 
 Default keys (lazygit-compatible, remappable in preferences): `Space` stage/track,
-`a` stage all (in Files: track all visible entries of the folder, or untrack/drop them when all already are); `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
+`a` stage all, or unstage all when nothing is left to stage (in the browser: track all visible entries of the folder, or untrack/drop them when all already are); `t` file browser; `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
 `f` fetch, `d` discard, `e` `$EDITOR`, `o` open, `i` hide, `/` filter, `[` `]`
 tabs, `h`/`l` panels, `1`–`5` panels, `x` menu, `z` undo, `?` help, `@` command log,
-`+`/`_` screen mode, `y` copy path, `m` assign, `t` add a variant, `E` encrypt, `.` show hidden,
+`+`/`_` screen mode, `y` copy path, `m` assign, `T` add a variant, `E` encrypt, `.` show hidden,
 `V` values, `G` open lazygit on the repository (suspends dotwarden), `H` history
 of the selected file (Files, Changes) on the Commits tab, `Enter` drill
 in / staging view, `Esc` back, `q` quit, `S` sync (plan dialog, then y/n; §6a),
@@ -886,6 +912,25 @@ Requirements: the event loop never blocks on I/O; background jobs (preview,
 refresh, fetch) never block user actions and are cancelled when superseded; an
 editor or lazygit handoff suspends and restores the terminal; theme colours come
 from preferences.
+
+Refresh (T30, lazygit's model): the status is read after every action, when the
+terminal regains focus and otherwise every 10 s. A status read is never
+cancelled: a request while one runs makes it run once more when it ends, and the
+panels keep the rows they show until the new ones arrive (`⟳` in the Changes
+border meanwhile). The pending list, the tracked set and the hide rules are
+re-read every 2 s.
+
+Status cost (T30): chezmoi's two status columns are computed from `chezmoi
+dump` and `chezmoi state dump` (chezmoi's own rules: type, permission bits and
+SHA-256; column 1 blank without a last-written record) instead of a third
+chezmoi run that renders every template again. Within one process, the render,
+the last-written state and git's answers are remembered under a fingerprint of
+their inputs (`lstat` of the repository's files and git's index, HEAD, refs and
+config; chezmoi's config and state file; whether the vault is unlocked), and a
+HOME file's hash under its `lstat`. A result whose inputs changed in the last
+2 s is never remembered (git's racy-index rule); a repository with `modify_`
+sources is always rendered. One `git status --porcelain=v2 --branch` gives
+branch, HEAD, upstream and ahead/behind; the remaining reads run side by side.
 
 ## 11. Recovery
 

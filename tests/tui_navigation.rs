@@ -191,23 +191,15 @@ fn crowd_status(tui: &mut Tui) {
 }
 
 #[test]
-fn the_left_column_at_80x24_shows_its_tab_bar_and_status_lines_whole() {
+fn the_left_column_at_80x24_shows_its_counts_and_status_lines_whole() {
     let mut tui = Tui::open(edited());
-    tui.press('3');
+    tui.press('2');
     crowd_status(&mut tui);
     let rows = tui.rows(80, 24);
     let left = left_column(&rows, 28);
-    eprintln!("{}", left.join("\n"));
 
     let status = panel_rows(&left, "[1] Status").join(" ");
-    for whole in [
-        "local 12 · staged 3",
-        "incoming 4 · conflicts 1",
-        "pending: 2",
-        "vault: none",
-        "backup: last pushed 9 days ago · 4 unbacked",
-        "testbox",
-    ] {
+    for whole in ["main", "backup: last pushed 9 days ago · 4 unbacked"] {
         assert!(
             status.contains(whole),
             "{whole:?} cut in:\n{}",
@@ -221,24 +213,13 @@ fn the_left_column_at_80x24_shows_its_tab_bar_and_status_lines_whole() {
         left.join("\n")
     );
 
-    for (tab, words) in [
-        (0, vec!["Local", "12", "S3", "I4", "C1"]),
-        (1, vec!["L12", "Staged", "3", "I4", "C1"]),
-        (2, vec!["L12", "S3", "Incoming", "4", "C1"]),
-        (3, vec!["L12", "S3", "I4", "Conflicts", "1"]),
-    ] {
-        for _ in 0..tab {
-            tui.press(']');
-        }
-        let rows = tui.rows(80, 24);
-        let left = left_column(&rows, 28);
-        let bar = panel_rows(&left, "[3] Changes");
-        let got: Vec<&str> = bar[0].split_whitespace().collect();
-        assert_eq!(got, words, "tab {tab}:\n{}", left.join("\n"));
-        for _ in 0..tab {
-            tui.press('[');
-        }
-    }
+    // The words do not fit in 26 columns: initials, every count whole.
+    let changes = panel_rows(&left, "[2] Changes");
+    let got: Vec<&str> = changes[0].split_whitespace().collect();
+    assert_eq!(got, ["L12", "S3", "I4", "C1"], "{}", left.join("\n"));
+    // Conflicts first, then local, staged and incoming rows in one list.
+    assert!(changes[1].starts_with("UU ~/.c0"), "{}", left.join("\n"));
+    assert!(changes[2].starts_with(" M ~/.l0"), "{}", left.join("\n"));
 }
 
 #[test]
@@ -281,7 +262,7 @@ fn long_diff() -> TestEnv {
 
 fn at_diff(w: u16, h: u16) -> Tui {
     let mut tui = Tui::open(long_diff());
-    tui.press('3');
+    tui.press('2');
     let s = tui.screen(w, h);
     assert!(!s.contains("last-line"), "the end is not visible yet:\n{s}");
     tui
@@ -351,7 +332,7 @@ fn the_scroll_position_resets_when_the_selection_changes() {
     t.dw_ok(&["track", ".b", "--apply"]);
     write(&t, ".b", "b2\n");
     let mut tui = Tui::open(t);
-    tui.press('3');
+    tui.press('2');
     tui.scroll(KeyCode::End, KeyModifiers::NONE, 80, 24);
     assert!(tui.app.main_scroll > 0);
     tui.press('j');
@@ -364,7 +345,7 @@ fn long_diff_lines_wrap_so_they_can_be_read_in_full() {
     let long: String = (0..40).map(|i| format!("word{i} ")).collect();
     write(&t, ".a", &format!("{long}END\n"));
     let mut tui = Tui::open(t);
-    tui.press('3');
+    tui.press('2');
     let s = tui.screen(80, 24);
     assert!(s.contains("word0") && s.contains("END"), "{s}");
 }
@@ -385,6 +366,7 @@ fn crowded_home() -> TestEnv {
 #[test]
 fn a_filter_narrows_1500_files_to_the_few_that_match_and_esc_restores_all() {
     let mut tui = Tui::open(crowded_home());
+    tui.press('t');
     let all = names(&tui).len();
     assert!(all >= 1503);
     tui.press('/');
@@ -414,6 +396,7 @@ fn a_filter_narrows_1500_files_to_the_few_that_match_and_esc_restores_all() {
 #[test]
 fn enter_keeps_the_filter_and_returns_to_the_list() {
     let mut tui = Tui::open(crowded_home());
+    tui.press('t');
     tui.press('/');
     tui.type_text("needle");
     tui.code(KeyCode::Enter);
@@ -444,7 +427,7 @@ fn a_filter_in_changes_narrows_the_rows_by_path() {
         write(&t, n, "two\n");
     }
     let mut tui = Tui::open(t);
-    tui.press('3');
+    tui.press('2');
     assert_eq!(tui.app.change_rows().len(), 3);
     tui.press('/');
     tui.type_text("BET");
@@ -490,14 +473,12 @@ fn hiding_with_i_removes_the_entry_from_files_at_once() {
     t.dw_ok(&["init", "--name", "testbox"]);
     write(&t, ".junk", "x\n");
     let mut tui = Tui::open(t);
+    tui.press('t');
     let at = names(&tui).iter().position(|n| n == ".junk").unwrap();
     for _ in 0..at {
         tui.press('j');
     }
     tui.press('i');
-    assert!(names(&tui).contains(&".junk".to_string()), "still pending");
-    tui.press('W');
-    tui.code(KeyCode::Enter);
     assert!(
         !names(&tui).contains(&".junk".to_string()),
         "{:?}",
@@ -549,7 +530,7 @@ fn incoming_pair() -> TestEnv {
 
 fn at_incoming() -> Tui {
     let mut tui = Tui::open(incoming_pair());
-    tui.press('3');
+    tui.press('2');
     tui.press(']');
     tui.press(']');
     tui
@@ -591,9 +572,9 @@ fn the_apply_prompt_lists_the_files_and_marks_the_one_that_replaces_a_file() {
 }
 
 #[test]
-fn empty_git_and_machines_views_name_what_fills_them_and_the_key() {
+fn empty_git_views_name_what_fills_them_and_the_key() {
     let mut tui = Tui::open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press(']');
     tui.press(']');
     tui.press(']');
@@ -606,9 +587,6 @@ fn empty_git_and_machines_views_name_what_fills_them_and_the_key() {
     tui.press('[');
     let s = tui.screen(110, 30);
     assert!(s.contains("No remotes · n add"), "{s}");
-    tui.press('5');
-    let s = tui.screen(110, 30);
-    assert!(s.contains("No preview yet · Enter previews"), "{s}");
 }
 
 #[test]

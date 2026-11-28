@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -23,10 +24,14 @@ use crate::exec;
 use crate::pending::{Action, FileChange, Item, Preview};
 use crate::snapshot;
 use crate::source::{self, decode_source_path};
+use crate::statcache::{Inputs, Memo};
 use crate::store::Store;
 use crate::track::{self, Ctx, git_literal, refuse};
 
 const CHUNK: usize = 400;
+const VAULT_FIRST: &str = "run `dw vault init` first: the secret then moves to the vault";
+const VARIANT_WHOLE: &str = "it can only be stored as an encrypted file, which a variant cannot be; \
+     move it to a file of its own and run `dw encrypt` on that file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +65,7 @@ pub struct Change {
     pub kind: &'static str,
 }
 
+#[derive(Clone)]
 pub(crate) struct Target {
     pub link: bool,
     /// File contents, or the link target for symlinks.
@@ -111,8 +117,68 @@ pub(crate) fn targets(store: &Store) -> Result<BTreeMap<String, Target>> {
     Ok(map)
 }
 
-/// Last-written records: absolute path to (type, content hash).
-pub(crate) fn last_written(store: &Store) -> Result<BTreeMap<String, (String, String)>> {
+/// [`targets`], remembered while nothing it renders from changed: the
+/// repository's files, chezmoi's configuration, whether the vault is unlocked
+/// (secret references render through it) and the environment. A repository
+/// with `modify_` sources, which read HOME while rendering, is always rendered.
+pub(crate) fn targets_memo(store: &Store) -> Result<BTreeMap<String, Target>> {
+    static MEMO: OnceLock<Memo<Arc<BTreeMap<String, Target>>>> = OnceLock::new();
+    let repo = store.repo();
+    let mut inputs = Inputs::new();
+    let names = inputs.tree(&repo, &[".git"]);
+    inputs
+        .path(&store.dirs.chezmoi_config())
+        .value(crate::vault::is_unlocked(store))
+        .value(format!("{:?}", store.env()));
+    let key = inputs
+        .key()
+        .filter(|_| !names.iter().any(|n| n.starts_with("modify_")));
+    let found = MEMO
+        .get_or_init(Memo::new)
+        .get_or(&repo, key, || targets(store).map(Arc::new))?;
+    Ok((*found).clone())
+}
+
+/// A key for everything git reports about the repository: its working tree,
+/// index, HEAD, refs and configuration. `None` while any of them is racy, or
+/// when `.git` is not a folder (its index and refs would be elsewhere).
+pub fn git_key(repo: &Path) -> Option<u64> {
+    let git = repo.join(".git");
+    if !git.is_dir() {
+        return None;
+    }
+    let mut inputs = Inputs::new();
+    inputs.tree(repo, &[".git"]);
+    for f in [
+        "HEAD",
+        "index",
+        "packed-refs",
+        "config",
+        "FETCH_HEAD",
+        "MERGE_HEAD",
+        "ORIG_HEAD",
+        "REBASE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "info/exclude",
+    ] {
+        inputs.path(&git.join(f));
+    }
+    inputs.tree(&git.join("refs"), &[]);
+    inputs.key()
+}
+
+/// One entry state as chezmoi compares them: type, permission bits and
+/// content hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// `file`, `symlink`, `dir`, `remove` (absent) or another chezmoi type.
+    pub ty: String,
+    pub perm: u32,
+    pub sha: String,
+}
+
+/// chezmoi's last-written entry states, by absolute path.
+fn last_states(store: &Store) -> Result<BTreeMap<String, Entry>> {
     let out = store.chezmoi(&["state", "dump", "--format", "json"])?;
     let v: Value = serde_json::from_str(&out.stdout).context("reading chezmoi state")?;
     Ok(v["entryState"]
@@ -122,35 +188,102 @@ pub(crate) fn last_written(store: &Store) -> Result<BTreeMap<String, (String, St
         .map(|(k, e)| {
             (
                 k.clone(),
-                (
-                    e["type"].as_str().unwrap_or_default().to_string(),
-                    e["contentsSHA256"].as_str().unwrap_or_default().to_string(),
-                ),
+                Entry {
+                    ty: e["type"].as_str().unwrap_or_default().to_string(),
+                    perm: e["mode"].as_u64().unwrap_or(0) as u32 & 0o777,
+                    sha: e["contentsSHA256"].as_str().unwrap_or_default().to_string(),
+                },
             )
         })
         .collect())
 }
 
-/// `chezmoi status` columns per target path.
-fn status_columns(store: &Store) -> Result<BTreeMap<String, (char, char)>> {
-    let mut args: Vec<String> = ["status", "--include=files,symlinks"]
-        .map(String::from)
-        .into();
-    match crate::variants::render_scope(store)? {
-        Some(paths) if paths.is_empty() => return Ok(BTreeMap::new()),
-        Some(paths) => args.extend(paths),
-        None => {}
-    }
-    let out = store.chezmoi(&args)?;
-    Ok(out
-        .stdout
-        .lines()
-        .filter(|l| l.len() > 3)
-        .map(|l| {
-            let mut c = l.chars();
-            (l[3..].to_string(), (c.next().unwrap(), c.next().unwrap()))
-        })
+/// [`last_states`], remembered while chezmoi's state database is unchanged.
+fn last_states_memo(store: &Store) -> Result<BTreeMap<String, Entry>> {
+    static MEMO: OnceLock<Memo<Arc<BTreeMap<String, Entry>>>> = OnceLock::new();
+    let mut inputs = Inputs::new();
+    inputs.path(&store.dirs.chezmoi_state());
+    let found = MEMO
+        .get_or_init(Memo::new)
+        .get_or(&store.repo(), inputs.key(), || {
+            last_states(store).map(Arc::new)
+        })?;
+    Ok((*found).clone())
+}
+
+/// Last-written records: absolute path to (type, content hash).
+pub(crate) fn last_written(store: &Store) -> Result<BTreeMap<String, (String, String)>> {
+    Ok(last_states(store)?
+        .into_iter()
+        .map(|(k, e)| (k, (e.ty, e.sha)))
         .collect())
+}
+
+/// The entry state of a HOME path as chezmoi reads it; the content hash comes
+/// from the stat cache, so an unchanged file is not read again.
+fn actual_entry(path: &Path) -> Entry {
+    use std::os::unix::fs::PermissionsExt;
+    let entry = |ty: &str, perm: u32, sha: String| Entry {
+        ty: ty.into(),
+        perm,
+        sha,
+    };
+    let Ok(m) = fs::symlink_metadata(path) else {
+        return entry("remove", 0, String::new());
+    };
+    let t = m.file_type();
+    if t.is_symlink() || t.is_file() {
+        let sha = crate::statcache::content_sha(path, &m).unwrap_or_default();
+        if t.is_symlink() {
+            return entry("symlink", 0, sha);
+        }
+        return entry("file", m.permissions().mode() & 0o777, sha);
+    }
+    if t.is_dir() {
+        return entry("dir", m.permissions().mode() & 0o777, String::new());
+    }
+    entry("other", 0, String::new())
+}
+
+/// The two columns `chezmoi status` prints, computed from what dump and state
+/// dump already returned instead of a third chezmoi run that renders every
+/// template again. As chezmoi's `statuscmd.go`: nothing when HOME is the
+/// target; else column 2 compares HOME with the target, column 1 the last
+/// written state with HOME (blank without a record).
+fn status_columns(
+    home: &Path,
+    targets: &BTreeMap<String, Target>,
+    last: &BTreeMap<String, Entry>,
+) -> BTreeMap<String, (char, char)> {
+    let mut out = BTreeMap::new();
+    for (rel, t) in targets {
+        let abs = home.join(rel);
+        let actual = actual_entry(&abs);
+        let target = Entry {
+            ty: if t.link { "symlink" } else { "file" }.into(),
+            perm: if t.link { 0 } else { t.perm as u32 & 0o777 },
+            sha: t.sha(),
+        };
+        if actual == target {
+            continue;
+        }
+        let absent = actual.ty == "remove";
+        let y = if absent { 'A' } else { 'M' };
+        let x = match last.get(&abs.to_string_lossy().into_owned()) {
+            Some(w) if *w != actual => {
+                if absent {
+                    'D'
+                } else if w.ty == "remove" {
+                    'A'
+                } else {
+                    'M'
+                }
+            }
+            _ => ' ',
+        };
+        out.insert(rel.clone(), (x, y));
+    }
+    out
 }
 
 /// Paths changed between HEAD and the index: `(status letter, repo path)`.
@@ -204,19 +337,36 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
     let home = &store.dirs.home;
     let repo = store.repo();
     let prints = crate::fingerprints::before(store, &ctx.tracked);
-    let targets = targets(store)?;
+    // The renders, chezmoi's state and the index are independent reads.
+    let (targets, states, staged_list) = std::thread::scope(|s| {
+        let states = s.spawn(|| last_states_memo(store));
+        let staged = s.spawn(|| {
+            static MEMO: OnceLock<Memo<Vec<(char, String)>>> = OnceLock::new();
+            MEMO.get_or_init(Memo::new)
+                .get_or(&repo, git_key(&repo), || staged_paths(store))
+        });
+        (
+            targets_memo(store),
+            states.join().expect("chezmoi state"),
+            staged.join().expect("staged paths"),
+        )
+    });
+    let (targets, states) = (targets?, states?);
     if let Some(before) = prints {
         crate::fingerprints::record(store, before, &ctx.tracked, &targets);
     }
-    let columns = status_columns(store)?;
-    let last = last_written(store)?;
+    let columns = status_columns(home, &targets, &states);
+    let last: BTreeMap<String, (String, String)> = states
+        .into_iter()
+        .map(|(k, e)| (k, (e.ty, e.sha)))
+        .collect();
     let clashes = crate::variants::clashes(store)?;
     let locked = crate::values::locked_files(store)?;
     let vars = crate::variants::Variants::read(&repo)?;
     let mut changes = Vec::new();
 
     let mut staged: BTreeMap<String, &'static str> = BTreeMap::new();
-    for (letter, path) in staged_paths(store)? {
+    for (letter, path) in staged_list? {
         match repo_target(&repo, &vars, &path) {
             Some(target) => {
                 let present = fs::symlink_metadata(repo.join(&path)).is_ok();
@@ -539,7 +689,7 @@ pub(crate) fn stage_with(
     {
         let found = crate::detect::found_in(store, &files);
         if !found.is_empty() && !crate::vault::exists(store) {
-            let msg = crate::detect::no_vault_message(&found);
+            let msg = crate::detect::no_vault_message(&found, "stage");
             if found
                 .iter()
                 .any(|f| sel.is_some_and(|s| s.contains(&f.rel)))
@@ -549,7 +699,7 @@ pub(crate) fn stage_with(
                 for f in &found {
                     skipped.push(Skipped {
                         path: track::tilde(&f.rel),
-                        reason: "holds a secret — run `dw vault init` first: the secret then moves to the vault".into(),
+                        reason: format!("holds a secret ({}) — {VAULT_FIRST}", f.where_text()),
                     });
                 }
             }
@@ -582,6 +732,109 @@ pub(crate) fn stage_with(
                 ));
             }
             files.retain(|f| !found.iter().any(|x| &x.rel == f));
+        }
+    }
+    // Files with references and variant files are written from HOME as well: a
+    // secret in their new literal text moves to the vault the same way.
+    {
+        let vault = crate::vault::exists(store);
+        let mut taken = crate::detect::taken(store);
+        let mut blocked: Vec<(crate::detect::Found, String)> = Vec::new();
+        let mut kept = Vec::new();
+        for mut p in std::mem::take(&mut ref_files) {
+            let text = String::from_utf8_lossy(&p.bytes).into_owned();
+            let found = if p.extra.is_empty() && crate::render::file_id(&text).is_none() {
+                crate::detect::literal_secrets(store, &p.rel, &text)
+            } else {
+                None
+            };
+            let variant = vars.0.contains_key(&p.rel);
+            // A variable is plain text: it never takes a value that is flagged in HOME.
+            if let Some(ch) = p.changes.iter().find(|c| {
+                !resolver.is_secret(&c.name)
+                    && (crate::detect::is_key_format(&c.new)
+                        || crate::detect::found_in(store, std::slice::from_ref(&p.rel))
+                            .iter()
+                            .any(|f| f.values.iter().any(|(v, _, _)| c.new.contains(v.as_str()))))
+            }) {
+                let why = format!(
+                    "the new value of variable {} looks like a secret, and variables are stored \
+                     in plain text; put the old value back, or make it a secret with \
+                     `dw values add-secret` and `dw values wire`",
+                    ch.name
+                );
+                if sel.is_some_and(|s| s.contains(&p.rel)) {
+                    refusals.push((Kind::Error, format!("~/{}: {why}", p.rel)));
+                } else {
+                    skipped.push(Skipped {
+                        path: track::tilde(&p.rel),
+                        reason: why,
+                    });
+                }
+                continue;
+            }
+            match found {
+                None => kept.push(p),
+                Some(f) if !vault => blocked.push((f, VAULT_FIRST.into())),
+                Some(f) if f.whole && variant => blocked.push((f, VARIANT_WHOLE.into())),
+                Some(f) if dry_run => {
+                    notes_secret.push(format!(
+                        "~/{} holds a secret: staging stores it in the vault",
+                        f.rel
+                    ));
+                    kept.push(p);
+                }
+                Some(f) => {
+                    let san = crate::detect::sanitize_stored(store, &f, &text, &mut taken)?;
+                    p.bytes = san.bytes;
+                    p.extra = san.extra;
+                    kept.push(p);
+                }
+            }
+        }
+        ref_files = kept;
+        for (rel, file) in std::mem::take(&mut variant_files) {
+            let home = fs::read_to_string(store.dirs.home.join(&rel)).unwrap_or_default();
+            match crate::detect::literal_secrets(store, &rel, &home) {
+                None => variant_files.push((rel, file)),
+                Some(f) if !vault => blocked.push((f, VAULT_FIRST.into())),
+                Some(f) if f.whole => blocked.push((f, VARIANT_WHOLE.into())),
+                Some(f) if dry_run => {
+                    notes_secret.push(format!(
+                        "~/{rel} holds a secret: staging stores it in the vault"
+                    ));
+                    variant_files.push((rel, file));
+                }
+                Some(f) => {
+                    let san = crate::detect::sanitize_stored(store, &f, &home, &mut taken)?;
+                    ref_files.push(crate::values::RefStage {
+                        rel,
+                        dest: crate::variants::repo_path(&file),
+                        bytes: san.bytes,
+                        changes: Vec::new(),
+                        unchanged: false,
+                        extra: san.extra,
+                        remove: None,
+                    });
+                }
+            }
+        }
+        for (f, what) in blocked {
+            if sel.is_some_and(|s| s.contains(&f.rel)) {
+                refusals.push((
+                    Kind::Error,
+                    format!(
+                        "possible secret in ~/{} ({}) — {what}",
+                        f.rel,
+                        f.where_text()
+                    ),
+                ));
+            } else {
+                skipped.push(Skipped {
+                    path: track::tilde(&f.rel),
+                    reason: format!("holds a secret ({}) — {what}", f.where_text()),
+                });
+            }
         }
     }
     if let Some((kind, _)) = refusals.first() {

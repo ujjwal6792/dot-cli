@@ -179,7 +179,7 @@ fn a_secret_in_a_tracked_folder_is_skipped_and_never_committed() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert!(
         r.out
-            .contains("skipped ~/.config/app/token: holds a secret — run `dw vault init`"),
+            .contains("skipped ~/.config/app/token: holds a secret (line 1, GITHUB_TOKEN) — run `dw vault init`"),
         "{}",
         r.out
     );
@@ -606,7 +606,8 @@ fn a_vault_file_changed_by_an_incoming_commit_is_skipped() {
     let (a, remote) = two_vault_files_synced();
     let mut b = TestEnv::new();
     with_vault(&mut b);
-    b.dw_ok(&["clone", remote.to_str().unwrap(), "--name", "beta"]);
+    let clone = dw(&b, &["clone", remote.to_str().unwrap(), "--name", "beta"]);
+    assert_eq!(clone.code, 4, "the vault files wait for an unlock (T29)");
     b.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
     b.dw_ok(&["vault", "unlock"]);
     b.dw_ok(&["apply", "--all"]);

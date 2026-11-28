@@ -66,7 +66,7 @@ fn open(t: TestEnv) -> Tui {
         _tx: tx,
     };
     tui.settle();
-    tui.press('3');
+    tui.press('2');
     tui
 }
 
@@ -124,7 +124,7 @@ impl Tui {
 #[test]
 fn git_branches_create_switch_and_delete_have_previews() {
     let mut tui = open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press(']');
     tui.press('n');
     tui.type_text("other");
@@ -156,7 +156,7 @@ fn git_branches_create_switch_and_delete_have_previews() {
 #[test]
 fn git_stash_confirmation_lists_home_and_round_trips() {
     let mut tui = open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press('[');
     tui.press('s');
     let screen = tui.screen();
@@ -212,7 +212,7 @@ fn h_shows_the_history_of_one_file_and_esc_shows_all_commits() {
 #[test]
 fn remotes_tab_adds_an_unverifiable_host_on_confirmation_and_removes() {
     let mut tui = open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press(']');
     tui.press(']');
     tui.press('n');
@@ -254,13 +254,13 @@ fn git_history_restore_is_reviewed_as_incoming_before_apply() {
     t.dw_ok(&["commit", "-m", "second"]);
     let head = t.git(&t.dirs().repo(), &["rev-parse", "HEAD"]);
     let mut tui = open(t);
-    tui.press('4');
+    tui.press('3');
     tui.press('j');
     tui.press('R');
     assert!(tui.screen().contains("Review restore"));
     tui.press('y');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "two\n");
-    tui.press('3');
+    tui.press('2');
     tui.press(']');
     tui.press(']');
     assert!(tui.app.change_rows().iter().any(|c| c.kind == "restore"));
@@ -286,7 +286,7 @@ fn commits_cursor_diff_paging_and_revert_confirmation() {
         );
     }
     let mut tui = open(t);
-    tui.press('4');
+    tui.press('3');
     assert_eq!(tui.app.commits.len(), 50);
     for _ in 0..51 {
         tui.press('j');
@@ -317,37 +317,33 @@ fn commits_cursor_diff_paging_and_revert_confirmation() {
 }
 
 #[test]
-fn space_stages_on_the_local_tab_and_unstages_on_the_staged_tab() {
+fn one_list_space_stages_and_unstages_and_a_toggles_all() {
     let mut tui = open(edited());
     assert_eq!(tui.app.focus, Panel::Changes);
     let screen = tui.screen();
     assert!(
-        screen.contains("Local 1") && screen.contains("~/.a"),
+        screen.contains("local 1") && screen.contains(" M ~/.a"),
         "{screen}"
     );
-    assert!(
-        screen.contains("local 1 · staged 0"),
-        "status counts:\n{screen}"
-    );
 
+    // The staged row stays in the same list, marked in the left column.
     tui.press(' ');
     assert_eq!(tui.changes(), [".a:staged"]);
-    assert!(tui.screen().contains("local 0 · staged 1"));
-
-    tui.press(']');
-    assert!(tui.screen().contains("~/.a"));
+    let screen = tui.screen();
+    assert!(
+        screen.contains("staged 1") && !screen.contains("local") && screen.contains("M  ~/.a"),
+        "{screen}"
+    );
     tui.press(' ');
     assert_eq!(tui.changes(), [".a:local"]);
 
-    tui.press('[');
     tui.press('a');
-    assert_eq!(tui.changes(), [".a:staged"], "a stages everything on Local");
-    tui.press(']');
+    assert_eq!(tui.changes(), [".a:staged"], "a stages everything");
     tui.press('a');
     assert_eq!(
         tui.changes(),
         [".a:local"],
-        "a unstages everything on Staged"
+        "a again unstages everything when nothing is left to stage"
     );
 }
 
@@ -468,11 +464,9 @@ fn incoming_files_are_applied_after_a_y_n_prompt_with_a_snapshot() {
     fs::write(repo.join("home/dot_a"), "remote\n").unwrap();
     t.git(&repo, &["commit", "-qam", "from elsewhere"]);
     let mut tui = open(t);
-    tui.press(']');
-    tui.press(']');
     let screen = tui.screen();
     assert!(
-        screen.contains("Incoming 1") && screen.contains("~/.a"),
+        screen.contains("incoming 1") && screen.contains("↓  ~/.a"),
         "{screen}"
     );
     tui.press(' ');
@@ -513,6 +507,41 @@ fn the_apply_prompt_names_existing_files_dotwarden_never_wrote() {
     assert!(
         screen.contains("! ~/.n") && screen.contains("  ~/.a"),
         "the file that replaces is marked, the other is listed unmarked: {screen}"
+    );
+}
+
+#[test]
+fn changes_says_what_waits_to_be_pushed() {
+    let t = edited();
+    t.dw_ok(&["discard", ".a", "--yes"]);
+    let remote = t.root.path().join("r.git");
+    t.git(
+        &t.home,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
+    t.dw_ok(&["push", "--yes"]);
+    write(&t, ".a", "three\n");
+    t.dw_ok(&["stage", ".a"]);
+    t.dw_ok(&["commit", "-m", "three"]);
+    let mut tui = open(t);
+    let screen = tui.screen();
+    assert!(
+        screen.contains("↑1 to push") && screen.contains("↑1 commit(s) to push: P"),
+        "{screen}"
+    );
+    tui.press('P');
+    tui.press('y');
+    let screen = tui.screen();
+    assert!(
+        screen.contains("No changes, in step with origin/main"),
+        "{screen}"
     );
 }
 
@@ -613,4 +642,18 @@ fn staging_view_of_a_secret_file_is_read_only_and_masked() {
         "{screen}"
     );
     assert!(tui.changes().contains(&".env:local".to_string()));
+}
+
+#[test]
+fn space_and_a_never_stage_a_secret_without_a_vault() {
+    let mut tui = open(edited());
+    let secret = "Zq8x7Lm2Pq9wRt5vYb3nKd6HfJs1AaGc";
+    write(&tui.t, ".a", &format!("two\napi_token = {secret}\n"));
+    tui.press(' ');
+    tui.press('a');
+    assert_eq!(tui.changes(), [".a:local"]);
+    let repo = tui.t.dirs().repo();
+    for args in [&["diff", "--cached"][..], &["log", "-p", "--all"]] {
+        assert!(!tui.t.git(&repo, args).contains(secret), "{args:?}");
+    }
 }

@@ -40,6 +40,7 @@ pub mod share;
 pub mod snapshot;
 pub mod source;
 pub mod stashes;
+pub mod statcache;
 pub mod status;
 pub mod store;
 pub mod sync;

@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use std::collections::BTreeSet;
 
 use super::actions::{self, Scope};
-use super::app::{App, Dialog, Load, Panel, Review, TABS};
+use super::app::{App, Dialog, Load, Panel, Review};
 use crate::paths::tilde;
 use crate::source::TrackState;
 use crate::track::Outcome;
@@ -106,7 +106,7 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
     }
     if panel == Panel::Files {
         title = format!(
-            " [2] Files {}{}",
+            " Files {}{}",
             tilde(&app.files.root, &app.files.cwd),
             if app.files.show_hidden {
                 " (+hidden) "
@@ -116,7 +116,7 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
         );
     }
     if panel == Panel::Git {
-        title = format!(" [4] Git · {} ", git_sub(app));
+        title = format!(" [{}] Git · {} ", panel.number(), git_sub(app));
     }
     let focused = app.focus == panel;
     Block::default()
@@ -487,6 +487,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_log(f, app, body);
     } else if app.values.is_some() {
         draw_values(f, app, body);
+    } else if app.focus == Panel::Files {
+        draw_browser(f, app, body);
     } else if is_single_panel(area) {
         // The focused panel on top and the main view below it, so that a diff
         // can be read and scrolled in a small terminal.
@@ -504,10 +506,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let [left, right] =
             Layout::horizontal([Constraint::Length(left_w), Constraint::Min(10)]).areas(body);
         draw_left(f, app, left);
-        let [main, pending] =
-            Layout::vertical([Constraint::Min(5), Constraint::Length(6)]).areas(right);
-        draw_main(f, app, main);
-        draw_pending(f, app, pending);
+        if app.shows_pending() {
+            let [main, pending] =
+                Layout::vertical([Constraint::Min(5), Constraint::Length(6)]).areas(right);
+            draw_main(f, app, main);
+            draw_pending(f, app, pending);
+        } else {
+            draw_main(f, app, right);
+        }
     }
 
     // A dialog shows its keys on its own last line (R4).
@@ -549,7 +555,8 @@ fn draw_left(f: &mut Frame, app: &mut App, area: Rect) {
     let width = usize::from(area.width.saturating_sub(2));
     // The others keep their rows; Status gets what is left, its last lines
     // (the backup state, which a banner repeats when it matters) going first.
-    let others: u16 = Panel::ALL
+    let panels = app.panels();
+    let others: u16 = panels
         .iter()
         .filter(|p| **p != Panel::Status)
         .map(|p| if *p == app.focus { 5 } else { 3 })
@@ -557,7 +564,7 @@ fn draw_left(f: &mut Frame, app: &mut App, area: Rect) {
     let status_rows = (status_lines(app, width).len() as u16 + 2)
         .min(area.height.saturating_sub(others))
         .max(3);
-    let constraints: Vec<Constraint> = Panel::ALL
+    let constraints: Vec<Constraint> = panels
         .iter()
         .map(|p| {
             if *p == app.focus {
@@ -570,7 +577,7 @@ fn draw_left(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let rects = Layout::vertical(constraints).split(area);
-    for (panel, rect) in Panel::ALL.iter().zip(rects.iter()) {
+    for (panel, rect) in panels.iter().zip(rects.iter()) {
         draw_panel(f, app, *panel, *rect, *panel == app.focus);
     }
 }
@@ -847,14 +854,10 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         .map(|l| Line::styled(l, Style::default().fg(Color::Red)))
         .collect(),
         Load::Ready(s) => {
-            let machine = match &s.machine {
-                Some(m) => match &m.registered {
-                    Some(r) => format!("{} ({}/{})", m.name, r.platform, r.distribution),
-                    None => format!("{} NOT IN REGISTRY: dw machine use", m.name),
-                },
-                None => "no machine".into(),
-            };
-            let git: Vec<String> = match &s.repo {
+            // One line for the branch, one for the vault when there is one,
+            // one for the backup: the counts live in Changes, the pending
+            // count in the Pending pane.
+            let mut git: Vec<String> = match &s.repo {
                 Some(r) => {
                     let mut t = vec![r.branch.clone().unwrap_or_else(|| "?".into())];
                     t.push(match (r.ahead, r.behind) {
@@ -868,33 +871,33 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 }
                 None => vec!["not initialised".into()],
             };
-            let vault = format!(
-                "vault: {}{}",
-                s.vault.label(),
-                match s.vault_locked_files.len() {
-                    0 => String::new(),
-                    n => format!(" ({n} need the vault)"),
+            match &s.machine {
+                Some(m) if m.registered.is_none() => {
+                    git.push(format!("· {} NOT IN REGISTRY: dw machine use", m.name))
                 }
-            );
-            let n = app.change_counts();
-            let blocked = s.variants.iter().filter(|v| v.clash.is_some()).count();
-            let mut counts = vec![
-                format!("local {}", n[0]),
-                format!("staged {}", n[1]),
-                format!("incoming {}", n[2]),
-                format!("conflicts {}", n[3]),
-            ];
-            if blocked > 0 {
-                counts.push(format!("blocked {blocked}"));
+                Some(m) if app.shows_machines() => git.push(format!("· {}", m.name)),
+                _ => {}
             }
-            let mut lines = plain(machine, " ");
-            lines.extend(pack(&git, " ", width).into_iter().map(Line::from));
-            lines.extend(
-                pack(&[vault, format!("pending: {}", s.pending)], " · ", width)
-                    .into_iter()
-                    .map(Line::from),
-            );
-            lines.extend(pack(&counts, " · ", width).into_iter().map(Line::from));
+            let mut lines: Vec<Line<'static>> =
+                pack(&git, " ", width).into_iter().map(Line::from).collect();
+            if s.vault.exists {
+                let vault = format!(
+                    "vault: {}{}",
+                    s.vault.label(),
+                    match s.vault_locked_files.len() {
+                        0 => String::new(),
+                        n => format!(" ({n} need the vault)"),
+                    }
+                );
+                lines.extend(plain(vault, " "));
+            }
+            let blocked = s.variants.iter().filter(|v| v.clash.is_some()).count();
+            if blocked > 0 {
+                lines.push(Line::styled(
+                    format!("{blocked} variant file(s) blocked"),
+                    Style::default().fg(Color::Red),
+                ));
+            }
             if let Some(b) = &s.backup
                 && let Some(summary) = &b.summary
             {
@@ -919,45 +922,66 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     }
 }
 
-/// The Changes tab bar in `width` columns: whole names with counts when they
-/// fit, else the active tab's name and the others' initials, else initials.
-fn tab_bar(counts: [usize; 4], active: usize, width: usize) -> Vec<Span<'static>> {
-    let on = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    let off = Style::default().fg(Color::DarkGray);
-    let build = |full: &dyn Fn(usize) -> bool, pad: &str| -> Vec<Span<'static>> {
-        TABS.iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let label = if full(i) {
-                    format!("{pad}{name} {}{pad}", counts[i])
-                } else {
-                    format!("{pad}{}{}{pad}", &name[..1], counts[i])
-                };
-                Span::styled(label, if i == active { on } else { off })
-            })
-            .collect()
+/// Commits to push and to pull (fetched, not pulled yet); zero without an
+/// upstream.
+fn ahead_behind(app: &App) -> (u32, u32) {
+    match &app.status {
+        Load::Ready(s) => s
+            .repo
+            .as_ref()
+            .map_or((0, 0), |r| (r.ahead.unwrap_or(0), r.behind.unwrap_or(0))),
+        _ => (0, 0),
+    }
+}
+
+/// `local 1 · staged 2 · ↑3 to push`: the counts that are not zero, then
+/// the commits to push and to pull; initials and arrows when the words do not
+/// fit in `width`; `clean` when there is nothing.
+fn counts_text(n: [usize; 4], (ahead, behind): (u32, u32), width: usize) -> String {
+    let names = ["local", "staged", "incoming", "conflicts"];
+    let shown: Vec<(usize, usize)> = (0..4).filter(|i| n[*i] > 0).map(|i| (i, n[i])).collect();
+    let mut words: Vec<String> = shown
+        .iter()
+        .map(|(i, c)| format!("{} {c}", names[*i]))
+        .collect();
+    let mut short: Vec<String> = shown
+        .iter()
+        .map(|(i, c)| format!("{}{c}", names[*i][..1].to_uppercase()))
+        .collect();
+    for (count, arrow, verb) in [(ahead, '↑', "push"), (behind, '↓', "pull")] {
+        if count > 0 {
+            words.push(format!("{arrow}{count} to {verb}"));
+            short.push(format!("{arrow}{count}"));
+        }
+    }
+    if words.is_empty() {
+        return "clean".into();
+    }
+    let words = words.join(" · ");
+    if words.chars().count() <= width {
+        return words;
+    }
+    short.join(" ")
+}
+
+/// The two-column code of a change, as `git status --short` shows it: the
+/// left column staged (green), the right one not yet (red); `↓` incoming,
+/// `UU` a conflict.
+fn change_code(c: &crate::changes::Change) -> (String, Color) {
+    use crate::changes::State;
+    let letter = match c.kind {
+        "deleted" | "removed" => 'D',
+        "new" => 'A',
+        "repo" => '#',
+        _ => 'M',
     };
-    let total = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
-    let tries = [
-        build(&|_| true, " "),
-        build(&|i| i == active, " "),
-        build(&|_| false, " "),
-        build(&|_| false, ""),
-    ];
-    for t in &tries[..3] {
-        if total(t) <= width {
-            return t.clone();
-        }
+    match c.state {
+        State::Staged => (format!("{letter} "), Color::Green),
+        State::New => ("??".into(), Color::Red),
+        State::Local => (format!(" {letter}"), Color::Red),
+        State::Incoming => ("↓ ".into(), Color::Cyan),
+        State::Conflict => ("UU".into(), Color::Red),
     }
-    let [.., last] = tries;
-    let mut out = Vec::new();
-    for (i, span) in last.into_iter().enumerate() {
-        if i > 0 {
-            out.push(Span::raw(" "));
-        }
-        out.push(span);
-    }
-    out
 }
 
 /// `/text█  3/1500`: the filter, its last characters when it is long.
@@ -980,12 +1004,20 @@ fn filter_line(
 }
 
 fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect, expanded: bool) {
-    if !expanded {
-        let n = app.change_counts();
-        let text = format!("L{} S{} I{} C{}", n[0], n[1], n[2], n[3]);
-        return f.render_widget(Paragraph::new(text).block(block), area);
-    }
     let counts = app.change_counts();
+    // The old rows stay while the status is read again; this marks it.
+    let block = if app.status_running && !matches!(app.status, Load::Loading) {
+        block.title(Line::styled(" ⟳ ", Style::default().fg(Color::DarkGray)))
+    } else {
+        block
+    };
+    if !expanded {
+        let width = usize::from(area.width.saturating_sub(2));
+        return f.render_widget(
+            Paragraph::new(counts_text(counts, ahead_behind(app), width)).block(block),
+            area,
+        );
+    }
     let inner = block.inner(area);
     f.render_widget(block, area);
     let filtering = app.filtering && app.focus == Panel::Changes;
@@ -996,10 +1028,17 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         Constraint::Min(1),
     ])
     .areas(inner);
-    let tabs = tab_bar(counts, app.changes_tab, usize::from(inner.width));
-    f.render_widget(Paragraph::new(Line::from(tabs)), head);
+    f.render_widget(
+        Paragraph::new(counts_text(
+            counts,
+            ahead_behind(app),
+            usize::from(inner.width),
+        ))
+        .style(Style::default().fg(Color::DarkGray)),
+        head,
+    );
     if filtered {
-        let total = counts[app.changes_tab];
+        let total: usize = counts.iter().sum();
         let shown = app.change_rows().len();
         let line = filter_line(
             &app.changes_filter,
@@ -1014,12 +1053,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         .change_rows()
         .iter()
         .map(|c| {
-            let (mark, colour) = match (c.state, c.kind) {
-                (_, "deleted" | "removed") => ("-", Color::Red),
-                (_, "new") => ("+", Color::Green),
-                (_, "repo") => ("#", Color::Blue),
-                _ => ("~", Color::Yellow),
-            };
+            let (mark, colour) = change_code(c);
             let name = if c.kind == "repo" {
                 format!("{} (repository)", c.path)
             } else {
@@ -1041,7 +1075,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
             _ if !app.changes_filter.is_empty() => {
                 format!("No match for /{} · Esc clears", app.changes_filter)
             }
-            _ => empty_changes(app.changes_tab).to_string(),
+            _ => empty_changes(app),
         };
         return f.render_widget(
             Paragraph::new(msg)
@@ -1058,14 +1092,98 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
     );
 }
 
-/// R7: an empty tab names what fills it and the key.
-fn empty_changes(tab: usize) -> &'static str {
-    match tab {
-        0 => "No local changes · edit a tracked file",
-        1 => "Nothing staged · Space stages a local change",
-        2 => "No incoming changes · f fetch",
-        _ => "No conflicts · f fetch may bring some",
+/// R7: an empty list names what fills it and the key: first what waits to be
+/// pushed or pulled, then how to make a change.
+fn empty_changes(app: &App) -> String {
+    let Load::Ready(s) = &app.status else {
+        return "No changes".into();
+    };
+    if s.tracked_files == 0 && s.tracked_folders == 0 {
+        return "Nothing tracked yet · t opens the file browser, Space there tracks".into();
     }
+    let (ahead, behind) = ahead_behind(app);
+    let mut waiting = Vec::new();
+    if ahead > 0 {
+        waiting.push(format!("↑{ahead} commit(s) to push: P"));
+    }
+    if behind > 0 {
+        waiting.push(format!("↓{behind} commit(s) to pull: p"));
+    }
+    if !waiting.is_empty() {
+        return format!("No local changes · {}", waiting.join(" · "));
+    }
+    match s.repo.as_ref().and_then(|r| r.upstream.as_deref()) {
+        Some(u) => {
+            format!("No changes, in step with {u} · edit a tracked file, or t to track another")
+        }
+        None => "No changes · edit a tracked file, or t to track another".into(),
+    }
+}
+
+/// The file browser over the whole screen, as yazi lays it out: the parent
+/// folder, the folder with its tracking markers, and the preview. Narrow
+/// terminals keep the folder only.
+fn draw_browser(f: &mut Frame, app: &mut App, area: Rect) {
+    let at_root = app.files.cwd == app.files.root;
+    let (parent, list, preview) = match (area.width >= NARROW_WIDTH, at_root) {
+        (false, _) => (0, 1, 0),
+        (true, true) => (0, 1, 1),
+        (true, false) => (1, 4, 3),
+    };
+    let [p, l, v] = Layout::horizontal([
+        Constraint::Fill(parent),
+        Constraint::Fill(list),
+        Constraint::Fill(preview),
+    ])
+    .areas(area);
+    if parent > 0 {
+        draw_parent(f, app, p);
+    }
+    let block = panel_block(app, Panel::Files);
+    draw_files(f, app, block, l);
+    if preview > 0 {
+        draw_main(f, app, v);
+    }
+}
+
+/// The browser's parent column: the folder above, the current one marked.
+fn draw_parent(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(border(false));
+    let Some(parent) = app.files.cwd.parent() else {
+        return f.render_widget(block, area);
+    };
+    let here = app.files.cwd.file_name();
+    let entries: Vec<&super::files::Entry> = app
+        .files
+        .cached(parent)
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| app.files.show_hidden || !e.hidden)
+        .collect();
+    let selected = entries
+        .iter()
+        .position(|e| Some(e.name.as_os_str()) == here);
+    let items: Vec<ListItem> = entries
+        .iter()
+        .map(|e| {
+            let style = if e.is_dir {
+                Style::default().fg(Color::Blue)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            ListItem::new(Line::styled(e.display(), style))
+        })
+        .collect();
+    let mut state = ListState::default().with_selected(selected);
+    f.render_stateful_widget(
+        List::new(items)
+            .block(block)
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+        area,
+        &mut state,
+    );
 }
 
 fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
@@ -1327,7 +1445,7 @@ fn no_change_text(app: &App) -> String {
     if !app.changes_filter.is_empty() {
         format!("No match for /{} · Esc clears", app.changes_filter)
     } else if app.change_rows().is_empty() {
-        empty_changes(app.changes_tab).to_string()
+        empty_changes(app)
     } else {
         "No change selected".to_string()
     }
@@ -1405,7 +1523,11 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
             }
             _ => title,
         };
-        return draw_scrolled(f, app, block.title(title), area, body);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(border(false))
+            .title(title);
+        return draw_scrolled(f, app, block, area, body);
     }
     let text: String = match app.focus {
         Panel::Files => {
@@ -1419,10 +1541,9 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
             };
             format!("{head}{body}")
         }
-        Panel::Pending => app.selected_item().map_or_else(
-            || "No pending items · Space in Files tracks a file".to_string(),
-            |i| i.render(),
-        ),
+        Panel::Pending => app
+            .selected_item()
+            .map_or_else(|| "No pending items".to_string(), |i| i.render()),
         Panel::Status => match &app.status {
             Load::Loading => "loading…".into(),
             Load::Failed(e) => e.clone(),
@@ -1447,7 +1568,7 @@ fn draw_pending(f: &mut Frame, app: &mut App, area: Rect) {
 fn draw_pending_list(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
     if app.pending.items.is_empty() {
         return f.render_widget(
-            Paragraph::new("No pending items · Space in Files tracks a file")
+            Paragraph::new("No pending items")
                 .wrap(Wrap { trim: false })
                 .style(Style::default().fg(Color::DarkGray))
                 .block(block),

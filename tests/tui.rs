@@ -73,11 +73,21 @@ fn fixture() -> (tempfile::TempDir, Arc<Store>, HideRules) {
 }
 
 fn drive(app: &mut App, rx: &Receiver<Event>) {
-    // Process events until the listing and the preview of the selection arrived.
+    // Process events until the listing and the preview of the selection
+    // arrived and no job result is still on its way (a folder seen before
+    // shows its cached listing at once, so `loading` alone says too little).
     let deadline = Instant::now() + Duration::from_secs(5);
-    while (app.files.loading || matches!(app.preview, Load::Loading)) && Instant::now() < deadline {
-        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(50)) {
-            app.handle_event(ev);
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(ev) => app.handle_event(ev),
+            Err(_) => {
+                let busy = app.files.loading
+                    || matches!(app.preview, Load::Loading)
+                    || app.in_flight_jobs() > 0;
+                if !busy {
+                    break;
+                }
+            }
         }
     }
     assert!(!app.files.loading, "listing never arrived");
@@ -89,34 +99,59 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
     text(term.backend().buffer())
 }
 
+/// The app with the file browser open (`t`), which most tests here drive.
 fn started(w: u16) -> (tempfile::TempDir, App, Receiver<Event>, Sender<Event>) {
     let _ = w;
     let (dir, store, rules) = fixture();
     let (tx, rx) = channel();
     let mut app = App::new(store, rules, tx.clone());
     app.start();
+    app.handle_event(ch('t'));
     drive(&mut app, &rx);
     (dir, app, rx, tx)
 }
 
 #[test]
-fn eighty_by_twenty_four_shows_all_panels_the_main_view_and_pending() {
-    let (_d, mut app, _rx, _tx) = started(80);
+fn it_opens_on_changes_even_with_nothing_tracked() {
+    let (_d, store, rules) = fixture();
+    let (tx, rx) = channel();
+    let mut app = App::new(store, rules, tx);
+    app.start();
+    drive(&mut app, &rx);
+    assert_eq!(app.focus, Panel::Changes);
     let screen = render(&mut app, 80, 24);
     for needle in [
         "[1] Status",
-        "[2] Files ~",
-        "[3] Changes",
-        "[4] Git",
-        "[5] Machines",
-        "Pending",
-        "No pending items",
-        ".config/",
-        "Projects/",
-        ".zshrc",
-        "? help",
+        "[2] Changes",
+        "[3] Git",
+        "P push",
+        "p pull",
+        "t track",
     ] {
         assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
+    }
+    assert!(!screen.contains(" Files ~"), "{screen}");
+}
+
+#[test]
+fn t_opens_the_browser_over_everything_and_esc_shows_the_panels() {
+    let (_d, mut app, _rx, _tx) = started(80);
+    let screen = render(&mut app, 80, 24);
+    assert!(
+        !screen.contains("[1] Status"),
+        "the browser covers all:\n{screen}"
+    );
+    for needle in ["Files ~", ".config/", "Projects/", ".zshrc", "? help"] {
+        assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
+    }
+    app.handle_event(key(KeyCode::Esc));
+    let panels = render(&mut app, 80, 24);
+    for needle in ["[1] Status", "[2] Changes", "[3] Git"] {
+        assert!(panels.contains(needle), "missing {needle:?} in:\n{panels}");
+    }
+    // One machine and nothing pending: neither takes room.
+    for absent in ["[4] Machines", "Pending"] {
+        assert!(!panels.contains(absent), "{absent} shown:\n{panels}");
     }
     // Hide rules apply by default; dotfiles themselves are shown.
     for hidden in [".cache", ".zsh_history", "Caches"] {
@@ -127,6 +162,31 @@ fn eighty_by_twenty_four_shows_all_panels_the_main_view_and_pending() {
     }
     // The first entry is selected, so the main view previews it.
     assert!(screen.contains("nvim/"), "{screen}");
+}
+
+#[test]
+fn the_browser_shows_the_parent_and_a_folder_seen_before_at_once() {
+    let (_d, mut app, rx, _tx) = started(80);
+    app.handle_event(ch('l')); // into .config, the first row
+    drive(&mut app, &rx);
+    let screen = render(&mut app, 100, 24);
+    let row = screen
+        .lines()
+        .find(|l| l.contains("nvim/"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    // Parent column first (HOME, with .config in it), then the folder.
+    let (parent, rest) = row.split_at(row.find("nvim/").unwrap());
+    assert!(parent.contains(".config"), "{screen}");
+    assert!(!rest.contains(".config"), "{screen}");
+    // Back to HOME: its listing is on screen before any job answers.
+    app.handle_event(ch('h'));
+    assert!(!app.files.loading, "the cached listing shows at once");
+    assert_eq!(
+        app.files.selected_entry().map(|e| e.display()).as_deref(),
+        Some(".config"),
+        "and the folder left is selected"
+    );
+    drive(&mut app, &rx);
 }
 
 #[test]
@@ -146,7 +206,7 @@ fn dot_toggles_hidden_items_and_enter_and_leave_navigate() {
     app.handle_event(ch('l'));
     drive(&mut app, &rx);
     let screen = render(&mut app, 80, 24);
-    assert!(screen.contains("[2] Files ~/.config"), "{screen}");
+    assert!(screen.contains(" Files ~/.config"), "{screen}");
     assert!(screen.contains("nvim/"));
     app.handle_event(key(KeyCode::Right));
     drive(&mut app, &rx);
@@ -155,7 +215,7 @@ fn dot_toggles_hidden_items_and_enter_and_leave_navigate() {
     app.handle_event(ch('h'));
     drive(&mut app, &rx);
     let screen = render(&mut app, 80, 24);
-    assert!(screen.contains("[2] Files ~ "), "{screen}");
+    assert!(screen.contains(" Files ~ "), "{screen}");
     // At the root, h does nothing.
     app.handle_event(ch('h'));
     assert_eq!(app.files.cwd, app.files.root);
@@ -258,6 +318,7 @@ fn dotwardens_own_directories_are_hidden_wherever_xdg_puts_them() {
     let (tx, rx) = channel();
     let mut app = App::new(store, rules, tx);
     app.start();
+    app.handle_event(ch('t'));
     drive(&mut app, &rx);
     let names = |app: &App| {
         app.files
@@ -293,6 +354,9 @@ fn help_overlay_opens_and_closes() {
 #[test]
 fn q_and_ctrl_c_quit() {
     let (_d, mut app, _rx, _tx) = started(80);
+    // In the browser `q` goes back first.
+    app.handle_event(ch('q'));
+    assert!(!app.quit);
     app.handle_event(ch('q'));
     assert!(app.quit);
     let (_d2, mut app2, _rx2, _tx2) = started(80);
@@ -309,13 +373,13 @@ fn q_and_ctrl_c_quit() {
 fn narrow_terminals_show_only_the_focused_panel_at_45_by_14() {
     let (_d, mut app, _rx, _tx) = started(45);
     let screen = render(&mut app, 45, 14);
-    assert!(screen.contains("[2] Files"), "{screen}");
+    assert!(screen.contains(" Files ~"), "{screen}");
     assert!(screen.contains(".zshrc") && screen.contains("Projects/"));
     for other in [
         "[1] Status",
-        "[3] Changes",
-        "[4] Git",
-        "[5] Machines",
+        "[2] Changes",
+        "[3] Git",
+        "[4] Machines",
         "Pending",
     ] {
         assert!(
@@ -327,27 +391,28 @@ fn narrow_terminals_show_only_the_focused_panel_at_45_by_14() {
     app.handle_event(ch('1'));
     let screen = render(&mut app, 45, 14);
     assert!(
-        screen.contains("[1] Status") && !screen.contains("[2] Files"),
+        screen.contains("[1] Status") && !screen.contains(" Files ~"),
         "{screen}"
     );
-    app.handle_event(ch('5'));
-    assert!(render(&mut app, 45, 14).contains("[5] Machines"));
-    assert_eq!(app.focus, Panel::Machines);
+    app.handle_event(ch('3'));
+    assert!(render(&mut app, 45, 14).contains("[3] Git"));
+    assert_eq!(app.focus, Panel::Git);
 }
 
 #[test]
 fn resize_switches_between_layouts() {
     let (_d, mut app, _rx, _tx) = started(80);
+    app.handle_event(ch('2'));
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term.draw(|f| ui::draw(f, &mut app)).unwrap();
-    assert!(text(term.backend().buffer()).contains("[3] Changes"));
+    assert!(text(term.backend().buffer()).contains("[3] Git"));
 
     term.backend_mut().resize(45, 14);
     app.handle_event(Event::Input(TermEvent::Resize(45, 14)));
     term.draw(|f| ui::draw(f, &mut app)).unwrap();
     let narrow = text(term.backend().buffer());
     assert!(
-        narrow.contains("[2] Files") && !narrow.contains("[3] Changes"),
+        narrow.contains("[2] Changes") && !narrow.contains("[3] Git"),
         "{narrow}"
     );
 
@@ -356,7 +421,7 @@ fn resize_switches_between_layouts() {
     term.draw(|f| ui::draw(f, &mut app)).unwrap();
     let wide = text(term.backend().buffer());
     assert!(
-        wide.contains("[5] Machines") && wide.contains("Pending"),
+        wide.contains("[3] Git") && wide.contains("[2] Changes"),
         "{wide}"
     );
 }
@@ -383,10 +448,10 @@ fn the_layout_is_usable_at_the_smallest_sizes_without_panicking() {
 #[test]
 fn other_panels_have_placeholders_and_h_l_switch_between_them() {
     let (_d, mut app, _rx, _tx) = started(80);
-    app.handle_event(ch('3'));
+    app.handle_event(ch('2'));
     let screen = render(&mut app, 80, 24);
     assert!(
-        screen.contains("[3] Changes") && screen.contains("Local 0"),
+        screen.contains("[2] Changes") && screen.contains("clean"),
         "{screen}"
     );
     app.handle_event(ch('l'));
@@ -431,6 +496,7 @@ fn keys_are_handled_while_a_slow_tool_is_running() {
     for ev in [
         ch('?'),
         key(KeyCode::Esc),
+        ch('t'),
         ch('j'),
         ch('j'),
         ch('.'),

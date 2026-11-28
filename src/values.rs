@@ -257,7 +257,7 @@ impl Resolver {
         if self.is_secret(name) {
             crate::secrets::marker(name)
         } else {
-            value.to_string()
+            crate::detect::shown_value(value)
         }
     }
 
@@ -702,8 +702,8 @@ pub fn describe(resolver: &Resolver, c: &VarChange) -> String {
     format!(
         "variable {} changed: {} → {} (staging updates {})",
         c.name,
-        c.old,
-        c.new,
+        resolver.shown(&c.name, &c.old),
+        resolver.shown(&c.name, &c.new),
         update_target(resolver, &c.name)
     )
 }
@@ -860,6 +860,12 @@ pub fn plan_set(
     {
         return Err(refuse(format!(
             "{k} is a secret; its value is set with `dw values add-secret {k}` in a terminal"
+        )));
+    }
+    if crate::detect::is_key_format(value) {
+        return Err(refuse(format!(
+            "the value of {name} looks like a secret key, and variables are stored in plain \
+             text; store it as a secret with `dw values add-secret` under a name no variable uses"
         )));
     }
     let registry = repo::read_registry(&repo)?;
@@ -1152,16 +1158,20 @@ fn wiring(store: &Store, ctx: &Ctx, path: &str, name: &str, known: Option<&str>)
     };
     let (wired, count) = wire_segs(&segs, name, &value);
     if count == 0 {
-        return Err(refuse(format!(
-            "the value of {name} on this machine ({}) does not occur in the stored {} \
-             (a value that only exists in HOME needs `dw stage` first)",
-            if resolver.is_secret(name) {
-                "hidden".to_string()
-            } else {
-                format!("{shown:?}")
-            },
-            tilde(path)
-        )));
+        return Err(refuse(if resolver.is_secret(name) {
+            format!(
+                "the value of {name} on this machine (hidden) does not occur in the stored {0}; \
+                 if it is only in HOME, run `dw vault unlock`, then `dw stage {0}`: staging \
+                 replaces it by a reference to {name} and never stores the value",
+                tilde(path)
+            )
+        } else {
+            format!(
+                "the value of {name} on this machine ({shown:?}) does not occur in the stored {0}; \
+                 if it is only in HOME, run `dw stage {0}`, then wire again",
+                tilde(path)
+            )
+        }));
     }
     let rendered: String = segs
         .iter()

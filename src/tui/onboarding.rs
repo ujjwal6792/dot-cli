@@ -164,13 +164,6 @@ struct Pick {
     checked: BTreeSet<usize>,
 }
 
-/// How the onboarding ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Finish {
-    Panels,
-    Incoming,
-}
-
 pub struct Onboarding {
     screen: Screen,
     /// The screen a running job was started from; shown again if it fails.
@@ -186,7 +179,8 @@ pub struct Onboarding {
     note: Option<String>,
     went_back: bool,
     quit: bool,
-    finished: Option<Finish>,
+    /// The last step is done: the panels take over, on Changes.
+    finished: bool,
 }
 
 /// The outcome of one step's work, delivered as a job result.
@@ -247,7 +241,7 @@ impl Onboarding {
             note: None,
             went_back: false,
             quit: false,
-            finished: None,
+            finished: false,
         }
     }
 
@@ -333,11 +327,7 @@ impl Onboarding {
 
     fn goto(&mut self, j: usize, store: &Arc<Store>, jobs: &mut Jobs) {
         if j >= self.steps().len() {
-            self.finished = Some(if self.start == Some(Start::Clone) {
-                Finish::Incoming
-            } else {
-                Finish::Panels
-            });
+            self.finished = true;
             return;
         }
         self.idx = j;
@@ -1335,17 +1325,14 @@ impl App {
         if o.quit {
             self.quit = true;
         }
-        let Some(finish) = o.finished else {
+        if !o.finished {
             self.onboarding = Some(o);
             return;
-        };
+        }
         if let Ok(rules) = HideRules::for_store(&self.store) {
             self.rules = Arc::new(rules);
         }
-        if finish == Finish::Incoming {
-            self.focus = Panel::Changes;
-            self.changes_tab = 2;
-        }
+        self.focus = Panel::Changes;
         self.start();
     }
 }

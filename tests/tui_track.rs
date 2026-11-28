@@ -1,5 +1,7 @@
 //! Tracking from the TUI: Space, range select, markers and the Pending pane,
 //! driven with real key events against the real bundled chezmoi and git.
+//! A human's Space tracks or untracks at once and `z` undoes it; the Pending
+//! pane holds what the CLI or an agent added.
 
 mod common;
 
@@ -93,6 +95,11 @@ fn summaries(t: &TestEnv) -> Vec<String> {
         .collect()
 }
 
+/// HOME paths tracked as the TUI last read them.
+fn tracked(tui: &Tui) -> Vec<String> {
+    tui.app.tracked.files.keys().cloned().collect()
+}
+
 fn git_status(t: &TestEnv) -> String {
     t.git(
         &t.dirs().repo(),
@@ -113,6 +120,8 @@ fn open_with(t: TestEnv, store: Store) -> Tui {
         _tx: tx,
     };
     tui.settle();
+    // These tests are about Files; with tracked files the TUI opens on Changes.
+    tui.press('t');
     tui
 }
 
@@ -194,7 +203,7 @@ impl Tui {
 // ---- Space --------------------------------------------------------------------
 
 #[test]
-fn space_adds_a_pending_item_with_a_marker_and_a_second_space_drops_it() {
+fn space_tracks_at_once_and_z_undoes_it() {
     let t = initialised();
     write(&t, ".zshrc", "export A=1\n");
     write(&t, ".aliases", "alias l=ls\n");
@@ -202,53 +211,43 @@ fn space_adds_a_pending_item_with_a_marker_and_a_second_space_drops_it() {
     tui.select(".zshrc");
     tui.press(' ');
 
-    let items = pending(&tui.t);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["kind"], "track");
-    assert_eq!(items[0]["path"], ".zshrc");
-    assert_eq!(items[0]["requester"], "human");
+    assert!(pending(&tui.t).is_empty(), "no pending item for a human");
+    assert_eq!(tracked(&tui), [".zshrc"]);
     assert_eq!(
         git_status(&tui.t),
-        "",
-        "Space only adds a pending item, no dialog and no repository change"
+        "A  home/dot_zshrc",
+        "tracked and staged"
     );
     let screen = tui.screen();
-    assert!(screen.contains("+ .zshrc"), "pending marker:\n{screen}");
-    assert!(screen.contains("[x] #1 human: Track ~/.zshrc"), "{screen}");
-    assert!(screen.contains("Added #1"), "feedback:\n{screen}");
+    assert!(screen.contains("✓  .zshrc"), "marker:\n{screen}");
     assert!(
-        screen.contains("[untracked] pending: track"),
-        "main view says so:\n{screen}"
+        screen.contains("Track ~/.zshrc: done · z undoes"),
+        "feedback:\n{screen}"
     );
-    assert!(
-        screen.contains("pending: 1"),
-        "status panel count:\n{screen}"
-    );
+    assert!(!screen.contains("Pending"), "no pending pane:\n{screen}");
 
-    tui.press(' ');
-    assert!(pending(&tui.t).is_empty(), "second Space drops the item");
-    let screen = tui.screen();
-    assert!(!screen.contains("+ .zshrc"), "{screen}");
-    assert!(screen.contains("Dropped #1"), "{screen}");
+    tui.press('z');
+    assert!(tracked(&tui).is_empty(), "z takes the track back");
+    assert_eq!(git_status(&tui.t), "");
+    assert!(tui.screen().contains("   .zshrc"), "{}", tui.screen());
 }
 
 #[test]
-fn space_on_a_tracked_file_adds_an_untrack_item() {
+fn space_on_a_tracked_file_untracks_it_and_z_brings_it_back() {
     let t = initialised();
     write(&t, ".zshrc", "x");
     t.dw_ok(&["track", ".zshrc", "--apply"]);
+    t.dw_ok(&["commit", "-m", "zshrc"]);
     let mut tui = open(t);
     tui.select(".zshrc");
     assert!(tui.screen().contains("✓  .zshrc"));
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Untrack ~/.zshrc"]);
-    let screen = tui.screen();
-    assert!(
-        screen.contains("✓- .zshrc"),
-        "tracked + pending untrack:\n{screen}"
-    );
-    tui.press(' ');
     assert!(pending(&tui.t).is_empty());
+    assert!(tracked(&tui).is_empty());
+    assert!(tui.t.home.join(".zshrc").exists(), "HOME keeps its copy");
+    tui.press('z');
+    assert_eq!(tracked(&tui), [".zshrc"]);
+    assert_eq!(git_status(&tui.t), "");
 }
 
 #[test]
@@ -290,20 +289,18 @@ fn space_on_a_folder_tracks_the_folder_and_the_markers_show_every_state() {
         screen.contains("?  new.txt"),
         "new file in a tracked folder:\n{screen}"
     );
-    // Space on the New file tracks it; the pending marker appears.
+    // Space on the New file tracks it.
     tui.select("new.txt");
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Track ~/.config/app/new.txt"]);
-    assert!(tui.screen().contains("?+ new.txt"), "{}", tui.screen());
-    tui.press(' ');
+    assert!(tui.screen().contains("✓  new.txt"), "{}", tui.screen());
 
-    // A folder holding tracked files offers to untrack them (review fix 6) ...
+    // A folder holding tracked files untracks them (review fix 6).
     tui.press('h');
     tui.press('h');
     tui.select("proj");
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Untrack ~/proj (1 file)"]);
-    tui.press(' ');
+    assert!(!tracked(&tui).contains(&"proj/one".to_string()));
+    assert!(tui.screen().contains("   proj/"), "{}", tui.screen());
     assert!(pending(&tui.t).is_empty());
 }
 
@@ -314,11 +311,12 @@ fn space_on_a_folder_without_tracked_files_tracks_it() {
     let mut tui = open(t);
     tui.select("fresh");
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Track folder ~/fresh (1 file)"]);
+    assert_eq!(tracked(&tui), ["fresh/f"]);
+    assert!(tui.screen().contains("▣  fresh/"), "{}", tui.screen());
 }
 
 #[test]
-fn a_tracks_the_rest_of_the_folder_and_a_second_a_untracks_or_drops_all() {
+fn a_tracks_the_rest_of_the_folder_and_a_second_a_untracks_all() {
     let t = initialised();
     write(&t, "skills/one/SKILL.md", "1");
     write(&t, "skills/two/SKILL.md", "2");
@@ -330,34 +328,26 @@ fn a_tracks_the_rest_of_the_folder_and_a_second_a_untracks_or_drops_all() {
 
     tui.press('a');
     assert!(
-        tui.screen().contains("Added 2 pending items"),
+        tui.screen().contains("2 items done · z undoes"),
         "{}",
         tui.screen()
     );
-    let mut got = summaries(&tui.t);
-    got.sort();
     assert_eq!(
-        got,
+        tracked(&tui),
         [
-            "Track folder ~/skills/two (1 file)",
-            "Track ~/skills/notes.md"
+            "skills/notes.md",
+            "skills/one/SKILL.md",
+            "skills/two/SKILL.md"
         ],
-        "only the entries that were not tracked yet: {}",
-        tui.screen()
+        "the hidden .DS_Store stays out"
     );
 
     tui.press('a');
-    assert_eq!(
-        summaries(&tui.t),
-        ["Untrack ~/skills/one (1 file)"],
-        "the pending tracks are dropped, the tracked folder is untracked"
-    );
     assert!(
-        tui.screen()
-            .contains("Dropped 2 pending items, 1 untrack added"),
-        "{}",
-        tui.screen()
+        tracked(&tui).is_empty(),
+        "all were tracked: a untracks them"
     );
+    assert!(pending(&tui.t).is_empty());
 }
 
 #[test]
@@ -378,7 +368,7 @@ fn tracking_a_folder_never_picks_up_hidden_files() {
     let mut tui = open(t);
     tui.select("skills");
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Track folder ~/skills (2 files)"]);
+    assert_eq!(tracked(&tui), ["skills/notes.md", "skills/one/SKILL.md"]);
 }
 
 #[test]
@@ -418,12 +408,12 @@ fn a_flagged_file_is_refused_with_details_and_a_second_a_still_deselects_all() {
     tui.enter("skills");
 
     tui.press('a');
-    let got = summaries(&tui.t);
+    let got = tracked(&tui);
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(!got.iter().any(|s| s.contains("leak")), "{got:?}");
     let screen = tui.screen();
     assert!(
-        screen.contains("Added 2 pending items, 1 refused"),
+        screen.contains("2 items done · z undoes, 1 refused"),
         "{screen}"
     );
     assert!(
@@ -437,9 +427,9 @@ fn a_flagged_file_is_refused_with_details_and_a_second_a_still_deselects_all() {
     assert!(tui.app.dialog.is_none());
     tui.press('a');
     assert!(
-        pending(&tui.t).is_empty(),
-        "the refused entry does not block deselecting: {:?}",
-        summaries(&tui.t)
+        tracked(&tui).is_empty(),
+        "the refused entry does not block untracking the rest: {:?}",
+        tracked(&tui)
     );
 
     let log = tui.t.dirs().state_dir().join("tui.log");
@@ -462,10 +452,11 @@ fn shift_a_drops_all_pending_in_the_folder_and_keeps_tracked_entries() {
     write(&t, "d/two", "2");
     write(&t, "d/kept", "3");
     t.dw_ok(&["track", "d/kept", "--apply"]);
+    // Pending items come from the CLI (or an agent), not from Space.
+    t.dw_ok(&["track", "d/one", "d/two"]);
     let mut tui = open(t);
     tui.enter("d");
-    tui.press('a');
-    assert_eq!(pending(&tui.t).len(), 2);
+    assert!(tui.screen().contains("+ one"), "{}", tui.screen());
     tui.press('A');
     assert!(pending(&tui.t).is_empty());
     assert!(tui.screen().contains("Dropped 2 pending items"));
@@ -483,21 +474,11 @@ fn a_and_shift_a_keep_working_in_any_order() {
     t.dw_ok(&["track", "d/kept", "--apply"]);
     let mut tui = open(t);
     tui.enter("d");
-    // (key, pending count after the press)
-    for (k, n) in [
-        ('a', 2),
-        ('A', 0),
-        ('a', 2),
-        ('a', 1),
-        ('A', 0),
-        ('A', 0),
-        ('a', 2),
-    ] {
+    // (key, tracked count after the press)
+    for (k, n) in [('a', 3), ('A', 3), ('a', 0), ('a', 3), ('A', 3), ('a', 0)] {
         tui.press(k);
-        assert_eq!(pending(&tui.t).len(), n, "after {k}: {}", tui.screen());
-        let screen = tui.screen();
-        assert_eq!(screen.contains("+ one"), n == 2, "{k}: {screen}");
-        assert!(screen.contains("✓"), "{k}: {screen}");
+        assert_eq!(tracked(&tui).len(), n, "after {k}: {}", tui.screen());
+        assert!(pending(&tui.t).is_empty());
     }
 }
 
@@ -511,12 +492,13 @@ fn a_and_shift_a_pressed_back_to_back_each_see_the_result_of_the_one_before() {
     let mut tui = open(t);
     tui.enter("d");
     // No waiting in between: later presses arrive while earlier actions run.
-    for k in ['a', 'A', 'a', 'a', 'A', 'A', 'a'] {
+    // a tracks the rest, A finds nothing pending, a untracks all, a tracks all.
+    for k in ['a', 'A', 'a', 'a'] {
         tui.app.handle_event(ch(k));
     }
     tui.settle();
-    assert_eq!(summaries(&tui.t).len(), 2, "{}", tui.screen());
-    assert!(tui.screen().contains("+ one"), "{}", tui.screen());
+    assert_eq!(tracked(&tui).len(), 3, "{}", tui.screen());
+    assert!(tui.screen().contains("✓  one"), "{}", tui.screen());
 }
 
 #[test]
@@ -531,7 +513,7 @@ fn enter_on_a_commit_drills_into_its_files_and_the_diff_scrolls() {
     t.dw_ok(&["track", ".gamma", "--apply"]);
     t.dw_ok(&["commit", "-m", "later"]);
     let mut tui = open(t);
-    tui.press('4');
+    tui.press('3');
     tui.press('j'); // "two files" (newest first: later, two files, ...)
     let commit = tui.app.commit_selected;
     tui.press_key(KeyCode::Enter);
@@ -599,18 +581,14 @@ fn a_folder_with_a_flagged_file_is_tracked_without_it() {
     let mut tui = open(t);
     tui.select("proj");
     tui.press(' ');
-    let items = pending(&tui.t);
-    assert_eq!(items.len(), 1);
-    let text = items[0].to_string();
+    assert_eq!(tracked(&tui), ["proj/ok.md"]);
+    // What the review used to show, the CLI preview still says.
+    tui.press('z');
+    let (_, text) = cli(&tui.t, &["track", "proj", "--dry-run"]);
     assert!(
-        text.contains("Track folder ~/proj (1 file, 1 skipped"),
+        text.contains("possible secret in ~/proj/bad.env (line 1, PASSWORD)"),
         "{text}"
     );
-    assert!(
-        text.contains("skipped: possible secret in ~/proj/bad.env (line 1, PASSWORD)"),
-        "{text}"
-    );
-    assert!(text.contains("dw vault init"), "{text}");
     assert!(!text.contains("Zx9Qw3"), "{text}");
 
     let (code, out) = cli(&tui.t, &["track", "proj/bad.env"]);
@@ -660,15 +638,13 @@ fn v_selects_a_range_and_space_flips_every_entry_in_it() {
     tui.press(' ');
     assert!(tui.app.range_rows().is_none(), "the range ends after Space");
     // a and c get tracked, the already tracked b gets untracked, e is untouched.
-    let mut s = summaries(&tui.t);
-    s.sort();
-    assert_eq!(s, ["Track ~/d/a", "Track ~/d/c", "Untrack ~/d/b"]);
+    assert_eq!(tracked(&tui), ["d/a", "d/c"]);
     assert!(
         tui.app
             .message
             .as_deref()
             .unwrap_or("")
-            .contains("Added 2 pending items, 1 untrack added"),
+            .contains("3 items done · z undoes"),
         "{:?}",
         tui.app.message
     );
@@ -687,7 +663,7 @@ fn escape_cancels_a_range_and_moving_backwards_selects_upwards() {
     tui.press_key(KeyCode::Esc);
     assert!(tui.app.range_rows().is_none());
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Track ~/d/b"], "only the cursor entry");
+    assert_eq!(tracked(&tui), ["d/b"], "only the cursor entry");
     tui.press(' ');
 
     tui.select("c");
@@ -697,7 +673,7 @@ fn escape_cancels_a_range_and_moving_backwards_selects_upwards() {
     assert_eq!(tui.app.range_rows(), Some((0, 2)));
     assert!(tui.screen().contains("c"), "range renders");
     tui.press(' ');
-    assert_eq!(pending(&tui.t).len(), 3);
+    assert_eq!(tracked(&tui).len(), 3);
 }
 
 // ---- the Pending pane ----------------------------------------------------------------------
@@ -735,10 +711,13 @@ fn the_pending_pane_shows_requesters_previews_and_drops_items() {
     assert_eq!(summaries(&tui.t), ["Track ~/.zshrc"]);
     assert_eq!(tui.app.pending.items.len(), 1);
     assert!(tui.screen().contains("Dropped #2"));
-    // Tab reaches the pane too: Machines -> Pending.
-    tui.press('5');
+    // Tab reaches the pane too: Git -> Pending, while it holds items.
+    tui.press('3');
     tui.press_key(KeyCode::Tab);
     assert_eq!(tui.app.focus, Panel::Pending);
+    tui.press('d');
+    assert!(!tui.screen().contains("Pending"), "an empty pane goes away");
+    assert_eq!(tui.app.focus, Panel::Changes);
 }
 
 #[test]
@@ -802,7 +781,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
         screen.contains("✓  .a") || tui.app.tracked.is_tracked(".a"),
         "{screen}"
     );
-    assert!(screen.contains("pending: 1"), "{screen}");
+    assert!(screen.contains("[0] Pending (1)"), "{screen}");
 }
 
 #[test]
@@ -854,7 +833,7 @@ fn the_pending_pane_is_usable_in_a_single_narrow_panel() {
         screen.contains("[0] Pending (1)") && screen.contains("Track ~/.a"),
         "{screen}"
     );
-    assert!(!screen.contains("[2] Files"), "{screen}");
+    assert!(!screen.contains(" Files ~"), "{screen}");
 }
 
 #[test]
@@ -869,6 +848,8 @@ fn changes_made_by_the_cli_appear_after_refresh() {
     assert!(screen.contains("✓  .a"), "{screen}");
     cli(&tui.t, &["untrack", ".a"]);
     tui.press('r');
+    assert!(tui.screen().contains("✓- .a"), "inline in the browser");
+    tui.press_key(KeyCode::Esc);
     assert!(tui.screen().contains("[x] #1 human: Untrack ~/.a"));
 }
 
@@ -882,19 +863,10 @@ fn help_lists_the_new_keys() {
         "Space",
         "range selection",
         "Hide (or un-hide) the selected path",
-        "Review the pending list and apply",
+        "now; z undoes",
     ] {
         assert!(screen.contains(needle), "{needle}:\n{screen}");
     }
-    // The focused panel's group comes first.
-    tui.press_key(KeyCode::Esc);
-    tui.press('0');
-    tui.press('?');
-    let screen = tui.screen_at(100, 40);
-    assert!(
-        screen.contains("Drop the selected pending item"),
-        "{screen}"
-    );
 }
 
 // ---- off the event loop, and alongside the CLI -------------------------------------------------
@@ -938,11 +910,11 @@ fn space_returns_at_once_while_a_slow_chezmoi_works_and_keys_keep_flowing() {
     assert!(tui.screen().contains("working"), "{}", tui.screen());
     // Both actions complete, in order.
     tui.settle();
-    assert_eq!(summaries(&tui.t), ["Track ~/.a", "Track ~/.b"]);
+    assert_eq!(tracked(&tui), [".a", ".b"]);
 }
 
 #[test]
-fn the_tui_and_concurrent_cli_commands_share_one_consistent_pending_list() {
+fn the_tui_and_concurrent_cli_commands_keep_the_pending_list_consistent() {
     let t = initialised();
     for i in 0..4 {
         write(&t, &format!(".t{i}"), "t");
@@ -972,12 +944,16 @@ fn the_tui_and_concurrent_cli_commands_share_one_consistent_pending_list() {
         assert!(h.join().unwrap().status.success());
     }
     tui.settle();
-    let items = pending(&tui.t);
-    assert_eq!(items.len(), 8);
-    let ids: BTreeSet<u64> = items.iter().map(|i| i["id"].as_u64().unwrap()).collect();
-    assert_eq!(ids, (1..=8).collect());
+    // The TUI applied its four; the CLI's four wait, none lost or doubled.
+    assert_eq!(tracked(&tui), [".t0", ".t1", ".t2", ".t3"]);
+    let mut got = summaries(&tui.t);
+    got.sort();
+    assert_eq!(
+        got,
+        ["Track ~/.c0", "Track ~/.c1", "Track ~/.c2", "Track ~/.c3"]
+    );
     tui.press('r');
-    assert_eq!(tui.app.pending.items.len(), 8);
+    assert_eq!(tui.app.pending.items.len(), 4);
 }
 
 // ---- review fixes ------------------------------------------------------------------------
@@ -1033,42 +1009,48 @@ fn a_lock_timeout_shows_busy_try_again_and_changes_nothing() {
     );
     drop(held);
     assert!(pending(&tui.t).is_empty());
+    assert!(tracked(&tui).is_empty());
     tui.press(' ');
-    assert_eq!(summaries(&tui.t), ["Track ~/.a"]);
+    assert_eq!(tracked(&tui), [".a"]);
 }
 
 #[test]
-fn i_hides_a_path_through_a_pending_item_and_the_list_updates_after_it_is_applied() {
+fn i_hides_a_path_at_once_and_z_brings_it_back() {
     let t = initialised();
     write(&t, "Projects/x", "x");
     write(&t, ".zshrc", "z");
     let mut tui = open(t);
     tui.select("Projects");
     tui.press('i');
-    assert_eq!(summaries(&tui.t), ["Add hide rule `/Projects/`"]);
-    assert!(tui.screen().contains("Added #1"));
-    tui.press('i');
-    assert!(pending(&tui.t).is_empty(), "i again drops the item");
-    tui.press('i');
-    tui.press('0');
-    tui.press_key(KeyCode::Enter);
-    tui.press_key(KeyCode::Enter);
+    assert!(pending(&tui.t).is_empty());
     let hide = fs::read_to_string(tui.t.dirs().repo().join("hide")).unwrap();
     assert!(hide.lines().any(|l| l == "/Projects/"), "{hide}");
     assert_eq!(git_status(&tui.t), "M  hide");
-    tui.press_key(KeyCode::Enter); // close the result
-    tui.press('2');
-    let screen = tui.screen();
+    let listed = |tui: &Tui| -> Vec<String> {
+        tui.app
+            .files
+            .visible()
+            .iter()
+            .map(|e| e.display())
+            .collect()
+    };
     assert!(
-        !screen.contains("Projects/"),
-        "the browser dropped the hidden folder:\n{screen}"
+        !listed(&tui).contains(&"Projects".to_string()),
+        "the browser dropped the hidden folder: {:?}",
+        listed(&tui)
     );
-    assert!(screen.contains(".zshrc"));
-    // Revealed with `.`, `i` offers to remove exactly that rule.
+    assert!(listed(&tui).contains(&".zshrc".to_string()));
+    tui.press('z');
+    assert_eq!(git_status(&tui.t), "");
+    assert!(listed(&tui).contains(&"Projects".to_string()));
+    // Revealed with `.`, `i` on a hidden path removes exactly that rule.
+    tui.select("Projects");
+    tui.press('i');
     tui.press('.');
     tui.select("Projects");
     tui.press('i');
-    assert_eq!(summaries(&tui.t), ["Remove hide rule `/Projects/`"]);
+    let hide = fs::read_to_string(tui.t.dirs().repo().join("hide")).unwrap();
+    assert!(!hide.lines().any(|l| l == "/Projects/"), "{hide}");
 }
 
 #[test]
@@ -1115,5 +1097,7 @@ fn the_tick_also_picks_up_pending_items_added_by_the_cli() {
     tui.t.dw_ok(&["track", ".a"]);
     tui.app.handle_event(Event::Tick);
     tui.settle();
+    assert!(tui.screen().contains(" + .a"), "inline in the browser");
+    tui.press_key(KeyCode::Esc);
     assert!(tui.screen().contains("[x] #1 human: Track ~/.a"));
 }

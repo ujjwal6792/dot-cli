@@ -171,10 +171,17 @@ snapshot) or a commit that is not pushed yet. `dw undo --list` shows the journal
 never touches a remote, and it refuses when something changed since the action
 (exit 7).
 
-`dw` with no arguments opens the terminal screen. Its panels are 1 Status, 2 Files,
-3 Changes, 4 Git and 5 Machines, plus the Pending pane (0). Move with `j`/`k`,
-switch with `Tab` or the numbers. `x` lists the actions of the focused panel and
-`?` lists every key. These keys come from the action table:
+`dw` with no arguments opens the terminal screen on 2 Changes, as lazygit opens
+on its files: what changed in your tracked files, what waits to be pushed
+(`↑2 to push`) or pulled (`↓1 to pull`). 1 Status is the branch and backup state,
+3 Git the history.
+4 Machines appears once a second machine is registered, and the Pending pane (0)
+only while it holds items, such as an agent's request. `t` opens the file
+browser over the whole screen, laid out as yazi (the folder above, the folder,
+a preview): Space tracks or untracks, `Esc` or `q` goes back. Move with `j`/`k`, switch with `Tab` or
+the numbers. `x` lists the actions of the focused panel and `?` lists every key.
+Actions happen at once, as in lazygit, and `z` takes back the last one. These
+keys come from the action table:
 
 | Key | Where | Does |
 | --- | --- | --- |
@@ -182,12 +189,14 @@ switch with `Tab` or the numbers. `x` lists the actions of the focused panel and
 | `f` `p` `P` | everywhere | fetch, pull, push |
 | `z` | everywhere | undo |
 | `W` | everywhere | review pending items |
-| `Space` | Files | track the file |
-| `Space`, `a`, `c`, `d` | Changes, Local | stage, stage all, commit, discard |
-| `Space`, `a` | Changes, Staged | unstage, unstage all |
-| `Space`/`Enter`, `a` | Changes, Incoming | apply, apply all |
-| `Enter` | Changes, Conflicts | resolve |
-| `]` | Changes, Git | next tab |
+| `t` | everywhere | open the file browser |
+| `Space`, `a` | file browser | track or untrack the file, all files of the folder |
+| `Space`, `c`, `d` | Changes, a local change | stage, commit, discard |
+| `Space` | Changes, a staged change | unstage |
+| `a` | Changes | stage all; unstage all when nothing is left to stage |
+| `Space`/`Enter`, `a` | Changes, an incoming change | apply, apply all |
+| `Enter` | Changes, a conflict | resolve |
+| `]` | Git | next tab |
 | `V`, `@` | everywhere | Values screen, command log |
 | `q` | everywhere | quit |
 

@@ -88,7 +88,7 @@ impl Tui {
     }
 
     fn select(&mut self, name: &str) {
-        self.press('2');
+        self.press('t');
         let i = self
             .app
             .files
@@ -118,6 +118,11 @@ impl Tui {
 
     fn pending(&self) -> String {
         self.t.dw_ok(&["pending", "list"])
+    }
+
+    /// The footer feedback of the last action.
+    fn said(&self) -> String {
+        self.app.message.clone().unwrap_or_default()
     }
 }
 
@@ -161,15 +166,15 @@ fn shift_d_removes_a_listed_variant_through_a_pending_item() {
         "{s}"
     );
     tui.press_key(KeyCode::Enter);
-    let pending = tui.pending();
     assert!(
-        pending.contains("Remove variant machine:srv of ~/.b"),
-        "{pending}"
+        tui.said()
+            .contains("Remove variant machine:srv of ~/.b: done · z undoes"),
+        "{}",
+        tui.said()
     );
-    assert!(
-        tui.t.dw_ok(&["variant", "list"]).contains("machine:srv"),
-        "not applied before the review"
-    );
+    assert!(!tui.t.dw_ok(&["variant", "list"]).contains("machine:srv"));
+    tui.press('z');
+    assert!(tui.t.dw_ok(&["variant", "list"]).contains("machine:srv"));
 }
 
 #[test]
@@ -187,8 +192,12 @@ fn w_wires_the_variable_into_the_file_picked_by_typing() {
     assert!(s.contains("/conf█ 1/2") && !s.contains("~/.other"), "{s}");
     tui.press_key(KeyCode::Enter);
     assert!(tui.app.dialog.is_none() && tui.app.values.is_some());
-    let pending = tui.pending();
-    assert!(pending.contains("Wire FONT into ~/.conf"), "{pending}");
+    assert!(
+        tui.said().contains("Wire FONT into ~/.conf: done"),
+        "{}",
+        tui.said()
+    );
+    assert!(tui.pending().contains("No pending items"));
 }
 
 #[test]
@@ -215,10 +224,11 @@ fn minus_unsets_the_picked_override_of_a_used_variable() {
         "a used variable offers its overrides only:\n{s}"
     );
     tui.press_key(KeyCode::Enter);
-    let pending = tui.pending();
     assert!(
-        pending.contains("Remove the override of FONT for platform:linux"),
-        "{pending}"
+        tui.said()
+            .contains("Remove the override of FONT for platform:linux: done"),
+        "{}",
+        tui.said()
     );
 }
 
@@ -228,8 +238,11 @@ fn minus_on_an_unused_variable_without_overrides_unsets_the_variable() {
     tui.press('V');
     tui.press('-');
     assert!(tui.app.dialog.is_none(), "no choice to make");
-    let pending = tui.pending();
-    assert!(pending.contains("Remove variable FONT"), "{pending}");
+    assert!(
+        tui.said().contains("Remove variable FONT: done"),
+        "{}",
+        tui.said()
+    );
 }
 
 #[test]
@@ -291,7 +304,7 @@ fn unlocked_with_secret_in_a_command() -> Tui {
     tui.press_key(KeyCode::Enter);
     tui.press_key(KeyCode::Esc);
     // A commit whose message carries the value puts it in git's arguments.
-    tui.press('3');
+    tui.press('2');
     tui.press('c');
     tui.typed(&format!("note {VALUE}"));
     tui.press_key(KeyCode::Enter);
@@ -378,7 +391,7 @@ fn placeholder_env() -> TestEnv {
 }
 
 #[test]
-fn w_in_literal_mode_adds_what_wire_literal_adds() {
+fn w_in_literal_mode_does_what_wire_literal_does() {
     let cli = placeholder_env();
     cli.dw_ok(&[
         "values",
@@ -387,10 +400,10 @@ fn w_in_literal_mode_adds_what_wire_literal_adds() {
         "APP_KEY",
         "--literal",
         "REPLACE_ME",
+        "--apply",
     ]);
-    let want = cli
-        .dw_ok(&["pending", "list"])
-        .replace(cli.home.to_str().unwrap(), "~");
+    let staged = |t: &TestEnv| t.git(&t.dirs().repo(), &["diff", "--cached"]);
+    let want = staged(&cli);
     let mut tui = Tui::open(placeholder_env());
     tui.press('V');
     tui.press('w');
@@ -409,9 +422,8 @@ fn w_in_literal_mode_adds_what_wire_literal_adds() {
     tui.press_key(KeyCode::Enter);
     tui.typed("REPLACE_ME");
     tui.press_key(KeyCode::Enter);
-    let got = tui.pending().replace(tui.t.home.to_str().unwrap(), "~");
-    assert!(want.contains("Wire APP_KEY"), "{want}");
-    assert_eq!(got, want);
+    assert!(want.contains("APP_KEY"), "{want}");
+    assert_eq!(staged(&tui.t), want);
 }
 
 /// A script that appends its first argument (or stdin) to `log`, and for the
@@ -466,7 +478,7 @@ fn e_edits_the_selected_file_in_editor_and_the_change_appears() {
         fs::read_to_string(&log).unwrap().trim(),
         home.join(".a").display().to_string()
     );
-    tui.press('3');
+    tui.press('2');
     let rows: Vec<String> = tui
         .app
         .change_rows()

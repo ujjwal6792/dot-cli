@@ -87,6 +87,7 @@ pub enum Act {
     PrevPanel,
     Focus(Panel),
     Review,
+    Browse,
     Values,
     Log,
     Fetch,
@@ -132,6 +133,7 @@ pub enum Act {
     Encrypt,
     Range,
     CancelRange,
+    CloseBrowser,
     History,
     ShowHidden,
     Open,
@@ -140,7 +142,6 @@ pub enum Act {
     Stage,
     StageAll,
     Unstage,
-    UnstageAll,
     Lines,
     Apply,
     ApplyAll,
@@ -513,7 +514,7 @@ const ASSIGN: Action = a!(
 );
 const VARIANT: Action = a!(
     Act::Variant,
-    &[ch('t')],
+    &[ch('T')],
     "variant",
     "Add a variant of the selected file for one target",
     M,
@@ -522,7 +523,7 @@ const REMOVE_VARIANT: Action = a!(
     Act::RemoveVariant,
     &[ch('D')],
     "remove variant",
-    "Remove one variant of the selected file (pending item)",
+    "Remove one variant of the selected file; z undoes",
     M,
 );
 const EDIT_FILE: Action = a!(
@@ -589,12 +590,26 @@ const SYNC: Action = a!(
     "Pull, apply, stage, commit and push in one plan (y/n)",
     F,
 );
+const BROWSE: Action = a!(
+    Act::Browse,
+    &[ch('t')],
+    "track",
+    "Open the file browser to track or untrack files (Esc comes back)",
+    F,
+);
 const UNDO: Action = a!(
     Act::Undo,
     &[ch('z')],
     "undo",
-    "Undo the last local action",
+    "Undo the last local action (track, untrack, stage, commit, discard, …)",
     F
+);
+const STAGE_ALL: Action = a!(
+    Act::StageAll,
+    &[ch('a')],
+    "stage all",
+    "Stage every local change; when none is left, unstage everything",
+    F,
 );
 const REVIEW: Action = a!(
     Act::Review,
@@ -654,6 +669,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         H,
                     ),
                     REVIEW,
+                    BROWSE,
                     SYNC,
                     FETCH,
                     PULL,
@@ -702,25 +718,18 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         H
                     ),
                     a!(
-                        Act::Focus(Panel::Files),
-                        &[ch('2')],
-                        "files",
-                        "Focus Files",
-                        H
-                    ),
-                    a!(
                         Act::Focus(Panel::Changes),
-                        &[ch('3')],
+                        &[ch('2')],
                         "changes",
                         "Focus Changes",
                         H
                     ),
-                    a!(Act::Focus(Panel::Git), &[ch('4')], "git", "Focus Git", H),
+                    a!(Act::Focus(Panel::Git), &[ch('3')], "git", "Focus Git", H),
                     a!(
                         Act::Focus(Panel::Machines),
-                        &[ch('5')],
+                        &[ch('4')],
                         "machines",
-                        "Focus Machines",
+                        "Focus Machines (shown from two machines on)",
                         H
                     ),
                     a!(
@@ -789,7 +798,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
-        Scope::Status => const { &[SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
+        Scope::Status => const { &[BROWSE, SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
         Scope::Files => {
             const {
                 &[
@@ -797,14 +806,14 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Track,
                         &[ch(' ')],
                         "track",
-                        "Track or untrack the selected entry (or the v range) through a pending item",
+                        "Track or untrack the selected entry (or the v range) now; z undoes",
                         F,
                     ),
                     a!(
                         Act::TrackAll,
                         &[ch('a')],
                         "track all",
-                        "Track every visible entry of the folder, or untrack them when all are",
+                        "Track every visible entry of the folder, or untrack them when all are; z undoes",
                         F,
                     ),
                     a!(
@@ -818,9 +827,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Hide,
                         &[ch('i')],
                         "hide",
-                        "Hide (or un-hide) the selected path through a pending item",
+                        "Hide (or un-hide) the selected path; z undoes",
                         F,
                     ),
+                    UNDO,
                     a!(
                         Act::ShowHidden,
                         &[ch('.')],
@@ -837,7 +847,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Encrypt,
                         &[ch('E')],
                         "encrypt",
-                        "Store the selected tracked file encrypted (pending item)",
+                        "Store the selected tracked file encrypted; z undoes",
                         M,
                     ),
                     a!(
@@ -879,8 +889,15 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     a!(
                         Act::CancelRange,
                         &[code(KeyCode::Esc)],
-                        "cancel",
-                        "End the range selection, else clear the filter",
+                        "back",
+                        "End the range selection, else clear the filter, else go back to Changes",
+                        F,
+                    ),
+                    a!(
+                        Act::CloseBrowser,
+                        &[ch('q')],
+                        "back",
+                        "Go back to Changes",
                         H,
                     ),
                     FILTER,
@@ -915,15 +932,12 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Stage the selected change",
                         F,
                     ),
-                    a!(
-                        Act::StageAll,
-                        &[ch('a')],
-                        "stage all",
-                        "Stage every local change",
-                        F,
-                    ),
                     COMMIT,
-                    NEXT_TAB,
+                    PUSH,
+                    PULL,
+                    UNDO,
+                    BROWSE,
+                    STAGE_ALL,
                     a!(
                         Act::Discard,
                         &[ch('d')],
@@ -948,7 +962,6 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
-                    PREV_TAB,
                     DOWN,
                     UP,
                     LEFT,
@@ -967,14 +980,11 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     COMMIT,
-                    NEXT_TAB,
-                    a!(
-                        Act::UnstageAll,
-                        &[ch('a')],
-                        "unstage all",
-                        "Unstage every staged change",
-                        F,
-                    ),
+                    PUSH,
+                    PULL,
+                    UNDO,
+                    BROWSE,
+                    STAGE_ALL,
                     a!(
                         Act::Lines,
                         &[code(KeyCode::Enter)],
@@ -992,7 +1002,6 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
-                    PREV_TAB,
                     DOWN,
                     UP,
                     LEFT,
@@ -1018,7 +1027,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     FETCH,
-                    NEXT_TAB,
+                    COMMIT,
                     ASSIGN,
                     VARIANT,
                     REMOVE_VARIANT,
@@ -1028,7 +1037,6 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
-                    PREV_TAB,
                     DOWN,
                     UP,
                     LEFT,
@@ -1046,7 +1054,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Open the conflict view of the selected file",
                         F,
                     ),
-                    NEXT_TAB,
+                    COMMIT,
                     ASSIGN,
                     VARIANT,
                     REMOVE_VARIANT,
@@ -1056,7 +1064,6 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     HISTORY,
                     FILTER,
                     CLEAR_FILTER,
-                    PREV_TAB,
                     DOWN,
                     UP,
                     LEFT,
@@ -1896,8 +1903,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     a!(
                         Act::Submit,
                         &[code(KeyCode::Enter)],
-                        "add item",
-                        "Add the assignment as a pending item",
+                        "apply",
+                        "Apply the assignment now; z undoes",
                         F,
                     ),
                     ESC_CANCEL,
@@ -1913,7 +1920,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Submit,
                         &[code(KeyCode::Enter)],
                         "add variant",
-                        "Add the variant for the selected target as a pending item",
+                        "Add the variant for the selected target now; z undoes",
                         F,
                     ),
                     ESC_CANCEL,
@@ -1929,7 +1936,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Submit,
                         &[code(KeyCode::Enter)],
                         "remove variant",
-                        "Remove the selected variant as a pending item",
+                        "Remove the selected variant now; z undoes",
                         F,
                     ),
                     ESC_CANCEL,
@@ -1945,7 +1952,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Submit,
                         &[code(KeyCode::Enter)],
                         "unset",
-                        "Remove the selected override (or the variable) as a pending item",
+                        "Remove the selected override (or the variable) now; z undoes",
                         F,
                     ),
                     ESC_CANCEL,
@@ -1961,7 +1968,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Submit,
                         &[code(KeyCode::Enter)],
                         "wire",
-                        "Wire the variable into the selected file as a pending item",
+                        "Wire the variable into the selected file now; z undoes",
                         F,
                     ),
                     a!(

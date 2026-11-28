@@ -546,6 +546,10 @@ pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
         } => {
             let content = fs::read(store.dirs.home.join(path))
                 .with_context(|| format!("reading {} in HOME", tilde(path)))?;
+            let safe = crate::detect::sanitize_copy(store, path, content)?;
+            crate::detect::write_extra(store, &safe.extra)?;
+            expected.extend(safe.extra.into_iter().map(|(rel, _)| rel));
+            let content = safe.bytes;
             if *first {
                 let old = repo.join(source);
                 let default =

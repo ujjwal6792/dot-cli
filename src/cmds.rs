@@ -2367,7 +2367,7 @@ pub fn sync_cmd(
             "{} need the vault, which is locked.",
             plan.vault_locked.join(", ")
         );
-        if unlock_for_sync(store) {
+        if unlock_in_terminal(store) {
             plan = sync::plan(store, &opts, Some(plan.pull.clone()), push)?;
         } else {
             println!("Going on without them: they are skipped and sync exits 4.");
@@ -2447,9 +2447,9 @@ pub fn sync_cmd(
     Ok(ExitCode::from(done.code()))
 }
 
-/// Ask for the vault passphrase inside `dw sync`, up to three times. False when
-/// it is not given (left empty, cancelled or wrong three times).
-fn unlock_for_sync(store: &Store) -> bool {
+/// Ask for the vault passphrase inside `dw sync` (and `dw clone`), up to three
+/// times. False when it is not given (left empty, cancelled or wrong three times).
+pub fn unlock_in_terminal(store: &Store) -> bool {
     use crate::vault::{self, Prompt};
     for _ in 0..3 {
         let Ok(pass) = vault::read_secret(

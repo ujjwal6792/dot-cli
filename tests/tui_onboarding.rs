@@ -328,7 +328,7 @@ fn the_new_path_ends_with_a_repository_a_vault_the_gh_remote_and_a_tracked_file(
     assert!(tracked.contains(".vimrc"), "{tracked}");
     let screen = tui.screen();
     assert!(
-        screen.contains("Files") && screen.contains("Changes"),
+        screen.contains("[2] Changes") && screen.contains(".vimrc"),
         "{screen}"
     );
 }
@@ -462,9 +462,8 @@ fn the_clone_path_ends_on_the_incoming_tab_with_the_cloned_file() {
     tui.enter();
     assert!(tui.app.onboarding.is_none());
     assert_eq!(tui.app.focus, Panel::Changes);
-    assert_eq!(tui.app.changes_tab, 2);
     let screen = tui.screen();
-    assert!(screen.contains("Incoming"), "{screen}");
+    assert!(screen.contains("incoming"), "{screen}");
     assert!(screen.contains(".a"), "{screen}");
 }
 

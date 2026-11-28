@@ -36,3 +36,8 @@
   only for the 2–3 riskiest behaviours of a ticket.
 - Keep the ticket report (`docs/tN-report.md`) under 60 lines: built, decisions,
   test summary, gaps.
+
+## Storage hygiene
+- Build outputs are scratch. The cargo target dir lives under `~/.cache/cargo-target/` (set by the local, untracked `.cargo/config.toml`). Never create `./target`; if the config is missing, run `disk-guard init-project . --apply`.
+- Never create a target dir under `~/work` or `~/projects`; out-of-repo target dirs live only under `~/.cache/cargo-target/`.
+- Before heavy builds (release builds, `cargo test --workspace`, `docker build`), run `disk-guard check`; on a non-zero exit run `disk-guard project-clean . --apply` first.

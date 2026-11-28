@@ -106,7 +106,7 @@ fn typed(tui: &mut Tui, s: &str) {
 }
 
 #[test]
-fn the_values_screen_lists_variables_and_edits_them_through_pending_items() {
+fn the_values_screen_lists_variables_and_edits_them() {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
     fs::write(t.home.join(".conf"), "font = Menlo\n").unwrap();
@@ -134,7 +134,7 @@ fn the_values_screen_lists_variables_and_edits_them_through_pending_items() {
             && s.contains("~/.conf"),
         "{s}"
     );
-    // Edit the default: the box is prefilled; a new text becomes a pending item.
+    // Edit the default: the box is prefilled; a new text is applied at once.
     tui.press_key(KeyCode::Enter);
     for _ in 0..5 {
         tui.press_key(KeyCode::Backspace);
@@ -150,13 +150,11 @@ fn the_values_screen_lists_variables_and_edits_them_through_pending_items() {
         "{:?}",
         tui.app.message
     );
-    let list = tui.t.dw_ok(&["pending", "list"]);
-    assert!(list.contains("Set variable FONT to Monaco"), "{list}");
     assert!(
         tui.t
             .dw_ok(&["values", "show", "FONT"])
-            .contains("default: Menlo"),
-        "not applied yet"
+            .contains("default: Monaco"),
+        "applied"
     );
 
     // An override: "TARGET VALUE".
@@ -165,8 +163,8 @@ fn the_values_screen_lists_variables_and_edits_them_through_pending_items() {
     tui.press_key(KeyCode::Enter);
     assert!(
         tui.t
-            .dw_ok(&["pending", "list"])
-            .contains("for machine:alpha")
+            .dw_ok(&["values", "show", "FONT"])
+            .contains("machine:alpha")
     );
     tui.press_key(KeyCode::Esc);
     assert!(

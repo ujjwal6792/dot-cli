@@ -288,7 +288,7 @@ fn the_tui_commit_box_starts_with_the_import_line() {
             assert!(Instant::now() < deadline, "the TUI never settled");
         }
     };
-    press(&mut app, '3');
+    press(&mut app, '2');
     press(&mut app, 'c');
     match &app.dialog {
         Some(Dialog::Commit(b)) => assert_eq!(b.text, "Import from ~/list.txt"),

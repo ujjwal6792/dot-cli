@@ -35,12 +35,16 @@ fn patterns() -> &'static [(Regex, &'static str)] {
     static P: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     P.get_or_init(|| {
         [
-            (r"AKIA[0-9A-Z]{16}", "AWS_ACCESS_KEY_ID"),
+            (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "AWS_ACCESS_KEY_ID"),
             (r"gh[pousr]_[A-Za-z0-9]{30,}", "GITHUB_TOKEN"),
             (r"github_pat_[A-Za-z0-9_]{40,}", "GITHUB_TOKEN"),
+            (r"glpat-[A-Za-z0-9_-]{20,}", "GITLAB_TOKEN"),
             (r"sk-[A-Za-z0-9_-]{24,}", "API_KEY"),
+            (r"\b[sr]k_live_[A-Za-z0-9]{24,}", "STRIPE_KEY"),
             (r"xox[baprs]-[A-Za-z0-9-]{10,}", "SLACK_TOKEN"),
             (r"AIza[0-9A-Za-z_-]{35}", "GOOGLE_API_KEY"),
+            (r"\bnpm_[A-Za-z0-9]{36}\b", "NPM_TOKEN"),
+            (r"\bpypi-[A-Za-z0-9_-]{50,}", "PYPI_TOKEN"),
         ]
         .iter()
         .map(|(r, n)| (Regex::new(r).expect("valid pattern"), *n))
@@ -52,9 +56,34 @@ fn assignment() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r#"(?i)\b([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|credential|private[_-]?key)[a-z0-9_.-]*)\s*[=:]\s*(["']?)([^\s"'#]{8,})"#,
+            r#"(?i)\b([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|credential|private[_-]?key|key[_-]?data)[a-z0-9_.-]*|[a-z0-9_.-]*_key|_?auth)["']?\s*[=:]\s*(["']?)([^\s"'#]{8,})"#,
         )
         .expect("valid pattern")
+    })
+}
+
+/// The password of a URL (`https://user:PASSWORD@host`, `~/.git-credentials`).
+fn url_password() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s@]+)@").expect("valid pattern")
+    })
+}
+
+/// A `.netrc` line: `machine HOST login USER password PASSWORD`, or the tokens
+/// on lines of their own.
+fn netrc_password() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:machine|default|login|account)\b.*\s)?password\s+(\S{6,})")
+            .expect("valid pattern")
+    })
+}
+
+fn private_key_begin() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----").expect("valid pattern")
     })
 }
 
@@ -112,19 +141,35 @@ fn is_env_name(v: &str) -> bool {
 
 fn is_placeholder(v: &str) -> bool {
     let l = v.to_ascii_lowercase();
-    let run = v
+    // `xxxxxxxx`, `********`: a run of one character that is most of the value
+    // (AWS session tokens hold runs of `/` and are real).
+    let longest = v
         .as_bytes()
-        .windows(8)
-        .any(|w| w.iter().all(|b| *b == w[0]));
+        .chunk_by(|a, b| a == b)
+        .map(<[u8]>::len)
+        .max()
+        .unwrap_or(0);
+    let run = longest >= 8 && longest * 2 >= v.len();
     run || (v.contains('<') && v.contains('>'))
         || l.starts_with("your")
         || l.starts_with("xxx")
         || l.ends_with("here")
         || l.contains("***")
         || l.contains("changeme")
-        || l.contains("example")
+        || example_word(v)
         || l.contains('…')
         || l.contains("placeholder")
+}
+
+/// A value built around the word "example" (`example-token-value`), not a
+/// random-looking value that happens to contain it, such as AWS's published
+/// example keys, which people copy into real files.
+fn example_word(v: &str) -> bool {
+    let l = v.to_ascii_lowercase();
+    l.contains("example")
+        && !l
+            .split("example")
+            .any(|p| p.len() >= 8 && mixed(p) && entropy(p) >= 3.0)
 }
 
 /// A filesystem path (a reference to a file, not a secret).
@@ -184,11 +229,53 @@ fn skip_line(line: &str) -> bool {
     line.contains("includeTemplate") || line.len() > 2000
 }
 
-pub fn is_private_key(text: &str) -> bool {
-    text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
+/// A value in a known key format (or a private key), whatever its context.
+pub fn is_key_format(value: &str) -> bool {
+    is_private_key(value) || scan_text(value).iter().any(|h| h.strong)
 }
 
-/// Candidate secrets in `text`, at most one per line.
+/// A variable's value as shown: hidden when it looks like a secret.
+pub fn shown_value(value: &str) -> String {
+    if is_key_format(value) || !scan_text(&format!("token = {value}")).is_empty() {
+        "«possible secret»".into()
+    } else {
+        value.to_string()
+    }
+}
+
+/// A PEM private key block (OpenSSH, RSA, EC, PKCS#8, PGP).
+pub fn is_private_key(text: &str) -> bool {
+    private_key_begin().is_match(text)
+}
+
+/// Whether a file with secrets is stored whole as an encrypted file rather
+/// than with references in place: a private key, JSON, or YAML whose secrets
+/// sit in nested values (`~/.docker/config.json`, a kubeconfig,
+/// `~/.config/gh/hosts.yml`). Line-oriented formats keep references.
+pub fn store_whole(rel: &str, text: &str, hits: &[Hit]) -> bool {
+    if is_private_key(text) {
+        return true;
+    }
+    if hits.is_empty() {
+        return false;
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    let json = name.ends_with(".json") || text.trim_start().starts_with('{');
+    let yaml = name.ends_with(".yml") || name.ends_with(".yaml");
+    let lines: Vec<&str> = text.lines().collect();
+    let nested = hits.iter().any(|h| {
+        lines.get(h.line).is_some_and(|l| {
+            let before = &l[..h.start.min(l.len())];
+            (l.starts_with([' ', '\t']) || l.starts_with("- "))
+                && before
+                    .trim_end_matches(['"', '\'', ' ', '\t'])
+                    .ends_with(':')
+        })
+    });
+    json || yaml || nested
+}
+
+/// Candidate secrets in `text`: every one on every line (non-overlapping).
 pub fn scan_text(text: &str) -> Vec<Hit> {
     if text.len() > 1 << 20 || text.contains('\0') {
         return Vec::new();
@@ -198,35 +285,55 @@ pub fn scan_text(text: &str) -> Vec<Hit> {
         if skip_line(line) {
             continue;
         }
-        let known = patterns()
-            .iter()
-            .find_map(|(re, hint)| re.find(line).map(|m| (m, *hint)));
-        if let Some((m, hint)) = known {
-            hits.push(Hit {
-                line: i,
-                start: m.start(),
-                end: m.end(),
-                hint: hint.into(),
-                strong: true,
-                generic: false,
-            });
-            continue;
-        }
-        if let Some(c) = assignment().captures(line) {
-            let (key, v) = (c.get(1).expect("group"), c.get(3).expect("group"));
-            let value = v.as_str();
-            let quoted = !c.get(2).expect("group").as_str().is_empty();
-            if looks_like_secret(value, quoted) {
-                hits.push(Hit {
+        let mut found: Vec<Hit> = Vec::new();
+        let mut add = |start: usize, end: usize, hint: &str, strong: bool| {
+            if !found.iter().any(|h| start < h.end && h.start < end) {
+                found.push(Hit {
                     line: i,
-                    start: v.start(),
-                    end: v.end(),
-                    hint: hint_from_key(key.as_str()),
-                    strong: false,
+                    start,
+                    end,
+                    hint: hint.into(),
+                    strong,
                     generic: false,
                 });
-                continue;
             }
+        };
+        for (re, hint) in patterns() {
+            for m in re.find_iter(line) {
+                add(m.start(), m.end(), hint, true);
+            }
+        }
+        for c in url_password().captures_iter(line) {
+            let v = c.get(1).expect("group");
+            if !v.as_str().starts_with('$') && !is_placeholder(v.as_str()) {
+                add(v.start(), v.end(), "URL_PASSWORD", true);
+            }
+        }
+        if let Some(c) = netrc_password().captures(line) {
+            let v = c.get(1).expect("group");
+            if !v.as_str().starts_with('$') && !is_placeholder(v.as_str()) {
+                add(v.start(), v.end(), "NETRC_PASSWORD", false);
+            }
+        }
+        for c in assignment().captures_iter(line) {
+            let (key, v) = (c.get(1).expect("group"), c.get(3).expect("group"));
+            let quoted = !c.get(2).expect("group").as_str().is_empty();
+            // npm's and Docker's base64 `user:password` keys hold nothing else.
+            let auth = matches!(
+                key.as_str().to_ascii_lowercase().as_str(),
+                "auth" | "_auth" | "_password"
+            ) && !v.as_str().contains('$')
+                && !is_placeholder(v.as_str())
+                && !is_path(v.as_str())
+                && !is_plain_word(v.as_str());
+            if auth || looks_like_secret(v.as_str(), quoted) {
+                add(v.start(), v.end(), &hint_from_key(key.as_str()), false);
+            }
+        }
+        if !found.is_empty() {
+            found.sort_by_key(|h| h.start);
+            hits.extend(found);
+            continue;
         }
         if let Some(m) = token()
             .find_iter(line)
@@ -293,7 +400,8 @@ pub fn moves(store: &Store, ctx: &Ctx, rel: &str, text: &str, requester: &str) -
     let mut taken = taken_names(store);
     let mut seen_values = BTreeSet::new();
     let mut items = Vec::new();
-    if is_private_key(text)
+    let flagged: Vec<Hit> = scan_text(text).into_iter().filter(|h| !h.generic).collect();
+    if store_whole(rel, text, &flagged)
         && let Ok(hp) = track::resolve_home_path(store, &format!("~/{rel}"), &store.dirs.home)
         && let Ok(item) = crate::encfile::plan(store, ctx, &hp, requester)
     {
@@ -555,13 +663,12 @@ pub fn redact(text: &str, known: &[(String, String)]) -> String {
     }
     let mut out = Vec::new();
     let mut in_key = false;
-    let hits: BTreeMap<usize, Hit> = scan_text(&t)
-        .into_iter()
-        .filter(|h| !h.generic)
-        .map(|h| (h.line, h))
-        .collect();
+    let mut hits: BTreeMap<usize, Vec<Hit>> = BTreeMap::new();
+    for h in scan_text(&t).into_iter().filter(|h| !h.generic) {
+        hits.entry(h.line).or_default().push(h);
+    }
     for (i, line) in t.lines().enumerate() {
-        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+        if private_key_begin().is_match(line) {
             in_key = true;
         }
         if in_key {
@@ -571,16 +678,13 @@ pub fn redact(text: &str, known: &[(String, String)]) -> String {
             out.push("«private key hidden»".to_string());
             continue;
         }
-        match hits.get(&i) {
-            Some(h) if line.get(h.start..h.end).is_some() => {
-                out.push(format!(
-                    "{}«possible secret»{}",
-                    &line[..h.start],
-                    &line[h.end..]
-                ));
+        let mut l = line.to_string();
+        for h in hits.get(&i).into_iter().flatten().rev() {
+            if l.get(h.start..h.end).is_some() {
+                l.replace_range(h.start..h.end, "«possible secret»");
             }
-            _ => out.push(line.to_string()),
         }
+        out.push(l);
     }
     let mut s = out.join("\n");
     if t.ends_with('\n') {
@@ -616,6 +720,9 @@ pub fn set_allow_plaintext(v: bool) {
 pub struct Found {
     pub rel: String,
     pub private_key: bool,
+    /// Stored whole as an encrypted file (see [`store_whole`]), not with
+    /// references in place.
+    pub whole: bool,
     pub values: Vec<(String, Option<String>, String)>,
     /// Where the secrets are: (1-based line, hint). Never the value.
     pub spots: Vec<(usize, String)>,
@@ -642,18 +749,19 @@ impl Found {
 pub fn inspect(store: &Store, rels: &[String]) -> Result<Vec<Found>> {
     let out = found_in(store, rels);
     if !out.is_empty() && !crate::vault::exists(store) {
-        return Err(refuse(no_vault_message(&out)));
+        return Err(refuse(no_vault_message(&out, "track")));
     }
     Ok(out)
 }
 
-pub fn no_vault_message(out: &[Found]) -> String {
+/// The refusal without a vault; `again` is the command to run again ("track").
+pub fn no_vault_message(out: &[Found], again: &str) -> String {
     let files: Vec<String> = out
         .iter()
         .map(|f| format!("{} ({})", tilde(&f.rel), f.where_text()))
         .collect();
     format!(
-        "possible secret in {} — run `dw vault init`, then track again: the secret \
+        "possible secret in {} — run `dw vault init`, then {again} again: the secret \
          moves to the vault",
         files.join("; ")
     )
@@ -684,23 +792,30 @@ pub fn found_in(store: &Store, rels: &[String]) -> Vec<Found> {
                 }
             }
         }
-        for h in scan_text(&text).into_iter().filter(|h| !h.generic) {
-            if let Some(v) = value_at(&text, &h)
-                && !values.iter().any(|(x, _, _)| *x == v)
-            {
-                values.push((v, None, h.hint.clone()));
-                spots.push((h.line + 1, h.hint.clone()));
+        let flagged: Vec<Hit> = scan_text(&text)
+            .into_iter()
+            .filter(|h| !h.generic)
+            .collect();
+        for h in &flagged {
+            if let Some(v) = value_at(&text, h) {
+                if !values.iter().any(|(x, _, _)| *x == v) {
+                    values.push((v, None, h.hint.clone()));
+                }
+                if !spots.contains(&(h.line + 1, h.hint.clone())) {
+                    spots.push((h.line + 1, h.hint.clone()));
+                }
             }
         }
         spots.sort();
         let private_key = is_private_key(&text);
-        if private_key && let Some(l) = text.lines().position(|l| l.contains("-----BEGIN ")) {
+        if private_key && let Some(l) = text.lines().position(|l| private_key_begin().is_match(l)) {
             spots.insert(0, (l + 1, "PRIVATE KEY".into()));
         }
         if private_key || !values.is_empty() {
             out.push(Found {
                 rel: rel.clone(),
                 private_key,
+                whole: store_whole(rel, &text, &flagged),
                 values,
                 spots,
             });
@@ -720,7 +835,7 @@ pub struct Sanitized {
 
 pub fn sanitize(store: &Store, f: &Found, taken: &mut BTreeSet<String>) -> Result<Sanitized> {
     let text = fs::read_to_string(store.dirs.home.join(&f.rel))?;
-    if f.private_key {
+    if f.whole {
         let raw: [u8; 8] = rand::random();
         let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         return Ok(Sanitized {
@@ -732,9 +847,22 @@ pub fn sanitize(store: &Store, f: &Found, taken: &mut BTreeSet<String>) -> Resul
             names: Vec::new(),
         });
     }
-    let mut segs = vec![crate::values::Seg::Lit(text)];
+    sanitize_segs(store, f, vec![crate::values::Seg::Lit(text)], taken)
+}
+
+/// `segs` (a file's new stored content) with every value of `f` in its literal
+/// text replaced by a reference, and the vault files of the new secrets.
+fn sanitize_segs(
+    store: &Store,
+    f: &Found,
+    mut segs: Vec<crate::values::Seg>,
+    taken: &mut BTreeSet<String>,
+) -> Result<Sanitized> {
     let (mut extra, mut names) = (Vec::new(), Vec::new());
-    for (value, existing, hint) in &f.values {
+    // Longest first, so a value inside another one cannot split it.
+    let mut values: Vec<_> = f.values.iter().collect();
+    values.sort_by_key(|(v, _, _)| std::cmp::Reverse(v.len()));
+    for (value, existing, hint) in values {
         let name = match existing {
             Some(n) => n.clone(),
             None => {
@@ -752,6 +880,79 @@ pub fn sanitize(store: &Store, f: &Found, taken: &mut BTreeSet<String>) -> Resul
         extra,
         names,
     })
+}
+
+/// The secrets of HOME's `rel` that staging would write as plain text into
+/// `stored`, the file's new stored content (a template with references, or raw
+/// variant text). Values already behind a reference do not count.
+pub fn literal_secrets(store: &Store, rel: &str, stored: &str) -> Option<Found> {
+    use crate::values::Seg;
+    let mut f = found_in(store, &[rel.to_string()]).pop()?;
+    let segs = if stored.contains(crate::values::MARKER) {
+        crate::values::parse(stored)?
+    } else {
+        vec![Seg::Lit(stored.to_string())]
+    };
+    let lit = |v: &str| {
+        segs.iter()
+            .any(|s| matches!(s, Seg::Lit(l) if l.contains(v)))
+    };
+    let before = f.values.len();
+    f.values.retain(|(v, _, _)| lit(v));
+    if f.values.is_empty() && !(f.private_key && lit("PRIVATE KEY")) {
+        return None;
+    }
+    if f.values.len() < before {
+        let hints: BTreeSet<String> = f.values.iter().map(|(_, _, h)| h.clone()).collect();
+        f.spots
+            .retain(|(_, h)| hints.contains(h) || h == "PRIVATE KEY");
+    }
+    Some(f)
+}
+
+/// [`sanitize`] for a file whose new stored content `stored` may already hold
+/// references: they are kept and the new secrets join them.
+pub fn sanitize_stored(
+    store: &Store,
+    f: &Found,
+    stored: &str,
+    taken: &mut BTreeSet<String>,
+) -> Result<Sanitized> {
+    if f.whole || !stored.contains(crate::values::MARKER) {
+        return sanitize(store, f, taken);
+    }
+    let segs = crate::values::parse(stored)
+        .ok_or_else(|| refuse("a template dotwarden did not write".into()))?;
+    sanitize_segs(store, f, segs, taken)
+}
+
+/// HOME's `rel` (`bytes`) about to be copied into the repository as it is (a
+/// new variant file): refused when it holds a secret and there is no vault or
+/// it would have to be an encrypted file; else returned with the secrets
+/// replaced by references, plus the vault files to write.
+pub fn sanitize_copy(store: &Store, rel: &str, bytes: Vec<u8>) -> Result<Sanitized> {
+    let unchanged = |bytes| Sanitized {
+        bytes,
+        extra: Vec::new(),
+        names: Vec::new(),
+    };
+    let Ok(text) = String::from_utf8(bytes.clone()) else {
+        return Ok(unchanged(bytes));
+    };
+    let Some(f) = literal_secrets(store, rel, &text) else {
+        return Ok(unchanged(bytes));
+    };
+    if !crate::vault::exists(store) {
+        return Err(refuse(no_vault_message(&[f], "add the variant")));
+    }
+    if f.whole {
+        return Err(refuse(format!(
+            "possible secret in {} ({}): it can only be stored as an encrypted file, which a variant cannot be",
+            tilde(rel),
+            f.where_text()
+        )));
+    }
+    sanitize(store, &f, &mut taken_names(store))
 }
 
 pub fn taken(store: &Store) -> BTreeSet<String> {
@@ -893,6 +1094,166 @@ mod tests {
             "credentials-file: /home/user/.cloudflared/cert.json",
         ] {
             assert_eq!(hits(line), 0, "must not flag: {line}");
+        }
+    }
+
+    fn flagged(text: &str) -> Vec<Hit> {
+        scan_text(text).into_iter().filter(|h| !h.generic).collect()
+    }
+
+    /// (file, content, secrets flagged, stored whole as an encrypted file).
+    #[test]
+    fn credential_files_in_home_are_flagged_and_stored_safely() {
+        let session = "IQoJb3JpZ2luX2VjEJr//////////wEaCXVzLWVhc3QtMSJHMEUCIQDz9Kq3Lm";
+        let jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJtZTEyMyJ9.c2lnbmF0dXJlMTIzNDU2";
+        let npm = "npm_Zq8x7Lm2Pq9wRt5vYb3nKd6HfJs1AaGcXy01";
+        let pypi = "pypi-AgEIcHlwaS5vcmcCJGE4ZjJkYTlhLWY4ZGYtNGI0NC1hMzQ1LTU5MjU4ZWE1YjZhZQ";
+        let cases: Vec<(&str, String, usize, bool)> = vec![
+            (
+                ".aws/credentials",
+                "[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n\
+                 aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
+                    .into(),
+                2,
+                false,
+            ),
+            (
+                ".aws/credentials",
+                format!("aws_session_token = {session}\n"),
+                1,
+                false,
+            ),
+            (
+                ".netrc",
+                "machine api.example.org login me password Zq8x7Lm2Pq9w\n".into(),
+                1,
+                false,
+            ),
+            (
+                ".netrc",
+                "machine h\n  login me\n  password Mm4Nn5Bb6Vv7\n".into(),
+                1,
+                false,
+            ),
+            (
+                ".npmrc",
+                format!("//registry.npmjs.org/:_authToken={npm}\n"),
+                1,
+                false,
+            ),
+            (
+                ".npmrc",
+                "_auth=dXNlcjpaeDlRdzNFcjdUeTE=\n_password=WnE4eDdMbTJQcTl3\n".into(),
+                2,
+                false,
+            ),
+            (
+                ".pypirc",
+                format!("[pypi]\nusername = __token__\npassword = {pypi}\n"),
+                1,
+                false,
+            ),
+            (
+                ".docker/config.json",
+                "{\n  \"auths\": {\n    \"https://index.docker.io/v1/\": {\n      \"auth\": \"dXNlcjpaeDlRdzNFcjdUeTE=\"\n    }\n  }\n}\n".into(),
+                1,
+                true,
+            ),
+            (
+                ".config/gh/hosts.yml",
+                "github.com:\n    oauth_token: gho_16C7e42F292c6912E7710c838347Ae178B4a\n    user: me\n"
+                    .into(),
+                1,
+                true,
+            ),
+            (
+                ".git-credentials",
+                "https://me:Zq8x7Lm2Pq9wRt5v@github.com\nhttps://x:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com\n"
+                    .into(),
+                2,
+                false,
+            ),
+            (
+                ".kube/config",
+                format!(
+                    "users:\n- name: me\n  user:\n    token: {jwt}\n    client-key-data: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQo=\n"
+                ),
+                2,
+                true,
+            ),
+            (
+                ".config/hub",
+                "github.com:\n- user: me\n  oauth_token: 0123456789abcdef0123456789abcdef01234567\n  protocol: https\n"
+                    .into(),
+                1,
+                true,
+            ),
+            (
+                ".zshrc",
+                "export GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n\
+                 export APP_SECRET=Zq8x7Lm2Pq9w\nexport DB_PASSWORD=Mm4Nn5Bb6Vv7\n\
+                 export OPENAI_API_KEY=a8Fk3Lm9Qz2Xv7Bn\nexport STRIPE_KEY=Rt5vYb3nKd6H\n"
+                    .into(),
+                5,
+                false,
+            ),
+            (
+                ".zshrc",
+                "export A_TOKEN=Zq8x7Lm2Pq9w B_SECRET=Mm4Nn5Bb6Vv7\n".into(),
+                2,
+                false,
+            ),
+            (
+                ".ssh/id_rsa",
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n"
+                    .into(),
+                0,
+                true,
+            ),
+            (
+                ".gnupg/key.asc",
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----\n"
+                    .into(),
+                0,
+                true,
+            ),
+        ];
+        for (file, text, n, whole) in cases {
+            let hits = flagged(&text);
+            assert_eq!(hits.len(), n, "{file}: {text}");
+            assert_eq!(store_whole(file, &text, &hits), whole, "{file}: {text}");
+        }
+    }
+
+    /// Ordinary shell and config lines stay unflagged: a false positive blocks a
+    /// commit until the user accepts it, so these must never count.
+    #[test]
+    fn ordinary_configuration_is_not_flagged() {
+        for line in [
+            "export EDITOR=vim",
+            "KEYTIMEOUT=1",
+            "bindkey '^R' history-incremental-search-backward",
+            "export SSH_AUTH_SOCK=/private/tmp/com.apple.launchd.Xy7Qz/Listeners",
+            "export GPG_TTY=$(tty)",
+            "export AWS_PROFILE=default",
+            "aws_region = eu-west-1",
+            "region = eu-west-1",
+            "# export API_KEY=",
+            "export PASSWORD_STORE_DIR=~/.password-store",
+            "export HISTFILE=~/.zsh_history",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3Lm9Qz2Xv7Bn8Fk3Lm9Qz2Xv7Bn8Fk3Lm9Qz2X me@host",
+            "-----BEGIN PUBLIC KEY-----",
+            "-----BEGIN CERTIFICATE-----",
+            "certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==",
+            "  \"auths\": {",
+            "auth: required",
+            "author = Jane Doe",
+            "credential.helper = osxkeychain",
+            "git_protocol: https",
+            "url = https://github.com/me/dotfiles.git",
+            "export TOKEN_CACHE=~/.cache/tokens",
+        ] {
+            assert!(flagged(line).is_empty(), "must not flag: {line}");
         }
     }
 }
