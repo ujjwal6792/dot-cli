@@ -18,11 +18,19 @@ pub enum Event {
     Job(Done),
     /// Every couple of seconds: re-read what the CLI may have changed.
     Tick,
+    /// Draw again: a loading step started or ended, or the spinner moved.
+    Redraw,
 }
 
 const TICK: Duration = Duration::from_secs(2);
 
 static PAUSED: AtomicBool = AtomicBool::new(false);
+static ANIMATE: AtomicBool = AtomicBool::new(false);
+
+/// Redraw about ten times a second (a spinner runs) or stop that.
+pub fn animate(on: bool) {
+    ANIMATE.store(on, Ordering::SeqCst);
+}
 
 /// Stop (or resume) reading terminal input, so a child process such as the
 /// editor owns the keyboard. Returns after the reader has had time to notice.
@@ -58,7 +66,11 @@ pub fn spawn_input(tx: Sender<Event>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
                     }
                     Err(_) => break,
                 },
-                Ok(false) => {}
+                Ok(false) => {
+                    if ANIMATE.load(Ordering::SeqCst) && tx.send(Event::Redraw).is_err() {
+                        break;
+                    }
+                }
                 Err(_) => break,
             }
         }

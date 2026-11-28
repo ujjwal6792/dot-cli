@@ -322,7 +322,7 @@ fn one_list_space_stages_and_unstages_and_a_toggles_all() {
     assert_eq!(tui.app.focus, Panel::Changes);
     let screen = tui.screen();
     assert!(
-        screen.contains("local 1") && screen.contains(" M ~/.a"),
+        screen.contains("local 1") && screen.contains(" M .a"),
         "{screen}"
     );
 
@@ -331,7 +331,7 @@ fn one_list_space_stages_and_unstages_and_a_toggles_all() {
     assert_eq!(tui.changes(), [".a:staged"]);
     let screen = tui.screen();
     assert!(
-        screen.contains("staged 1") && !screen.contains("local") && screen.contains("M  ~/.a"),
+        screen.contains("staged 1") && !screen.contains("local") && screen.contains("M  .a"),
         "{screen}"
     );
     tui.press(' ');
@@ -466,7 +466,7 @@ fn incoming_files_are_applied_after_a_y_n_prompt_with_a_snapshot() {
     let mut tui = open(t);
     let screen = tui.screen();
     assert!(
-        screen.contains("incoming 1") && screen.contains("↓  ~/.a"),
+        screen.contains("incoming 1") && screen.contains("↓M .a"),
         "{screen}"
     );
     tui.press(' ');
@@ -656,4 +656,151 @@ fn space_and_a_never_stage_a_secret_without_a_vault() {
     for args in [&["diff", "--cached"][..], &["log", "-p", "--all"]] {
         assert!(!tui.t.git(&repo, args).contains(secret), "{args:?}");
     }
+}
+
+/// `.config/app/a.conf` and `b.conf` committed then edited, and a new file in
+/// the tracked folder.
+fn nested() -> TestEnv {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    write(&t, ".config/app/a.conf", "a\n");
+    write(&t, ".config/app/b.conf", "b\n");
+    write(&t, ".zshrc", "z\n");
+    t.dw_ok(&["track", ".config/app", ".zshrc", "--apply"]);
+    t.dw_ok(&["commit", "-m", "base"]);
+    write(&t, ".config/app/a.conf", "a2\n");
+    write(&t, ".config/app/b.conf", "b2\n");
+    write(&t, ".config/app/c.conf", "c\n");
+    t
+}
+
+#[test]
+fn changes_is_a_tree_whose_folders_open_close_and_stage_whole() {
+    let mut tui = open(nested());
+    let screen = tui.screen();
+    for row in [
+        "▾ .config/app/",
+        "   M a.conf",
+        "   M b.conf",
+        "   U c.conf",
+    ] {
+        assert!(screen.contains(row), "{row:?}:\n{screen}");
+    }
+    // Enter on the folder closes it; its file count stays in sight.
+    assert_eq!(tui.app.changes_selected, 0);
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    let screen = tui.screen();
+    assert!(screen.contains("▸ .config/app/ 3"), "{screen}");
+    assert_eq!(tui.app.change_tree().len(), 1, "its files are hidden");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(tui.app.change_tree().len(), 4);
+
+    // Space on the folder stages all of it, and again unstages it.
+    tui.press(' ');
+    let mut got = tui.changes();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ".config/app/a.conf:staged",
+            ".config/app/b.conf:staged",
+            ".config/app/c.conf:staged"
+        ]
+    );
+    let screen = tui.screen();
+    assert!(
+        screen.contains("M  a.conf") && screen.contains("A  c.conf"),
+        "{screen}"
+    );
+    tui.press(' ');
+    assert!(tui.changes().iter().all(|c| !c.ends_with(":staged")));
+
+    // `-` closes every folder, `=` opens them again.
+    tui.press('-');
+    assert!(tui.screen().contains("▸ .config/app/"));
+    tui.press('=');
+    assert!(tui.screen().contains("▾ .config/app/"));
+}
+
+#[test]
+fn m_u_and_a_have_their_own_colours() {
+    let mut tui = open(nested());
+    // Staged, the new c.conf shows A; a.conf shows M; unstaged, c.conf shows U.
+    tui.press('j');
+    tui.press('j');
+    tui.press('j');
+    tui.press(' ');
+    let (w, h) = (110, 30);
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| ui::draw(f, &mut tui.app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    // The colour of the status letter on the row that names `file`.
+    let colour = |file: &str| {
+        (0..h)
+            .find_map(|y| {
+                let row: String = (0..w).map(|x| buf[(x, y)].symbol()).collect();
+                let at = row.find(file)?;
+                let col = row[..at].chars().count() as u16 - 3;
+                (col..col + 2)
+                    .map(|x| &buf[(x, y)])
+                    .find(|c| c.symbol() != " ")
+                    .map(|c| c.fg)
+            })
+            .unwrap_or_else(|| panic!("no row for {file}"))
+    };
+    let (m, a) = (colour("a.conf"), colour("c.conf"));
+    tui.press(' ');
+    term.draw(|f| ui::draw(f, &mut tui.app)).unwrap();
+    let buf2 = term.backend().buffer().clone();
+    let row: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf2[(x, y)].symbol()).collect())
+        .collect();
+    let y = row
+        .iter()
+        .position(|r| r.contains("U c.conf"))
+        .expect("U row") as u16;
+    let x = row[y as usize].find("U c.conf").unwrap();
+    let u = buf2[(row[y as usize][..x].chars().count() as u16, y)].fg;
+    assert!(m != a && a != u && m != u, "M {m:?}, A {a:?}, U {u:?}");
+}
+
+#[test]
+fn a_loading_dialog_names_each_step_until_the_first_status_is_read() {
+    let t = nested();
+    let store = Arc::new(t.store());
+    let rules = HideRules::for_store(&store).unwrap();
+    let (tx, rx) = channel();
+    let mut app = App::new(store, rules, tx.clone());
+    app.start();
+    let mut tui = Tui {
+        t,
+        app,
+        rx,
+        _tx: tx,
+    };
+    // No job result handled yet: the status is still being read.
+    let screen = tui.screen();
+    for needle in [
+        "Reading your dotfiles",
+        "Rendering tracked files (chezmoi)",
+        "Git: branch, upstream, unpushed commits",
+        "t opens the file browser meanwhile",
+    ] {
+        assert!(screen.contains(needle), "{needle:?}:\n{screen}");
+    }
+    let footer = screen.lines().last().unwrap();
+    assert!(
+        footer.contains("? help"),
+        "the keys stay in sight: {footer}"
+    );
+
+    tui.settle();
+    let screen = tui.screen();
+    assert!(!screen.contains("Reading your dotfiles"), "{screen}");
+    assert!(screen.contains("a.conf"), "{screen}");
+    let log = fs::read_to_string(tui.t.dirs().state_dir().join("tui.log")).unwrap();
+    assert!(
+        log.contains("status read in") && log.contains("Rendering tracked files (chezmoi):"),
+        "the first read leaves its steps in the log:\n{log}"
+    );
 }

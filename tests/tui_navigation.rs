@@ -217,9 +217,9 @@ fn the_left_column_at_80x24_shows_its_counts_and_status_lines_whole() {
     let changes = panel_rows(&left, "[2] Changes");
     let got: Vec<&str> = changes[0].split_whitespace().collect();
     assert_eq!(got, ["L12", "S3", "I4", "C1"], "{}", left.join("\n"));
-    // Conflicts first, then local, staged and incoming rows in one list.
-    assert!(changes[1].starts_with("UU ~/.c0"), "{}", left.join("\n"));
-    assert!(changes[2].starts_with(" M ~/.l0"), "{}", left.join("\n"));
+    // One row per file, by name, each with its colour-coded columns.
+    assert!(changes[1].starts_with("!! .c0"), "{}", left.join("\n"));
+    assert!(changes[2].starts_with("↓M .i0"), "{}", left.join("\n"));
 }
 
 #[test]

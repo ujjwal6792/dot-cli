@@ -837,11 +837,19 @@ the preview (the folder alone below 60 columns). Hidden items toggle with `.`.
 Every folder's last listing is kept, so a folder seen before shows at once while
 it is read again (T30).
 
-Changes is one list, as lazygit's Files panel: conflicts, then local changes,
-staged changes and incoming changes, each row with git's two-column code
-(` M` local, `M ` staged, `??` new, `↓` incoming, `UU` conflict). The keys are
-those of the selected row's kind; staging a local row moves it to the staged
-rows and the cursor to the next local one. Its first line counts the kinds that
+Changes is a folder tree, as lazygit's tree view and nvim-tree show files:
+folders first, then files, each by name; a folder holding only one folder is
+one row (`.ssh/keys/work/`); dotwarden's own repository files sit last under
+`(repository)/`. Enter opens or closes a folder (`▸ name/ 3` names how many
+files it hides), `-` closes all, `=` opens all; a `/` filter opens every folder.
+Space on a folder stages all of it, or unstages it when nothing is left to stage.
+A file is one row with git's two columns, staged on the left (bold) and not
+staged on the right: `M` modified, `A` added, `D` deleted, `U` a new file in a
+tracked folder, `↓` and a letter for an incoming change, `!!` a conflict. Each
+letter has its own colour (M yellow, A green, U cyan, D red, ! magenta, ↓
+blue). The keys are those of the file's most urgent change (conflict, local,
+staged, incoming); staging keeps the row and the cursor. After a merge pull with
+conflicts the cursor goes to the first conflict. Its first line counts the kinds that
 are not empty and the commits to push and to pull (`local 2 · staged 1 · ↑3 to
 push · ↓1 to pull`, initials and arrows when narrow, `clean`). An empty list
 says what waits (`↑1 commit(s) to push: P`), else that it is in step with the
@@ -919,6 +927,13 @@ cancelled: a request while one runs makes it run once more when it ends, and the
 panels keep the rows they show until the new ones arrive (`⟳` in the Changes
 border meanwhile). The pending list, the tracked set and the hide rules are
 re-read every 2 s.
+
+**Loading dialog.** While the first status is read, the screen behind is dimmed
+(a terminal cannot blur) and a dialog lists every step (`status::STEPS`): a
+spinner and the time so far while it runs, `✓` and its time once it ended, `·`
+before it starts. Keys keep working (`t` opens the browser, `q` quits) and the
+footer stays visible. The first read, and any read over 1 s, writes its step
+times to `tui.log` in the state directory.
 
 Status cost (T30): chezmoi's two status columns are computed from `chezmoi
 dump` and `chezmoi state dump` (chezmoi's own rules: type, permission bits and

@@ -30,16 +30,22 @@ Built
     lookup without a remote; the backup `git log` in the git thread; the new-file
     walk no longer runs twice; dump, state dump, index read and git run in
     parallel.
-  - Measured on 300 tracked files (debug build): `dw status` 12 → 7 processes,
-    same JSON as before; in the TUI a repeat status spawns none: 123 ms cold,
-    11 ms warm, and an edited HOME file still shows (HOME is always re-stat'ed).
+  - 300 tracked files (debug): `dw status` 12 → 7 processes, same JSON; a TUI
+    repeat spawns none (123 ms cold, 11 ms warm); HOME is always re-stat'ed.
+
+- First load: a dialog over the dimmed screen lists the status steps with a
+  spinner and their times; the first read and any read over 1 s log them to
+  `tui.log`, so a slow HOME shows where the time goes (each secret reference
+  renders through a `dw` helper process; that is the likeliest cost left).
+- Changes is a folder tree (lazygit, nvim-tree): Enter opens/closes, `-`/`=`
+  all, Space on a folder stages it; a file's staged and local changes share one
+  row; M, A, U, D, `!`, `↓` each have their own colour (`tree.rs`).
 
 Decisions
 - Kept pending for agents (ADR 0007) and large folders; push, discard and apply
   still ask y/n (they leave the machine or overwrite HOME).
-- Memos live in memory only: the render can hold secret values, so it is never
-  written to disk; a CLI run therefore saves processes, not renders.
-- Machines is hidden, not removed. Spec §8, §10 and the README follow.
+- Memos live in memory only (the render can hold secret values). Machines is
+  hidden, not removed. Spec §8, §10 and the README follow.
 
 Tests: TUI suites rewritten to the new behaviour (Space tracks and `z` undoes,
 untrack/hide/assign/variant/value/encrypt applied, one list with `a` toggling,
@@ -49,7 +55,6 @@ rewrite. All change-state tests pass against the computed columns. Full suite:
 559 passed, 0 failed; fmt and clippy clean.
 
 Gaps
-- Checked through ratatui's test backend only; not run by hand in a terminal.
-- `?` help still lists Machines keys while that panel is hidden.
+- Checked through ratatui's test backend only; `?` still lists Machines keys.
 - A cold status still runs `chezmoi dump`; templates could be rendered only for
   files whose sources changed, which chezmoi does not offer per file cheaply.

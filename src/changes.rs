@@ -317,6 +317,10 @@ pub struct Scan {
 
 /// Classify every change on this machine.
 pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
+    scan_with(store, ctx, &crate::progress::Progress::default())
+}
+
+fn scan_with(store: &Store, ctx: &Ctx, progress: &crate::progress::Progress) -> Result<Scan> {
     if crate::remote::merge_in_progress(store) {
         // A merge from `dw pull --merge` is waiting: the stored files that
         // conflict are the only changes until it is finished.
@@ -339,14 +343,16 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
     let prints = crate::fingerprints::before(store, &ctx.tracked);
     // The renders, chezmoi's state and the index are independent reads.
     let (targets, states, staged_list) = std::thread::scope(|s| {
-        let states = s.spawn(|| last_states_memo(store));
+        let states = s.spawn(|| progress.step(STEP_WRITTEN, || last_states_memo(store)));
         let staged = s.spawn(|| {
             static MEMO: OnceLock<Memo<Vec<(char, String)>>> = OnceLock::new();
-            MEMO.get_or_init(Memo::new)
-                .get_or(&repo, git_key(&repo), || staged_paths(store))
+            progress.step(STEP_INDEX, || {
+                MEMO.get_or_init(Memo::new)
+                    .get_or(&repo, git_key(&repo), || staged_paths(store))
+            })
         });
         (
-            targets_memo(store),
+            progress.step(STEP_RENDER, || targets_memo(store)),
             states.join().expect("chezmoi state"),
             staged.join().expect("staged paths"),
         )
@@ -355,7 +361,7 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
     if let Some(before) = prints {
         crate::fingerprints::record(store, before, &ctx.tracked, &targets);
     }
-    let columns = status_columns(home, &targets, &states);
+    let columns = progress.step(STEP_COMPARE, || status_columns(home, &targets, &states));
     let last: BTreeMap<String, (String, String)> = states
         .into_iter()
         .map(|(k, e)| (k, (e.ty, e.sha)))
@@ -433,7 +439,9 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
         });
     }
 
-    for path in track::new_files(home, &ctx.tracked, &ctx.rules, None)? {
+    for path in progress.step(STEP_NEW, || {
+        track::new_files(home, &ctx.tracked, &ctx.rules, None)
+    })? {
         changes.push(Change {
             path,
             state: State::New,
@@ -476,7 +484,18 @@ pub(crate) fn repo_target(
         .or_else(|| vars.target_of(path))
 }
 
+pub const STEP_RENDER: &str = "Rendering tracked files (chezmoi)";
+pub const STEP_WRITTEN: &str = "What dotwarden last wrote (chezmoi state)";
+pub const STEP_INDEX: &str = "Staged files (git index)";
+pub const STEP_COMPARE: &str = "Comparing with HOME";
+pub const STEP_NEW: &str = "New files in tracked folders";
+
 pub fn classify(store: &Store) -> Result<Vec<Change>> {
+    classify_with(store, &crate::progress::Progress::default())
+}
+
+/// [`classify`], telling `progress` its steps.
+pub fn classify_with(store: &Store, progress: &crate::progress::Progress) -> Result<Vec<Change>> {
     if crate::remote::merge_in_progress(store) {
         return Ok(crate::remote::unmerged(store)?
             .into_iter()
@@ -487,7 +506,7 @@ pub fn classify(store: &Store) -> Result<Vec<Change>> {
             })
             .collect());
     }
-    let mut found = scan(store, &Ctx::load(store)?)?.changes;
+    let mut found = scan_with(store, &Ctx::load(store)?, progress)?.changes;
     crate::restores::overlay(store, &mut found)?;
     Ok(found)
 }

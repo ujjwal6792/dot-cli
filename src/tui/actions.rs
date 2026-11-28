@@ -139,6 +139,9 @@ pub enum Act {
     Open,
     Leave,
     // Changes.
+    Toggle,
+    CollapseAll,
+    ExpandAll,
     Stage,
     StageAll,
     Unstage,
@@ -252,6 +255,7 @@ pub enum Scope {
     Status,
     Files,
     ChangesLocal,
+    ChangesDir,
     ChangesStaged,
     ChangesIncoming,
     ChangesConflicts,
@@ -306,11 +310,12 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 55] = [
+    pub const ALL: [Scope; 56] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
         Scope::ChangesLocal,
+        Scope::ChangesDir,
         Scope::ChangesStaged,
         Scope::ChangesIncoming,
         Scope::ChangesConflicts,
@@ -371,6 +376,7 @@ impl Scope {
             Scope::Status
                 | Scope::Files
                 | Scope::ChangesLocal
+                | Scope::ChangesDir
                 | Scope::ChangesStaged
                 | Scope::ChangesIncoming
                 | Scope::ChangesConflicts
@@ -400,6 +406,7 @@ impl Scope {
             Scope::Status => "Status",
             Scope::Files => "Files",
             Scope::ChangesLocal => "Changes · Local",
+            Scope::ChangesDir => "Changes · Folder",
             Scope::ChangesStaged => "Changes · Staged",
             Scope::ChangesIncoming => "Changes · Incoming",
             Scope::ChangesConflicts => "Changes · Conflicts",
@@ -603,6 +610,20 @@ const UNDO: Action = a!(
     "undo",
     "Undo the last local action (track, untrack, stage, commit, discard, …)",
     F
+);
+const COLLAPSE_ALL: Action = a!(
+    Act::CollapseAll,
+    &[ch('-')],
+    "close all",
+    "Close every folder of the Changes tree",
+    M,
+);
+const EXPAND_ALL: Action = a!(
+    Act::ExpandAll,
+    &[ch('=')],
+    "open all",
+    "Open every folder of the Changes tree",
+    M,
 );
 const STAGE_ALL: Action = a!(
     Act::StageAll,
@@ -922,6 +943,40 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
+        Scope::ChangesDir => {
+            const {
+                &[
+                    a!(
+                        Act::Stage,
+                        &[ch(' ')],
+                        "stage folder",
+                        "Stage everything in the folder; unstage it when nothing is left to stage",
+                        F,
+                    ),
+                    a!(
+                        Act::Toggle,
+                        &[code(KeyCode::Enter)],
+                        "open/close",
+                        "Open or close the folder",
+                        F,
+                    ),
+                    COMMIT,
+                    PUSH,
+                    PULL,
+                    UNDO,
+                    BROWSE,
+                    STAGE_ALL,
+                    COLLAPSE_ALL,
+                    EXPAND_ALL,
+                    FILTER,
+                    CLEAR_FILTER,
+                    DOWN,
+                    UP,
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
         Scope::ChangesLocal => {
             const {
                 &[
@@ -960,6 +1015,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    COLLAPSE_ALL,
+                    EXPAND_ALL,
                     FILTER,
                     CLEAR_FILTER,
                     DOWN,
@@ -1000,6 +1057,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    COLLAPSE_ALL,
+                    EXPAND_ALL,
                     FILTER,
                     CLEAR_FILTER,
                     DOWN,
@@ -1035,6 +1094,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    COLLAPSE_ALL,
+                    EXPAND_ALL,
                     FILTER,
                     CLEAR_FILTER,
                     DOWN,
@@ -1062,6 +1123,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    COLLAPSE_ALL,
+                    EXPAND_ALL,
                     FILTER,
                     CLEAR_FILTER,
                     DOWN,
@@ -2373,10 +2436,11 @@ pub fn footer(scope: Scope, width: usize) -> String {
 /// Help lines: the scope's group first, then the global keys, then every
 /// other panel and screen. Each entry is (key column, text).
 pub fn help(first: Scope) -> Vec<(String, Vec<(String, String)>)> {
-    const ORDER: [Scope; 21] = [
+    const ORDER: [Scope; 22] = [
         Scope::Status,
         Scope::Files,
         Scope::ChangesLocal,
+        Scope::ChangesDir,
         Scope::ChangesStaged,
         Scope::ChangesIncoming,
         Scope::ChangesConflicts,
