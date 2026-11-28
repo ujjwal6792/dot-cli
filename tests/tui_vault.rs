@@ -154,24 +154,26 @@ fn secret_values_show_only_while_unlocked_and_the_prompt_is_masked() {
 }
 
 #[test]
-fn e_stores_the_selected_tracked_file_encrypted_as_a_pending_item() {
+fn e_stores_the_selected_tracked_file_encrypted_at_once() {
     let t = env_with_vault();
     fs::write(t.home.join(".note"), "just text\n").unwrap();
     t.dw_ok(&["track", ".note", "--apply"]);
     let mut tui = Tui::open(t);
     tui.press('2');
-    for _ in 0..60 {
-        let s = tui.screen();
-        if s.lines()
-            .any(|l| l.contains(".note") && (l.contains('▶') || l.contains('>')))
-        {
-            break;
-        }
-        tui.press('j');
-    }
+    tui.app.files.selected = tui
+        .app
+        .files
+        .visible()
+        .iter()
+        .position(|e| e.display() == ".note")
+        .unwrap();
     tui.press('E');
-    let pending = tui.t.dw_ok(&["pending"]);
-    assert!(pending.contains("encrypted"), "{pending}");
+    let said = tui.app.message.clone().unwrap_or_default();
+    assert!(said.contains("done · z undoes"), "{said}");
+    let files = tui.t.git(&tui.t.dirs().repo(), &["ls-files"]);
+    // Stored as a template that takes the content from the vault.
+    assert!(files.lines().any(|l| l == "home/dot_note.tmpl"), "{files}");
+    assert!(tui.t.dw_ok(&["pending"]).contains("No pending items"));
 }
 
 #[test]

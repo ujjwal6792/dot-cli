@@ -767,8 +767,14 @@ need the vault; `u` unlocks and makes the plan again.
   (lazygit behaviour); `z` undoes.
 - A human who runs `dw track` in a terminal is shown the item's preview and asked
   `Apply now? [Y/n]`: `y` applies it at once as a review of that one item, `n`
-  leaves it in the pending list. Without a terminal, for agents and in the TUI the
-  item is only added (T27).
+  leaves it in the pending list. Without a terminal and for agents the item is
+  only added (T27).
+- In the TUI a human's items are applied as soon as they are made, as lazygit
+  stages: Space/`a` in Files (track, untrack), `i` hide, `E` encrypt, `m` assign,
+  `t`/`D` variants, and the Values edits. Each is one journal entry, so `z`
+  undoes it; the footer says `… done · z undoes`. Exceptions stay in the pending
+  list for the review: an agent's items, and a folder of more than 100 files
+  (T30). Space on a path that already has a pending item drops that item.
 - Agents (CLI without an interactive human approval) may: inspect anything except
   secret values; track, untrack, import, stage, unstage, assign, commit, sync (its
   push becomes a pending item); add secret placeholders and wire references; add
@@ -814,15 +820,25 @@ need the vault; `u` unlocks and makes the plan again.
 
 ## 10. TUI
 
-Layout: left column 1 Status (machine, branch, ahead/behind, vault state, pending
-count), 2 Files (HOME browser, yazi-like, hidden items toggled with `.`), 3 Changes
-(Local / Staged / Incoming / Conflicts), 4 Git (Commits / Branches / Remotes /
-Stash), 5 Machines (registry, assignments, preview-as). Right: main view (diff via
-delta, preview, assignment editor). Bottom-right: Pending list. `V` opens Values
-full screen. Narrow terminals show the focused panel with the main view below it.
+Layout: left column 1 Status (branch, ahead/behind, the vault state when there
+is a vault, the backup state; the machine name only when it is not registered
+or when there are several), 2 Files (HOME browser, yazi-like, hidden items
+toggled with `.`), 3 Changes, 4 Git (Commits / Branches / Remotes / Stash), and
+5 Machines (registry, assignments, preview-as) only once a second machine is
+registered. Right: main view (diff via delta, preview, assignment editor); the
+Pending list below it only while it holds items. `V` opens Values full screen.
+Narrow terminals show the focused panel with the main view below it. The TUI
+opens on Changes once anything is tracked, else on Files (T30).
+
+Changes is one list, as lazygit's Files panel: conflicts, then local changes,
+staged changes and incoming changes, each row with git's two-column code
+(` M` local, `M ` staged, `??` new, `↓` incoming, `UU` conflict). The keys are
+those of the selected row's kind; staging a local row moves it to the staged
+rows and the cursor to the next local one. Its first line counts the kinds that
+are not empty (`local 2 · staged 1`, initials when narrow, `clean`).
 
 Default keys (lazygit-compatible, remappable in preferences): `Space` stage/track,
-`a` stage all (in Files: track all visible entries of the folder, or untrack/drop them when all already are); `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
+`a` stage all, or unstage all when nothing is left to stage (in Files: track all visible entries of the folder, or untrack/drop them when all already are); `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
 `f` fetch, `d` discard, `e` `$EDITOR`, `o` open, `i` hide, `/` filter, `[` `]`
 tabs, `h`/`l` panels, `1`–`5` panels, `x` menu, `z` undo, `?` help, `@` command log,
 `+`/`_` screen mode, `y` copy path, `m` assign, `t` add a variant, `E` encrypt, `.` show hidden,
@@ -886,6 +902,13 @@ Requirements: the event loop never blocks on I/O; background jobs (preview,
 refresh, fetch) never block user actions and are cancelled when superseded; an
 editor or lazygit handoff suspends and restores the terminal; theme colours come
 from preferences.
+
+Refresh (T30, lazygit's model): the status is read after every action, when the
+terminal regains focus and otherwise every 10 s. A status read is never
+cancelled: a request while one runs makes it run once more when it ends, and the
+panels keep the rows they show until the new ones arrive (`⟳` in the Changes
+border meanwhile). The pending list, the tracked set and the hide rules are
+re-read every 2 s.
 
 ## 11. Recovery
 

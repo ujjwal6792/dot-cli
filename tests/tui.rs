@@ -100,7 +100,7 @@ fn started(w: u16) -> (tempfile::TempDir, App, Receiver<Event>, Sender<Event>) {
 }
 
 #[test]
-fn eighty_by_twenty_four_shows_all_panels_the_main_view_and_pending() {
+fn eighty_by_twenty_four_shows_the_panels_and_the_main_view() {
     let (_d, mut app, _rx, _tx) = started(80);
     let screen = render(&mut app, 80, 24);
     for needle in [
@@ -108,15 +108,16 @@ fn eighty_by_twenty_four_shows_all_panels_the_main_view_and_pending() {
         "[2] Files ~",
         "[3] Changes",
         "[4] Git",
-        "[5] Machines",
-        "Pending",
-        "No pending items",
         ".config/",
         "Projects/",
         ".zshrc",
         "? help",
     ] {
         assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
+    }
+    // One machine and nothing pending: neither takes room.
+    for absent in ["[5] Machines", "Pending"] {
+        assert!(!screen.contains(absent), "{absent} shown:\n{screen}");
     }
     // Hide rules apply by default; dotfiles themselves are shown.
     for hidden in [".cache", ".zsh_history", "Caches"] {
@@ -330,9 +331,9 @@ fn narrow_terminals_show_only_the_focused_panel_at_45_by_14() {
         screen.contains("[1] Status") && !screen.contains("[2] Files"),
         "{screen}"
     );
-    app.handle_event(ch('5'));
-    assert!(render(&mut app, 45, 14).contains("[5] Machines"));
-    assert_eq!(app.focus, Panel::Machines);
+    app.handle_event(ch('4'));
+    assert!(render(&mut app, 45, 14).contains("[4] Git"));
+    assert_eq!(app.focus, Panel::Git);
 }
 
 #[test]
@@ -356,7 +357,7 @@ fn resize_switches_between_layouts() {
     term.draw(|f| ui::draw(f, &mut app)).unwrap();
     let wide = text(term.backend().buffer());
     assert!(
-        wide.contains("[5] Machines") && wide.contains("Pending"),
+        wide.contains("[4] Git") && wide.contains("[3] Changes"),
         "{wide}"
     );
 }
@@ -386,7 +387,7 @@ fn other_panels_have_placeholders_and_h_l_switch_between_them() {
     app.handle_event(ch('3'));
     let screen = render(&mut app, 80, 24);
     assert!(
-        screen.contains("[3] Changes") && screen.contains("Local 0"),
+        screen.contains("[3] Changes") && screen.contains("clean"),
         "{screen}"
     );
     app.handle_event(ch('l'));

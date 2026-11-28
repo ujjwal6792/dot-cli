@@ -59,14 +59,19 @@ fn hand_off<B: Backend>(
     mut h: app::Handoff,
 ) -> Result<()> {
     event::pause_input(true);
-    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::DisableMouseCapture,
+        crossterm::event::DisableFocusChange
+    );
     ratatui::restore();
     let status = h.command.status();
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(
         std::io::stdout(),
         crossterm::terminal::EnterAlternateScreen,
-        crossterm::event::EnableMouseCapture
+        crossterm::event::EnableMouseCapture,
+        crossterm::event::EnableFocusChange
     )?;
     terminal.clear().map_err(|e| anyhow!("{e}"))?;
     event::pause_input(false);
@@ -84,9 +89,17 @@ pub fn run(store: Store) -> Result<()> {
     let mut app = App::new(store, rules, tx);
     app.open_onboarding_if_needed();
     let mut terminal = ratatui::init();
-    crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::EnableMouseCapture,
+        crossterm::event::EnableFocusChange
+    )?;
     let result = run_loop(&mut terminal, &mut app, &rx);
-    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::DisableMouseCapture,
+        crossterm::event::DisableFocusChange
+    );
     ratatui::restore();
     stop.store(true, Ordering::SeqCst);
     let _ = input.join();

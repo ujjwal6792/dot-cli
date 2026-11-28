@@ -1344,7 +1344,6 @@ impl App {
         }
         if finish == Finish::Incoming {
             self.focus = Panel::Changes;
-            self.changes_tab = 2;
         }
         self.start();
     }

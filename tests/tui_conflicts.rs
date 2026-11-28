@@ -201,7 +201,11 @@ fn repository_merge_hunks_write_only_stored_form_and_continue() {
     tui.press('4');
     tui.press('M');
     assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Changes);
-    assert_eq!(tui.app.changes_tab, 3);
+    assert_eq!(
+        tui.app.selected_change().map(|c| c.state),
+        Some(dotwarden::changes::State::Conflict),
+        "conflicts come first"
+    );
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     assert!(tui.app.conflict.as_ref().unwrap().stored);
     assert!(tui.screen().contains("I2"));

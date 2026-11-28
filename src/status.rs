@@ -130,6 +130,60 @@ pub fn vault_state(store: &Store) -> String {
     vault_status(store).label()
 }
 
+struct GitFacts {
+    branch: Option<String>,
+    head: Option<String>,
+    changed_paths: usize,
+    upstream: Option<String>,
+    ahead: Option<u32>,
+    behind: Option<u32>,
+    remotes: Vec<String>,
+}
+
+fn git_facts(store: &Store, cancel: Option<&CancelToken>) -> Result<GitFacts> {
+    let branch = trimmed(store, &["rev-parse", "--abbrev-ref", "HEAD"], cancel);
+    let head = trimmed(store, &["rev-parse", "--short", "HEAD"], cancel);
+    let changed_paths = store
+        .git_cancellable(&["--no-optional-locks", "status", "--porcelain"], cancel)?
+        .stdout
+        .lines()
+        .count();
+    let upstream = crate::remote::tracking_ref(store);
+    let (ahead, behind) = match &upstream {
+        Some(u) => trimmed(
+            store,
+            &[
+                "rev-list",
+                "--left-right",
+                "--count",
+                &format!("HEAD...{u}"),
+            ],
+            cancel,
+        )
+        .and_then(|s| {
+            let mut it = s.split_whitespace().map(|n| n.parse::<u32>().ok());
+            Some((it.next()??, it.next()??))
+        })
+        .map_or((None, None), |(a, b)| (Some(a), Some(b))),
+        None => (None, None),
+    };
+    let remotes: Vec<String> = store
+        .git_cancellable(&["remote"], cancel)?
+        .stdout
+        .lines()
+        .map(str::to_string)
+        .collect();
+    Ok(GitFacts {
+        branch,
+        head,
+        changed_paths,
+        upstream,
+        ahead,
+        behind,
+        remotes,
+    })
+}
+
 pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
     let repo_path = store.repo().display().to_string();
     let repo_shown = crate::paths::tilde(&store.dirs.home, &store.repo());
@@ -165,38 +219,6 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             .and_then(|r| r.into_iter().find(|m| m.name == name));
         MachineStatus { name, registered }
     });
-    let branch = trimmed(store, &["rev-parse", "--abbrev-ref", "HEAD"], cancel);
-    let head = trimmed(store, &["rev-parse", "--short", "HEAD"], cancel);
-    let changed_paths = store
-        .git_cancellable(&["--no-optional-locks", "status", "--porcelain"], cancel)?
-        .stdout
-        .lines()
-        .count();
-    let upstream = crate::remote::tracking_ref(store);
-    let (ahead, behind) = match &upstream {
-        Some(u) => trimmed(
-            store,
-            &[
-                "rev-list",
-                "--left-right",
-                "--count",
-                &format!("HEAD...{u}"),
-            ],
-            cancel,
-        )
-        .and_then(|s| {
-            let mut it = s.split_whitespace().map(|n| n.parse::<u32>().ok());
-            Some((it.next()??, it.next()??))
-        })
-        .map_or((None, None), |(a, b)| (Some(a), Some(b))),
-        None => (None, None),
-    };
-    let remotes: Vec<String> = store
-        .git_cancellable(&["remote"], cancel)?
-        .stdout
-        .lines()
-        .map(str::to_string)
-        .collect();
     let list = crate::pending::load(store)?;
     let waiting = crate::pending::waiting(&list);
     let pending = list.items.len() - waiting.iter().map(|w| w.count).sum::<usize>();
@@ -207,20 +229,43 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         crate::source::load(&store.repo())?
     };
     let rules = crate::hide::HideRules::for_store(store)?;
-    let new_files = if merging {
-        Vec::new()
-    } else {
-        crate::track::new_files(&store.dirs.home, &tracked, &rules, cancel)?
-    };
     // chezmoi needs the generated config (and so a registered machine) to render targets.
-    let changes = if merging
+    let classify = merging
         || (machine.as_ref().is_some_and(|m| m.registered.is_some())
-            && store.dirs.chezmoi_config().exists())
-    {
-        crate::changes::classify(store)?
-    } else {
-        Vec::new()
-    };
+            && store.dirs.chezmoi_config().exists());
+    // The git queries, chezmoi's classification and the walk of the tracked
+    // folders are independent: run them side by side (each spawns processes,
+    // which is where the time goes).
+    let (git, new_files, changes) = std::thread::scope(|s| {
+        let git = s.spawn(|| git_facts(store, cancel));
+        let new_files = s.spawn(|| {
+            if merging {
+                Ok(Vec::new())
+            } else {
+                crate::track::new_files(&store.dirs.home, &tracked, &rules, cancel)
+            }
+        });
+        let changes = if classify {
+            crate::changes::classify(store)
+        } else {
+            Ok(Vec::new())
+        };
+        (
+            git.join().expect("git facts"),
+            new_files.join().expect("new files"),
+            changes,
+        )
+    });
+    let GitFacts {
+        branch,
+        head,
+        changed_paths,
+        upstream,
+        ahead,
+        behind,
+        remotes,
+    } = git?;
+    let (new_files, changes) = (new_files?, changes?);
     let value_changes = if merging || changes.is_empty() {
         Vec::new()
     } else {

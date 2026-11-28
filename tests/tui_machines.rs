@@ -50,6 +50,8 @@ impl Tui {
             _tx: tx,
         };
         tui.settle();
+        // These tests start in Files; with tracked files the TUI opens on Changes.
+        tui.press('2');
         tui
     }
 
@@ -134,25 +136,14 @@ fn setup() -> TestEnv {
     t
 }
 
-fn pending_changes(t: &TestEnv) -> Vec<(String, Vec<String>, Vec<String>)> {
-    let v = t.dw_json(&["pending", "list"]);
-    let strings = |v: &serde_json::Value| -> Vec<String> {
-        v.as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s.as_str().unwrap().to_string())
-            .collect()
-    };
-    v["items"][0]["changes"]
-        .as_array()
-        .unwrap()
+/// The applied assignments of `paths`: (path, includes, excludes).
+fn assignments(t: &TestEnv, paths: &[&str]) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let all = dotwarden::assign::read_assignments(&t.dirs().repo()).unwrap();
+    paths
         .iter()
-        .map(|c| {
-            (
-                c["path"].as_str().unwrap().to_string(),
-                strings(&c["include"]),
-                strings(&c["exclude"]),
-            )
+        .map(|p| {
+            let a = all.get(*p).cloned().unwrap_or_default();
+            (p.to_string(), a.include, a.exclude)
         })
         .collect()
 }
@@ -186,8 +177,9 @@ fn the_editor_is_tri_state_on_a_mixed_selection_and_leaves_mixed_targets_alone()
     assert!(tui.screen().contains("[+] incl"));
     tui.press_key(KeyCode::Enter);
     assert!(tui.app.dialog.is_none());
+    assert!(pending_free(&tui.t), "applied, not pending");
     assert_eq!(
-        pending_changes(&tui.t),
+        assignments(&tui.t, &[".a", ".b"]),
         [
             (
                 ".a".to_string(),
@@ -196,6 +188,12 @@ fn the_editor_is_tri_state_on_a_mixed_selection_and_leaves_mixed_targets_alone()
             ),
             (".b".to_string(), vec!["platform:linux".to_string()], vec![]),
         ]
+    );
+    tui.press('z');
+    assert_eq!(
+        assignments(&tui.t, &[".b"]),
+        [(".b".to_string(), vec![], vec![])],
+        "z takes the assignment back"
     );
 }
 
@@ -240,7 +238,7 @@ fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
     tui.press('x');
     tui.press_key(KeyCode::Enter);
     assert_eq!(
-        pending_changes(&tui.t),
+        assignments(&tui.t, &[".b"]),
         [(".b".to_string(), vec![], vec!["machine:srv".to_string()])]
     );
 }
@@ -289,6 +287,7 @@ fn the_editor_scrolls_to_keep_the_cursor_visible_with_many_machines() {
         });
     }
     dotwarden::repo::write_registry(&t.dirs().repo(), &registry).unwrap();
+    t.git(&t.dirs().repo(), &["add", "-A"]);
     let mut tui = Tui::open(t);
     tui.select(".b");
     tui.press('m');
@@ -308,19 +307,16 @@ fn the_editor_scrolls_to_keep_the_cursor_visible_with_many_machines() {
     tui.press('x');
     let end = tui.screen_at(80, 24);
     assert!(end.contains("srv") && end.contains("[x] excl"), "{end}");
-    assert!(
-        end.contains("Enter add item"),
-        "footer stays on screen: {end}"
-    );
+    assert!(end.contains("Enter apply"), "footer stays on screen: {end}");
     tui.press_key(KeyCode::Enter);
     assert_eq!(
-        pending_changes(&tui.t),
+        assignments(&tui.t, &[".b"]),
         [(".b".to_string(), vec![], vec!["machine:srv".to_string()])]
     );
 }
 
 #[test]
-fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_pending_variant() {
+fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_variant() {
     let t = setup();
     fs::write(t.home.join(".b"), "b for srv\n").unwrap();
     t.dw_ok(&["variant", "add", ".b", "--target", "machine:srv", "--apply"]);
@@ -349,11 +345,8 @@ fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_pending_variant()
         tui.press('j');
     }
     tui.press_key(KeyCode::Enter);
-    let pending = tui.t.dw_ok(&["pending", "list"]);
-    assert!(
-        pending.contains("Add variant machine:alpha for ~/.a"),
-        "{pending}"
-    );
+    let variants = tui.t.dw_ok(&["variant", "list"]);
+    assert!(variants.contains("machine:alpha"), "{variants}");
     tui.select(".b");
     tui.press('t');
     let Some(Dialog::Assign(e)) = &tui.app.dialog else {

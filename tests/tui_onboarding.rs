@@ -462,9 +462,8 @@ fn the_clone_path_ends_on_the_incoming_tab_with_the_cloned_file() {
     tui.enter();
     assert!(tui.app.onboarding.is_none());
     assert_eq!(tui.app.focus, Panel::Changes);
-    assert_eq!(tui.app.changes_tab, 2);
     let screen = tui.screen();
-    assert!(screen.contains("Incoming"), "{screen}");
+    assert!(screen.contains("incoming"), "{screen}");
     assert!(screen.contains(".a"), "{screen}");
 }
 

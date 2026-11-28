@@ -191,23 +191,15 @@ fn crowd_status(tui: &mut Tui) {
 }
 
 #[test]
-fn the_left_column_at_80x24_shows_its_tab_bar_and_status_lines_whole() {
+fn the_left_column_at_80x24_shows_its_counts_and_status_lines_whole() {
     let mut tui = Tui::open(edited());
     tui.press('3');
     crowd_status(&mut tui);
     let rows = tui.rows(80, 24);
     let left = left_column(&rows, 28);
-    eprintln!("{}", left.join("\n"));
 
     let status = panel_rows(&left, "[1] Status").join(" ");
-    for whole in [
-        "local 12 · staged 3",
-        "incoming 4 · conflicts 1",
-        "pending: 2",
-        "vault: none",
-        "backup: last pushed 9 days ago · 4 unbacked",
-        "testbox",
-    ] {
+    for whole in ["main", "backup: last pushed 9 days ago · 4 unbacked"] {
         assert!(
             status.contains(whole),
             "{whole:?} cut in:\n{}",
@@ -221,24 +213,13 @@ fn the_left_column_at_80x24_shows_its_tab_bar_and_status_lines_whole() {
         left.join("\n")
     );
 
-    for (tab, words) in [
-        (0, vec!["Local", "12", "S3", "I4", "C1"]),
-        (1, vec!["L12", "Staged", "3", "I4", "C1"]),
-        (2, vec!["L12", "S3", "Incoming", "4", "C1"]),
-        (3, vec!["L12", "S3", "I4", "Conflicts", "1"]),
-    ] {
-        for _ in 0..tab {
-            tui.press(']');
-        }
-        let rows = tui.rows(80, 24);
-        let left = left_column(&rows, 28);
-        let bar = panel_rows(&left, "[3] Changes");
-        let got: Vec<&str> = bar[0].split_whitespace().collect();
-        assert_eq!(got, words, "tab {tab}:\n{}", left.join("\n"));
-        for _ in 0..tab {
-            tui.press('[');
-        }
-    }
+    // The words do not fit in 26 columns: initials, every count whole.
+    let changes = panel_rows(&left, "[3] Changes");
+    let got: Vec<&str> = changes[0].split_whitespace().collect();
+    assert_eq!(got, ["L12", "S3", "I4", "C1"], "{}", left.join("\n"));
+    // Conflicts first, then local, staged and incoming rows in one list.
+    assert!(changes[1].starts_with("UU ~/.c0"), "{}", left.join("\n"));
+    assert!(changes[2].starts_with(" M ~/.l0"), "{}", left.join("\n"));
 }
 
 #[test]
@@ -495,9 +476,6 @@ fn hiding_with_i_removes_the_entry_from_files_at_once() {
         tui.press('j');
     }
     tui.press('i');
-    assert!(names(&tui).contains(&".junk".to_string()), "still pending");
-    tui.press('W');
-    tui.code(KeyCode::Enter);
     assert!(
         !names(&tui).contains(&".junk".to_string()),
         "{:?}",
@@ -591,7 +569,7 @@ fn the_apply_prompt_lists_the_files_and_marks_the_one_that_replaces_a_file() {
 }
 
 #[test]
-fn empty_git_and_machines_views_name_what_fills_them_and_the_key() {
+fn empty_git_views_name_what_fills_them_and_the_key() {
     let mut tui = Tui::open(edited());
     tui.press('4');
     tui.press(']');
@@ -606,9 +584,6 @@ fn empty_git_and_machines_views_name_what_fills_them_and_the_key() {
     tui.press('[');
     let s = tui.screen(110, 30);
     assert!(s.contains("No remotes · n add"), "{s}");
-    tui.press('5');
-    let s = tui.screen(110, 30);
-    assert!(s.contains("No preview yet · Enter previews"), "{s}");
 }
 
 #[test]

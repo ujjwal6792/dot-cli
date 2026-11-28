@@ -317,37 +317,33 @@ fn commits_cursor_diff_paging_and_revert_confirmation() {
 }
 
 #[test]
-fn space_stages_on_the_local_tab_and_unstages_on_the_staged_tab() {
+fn one_list_space_stages_and_unstages_and_a_toggles_all() {
     let mut tui = open(edited());
     assert_eq!(tui.app.focus, Panel::Changes);
     let screen = tui.screen();
     assert!(
-        screen.contains("Local 1") && screen.contains("~/.a"),
+        screen.contains("local 1") && screen.contains(" M ~/.a"),
         "{screen}"
     );
-    assert!(
-        screen.contains("local 1 · staged 0"),
-        "status counts:\n{screen}"
-    );
 
+    // The staged row stays in the same list, marked in the left column.
     tui.press(' ');
     assert_eq!(tui.changes(), [".a:staged"]);
-    assert!(tui.screen().contains("local 0 · staged 1"));
-
-    tui.press(']');
-    assert!(tui.screen().contains("~/.a"));
+    let screen = tui.screen();
+    assert!(
+        screen.contains("staged 1") && !screen.contains("local") && screen.contains("M  ~/.a"),
+        "{screen}"
+    );
     tui.press(' ');
     assert_eq!(tui.changes(), [".a:local"]);
 
-    tui.press('[');
     tui.press('a');
-    assert_eq!(tui.changes(), [".a:staged"], "a stages everything on Local");
-    tui.press(']');
+    assert_eq!(tui.changes(), [".a:staged"], "a stages everything");
     tui.press('a');
     assert_eq!(
         tui.changes(),
         [".a:local"],
-        "a unstages everything on Staged"
+        "a again unstages everything when nothing is left to stage"
     );
 }
 
@@ -468,11 +464,9 @@ fn incoming_files_are_applied_after_a_y_n_prompt_with_a_snapshot() {
     fs::write(repo.join("home/dot_a"), "remote\n").unwrap();
     t.git(&repo, &["commit", "-qam", "from elsewhere"]);
     let mut tui = open(t);
-    tui.press(']');
-    tui.press(']');
     let screen = tui.screen();
     assert!(
-        screen.contains("Incoming 1") && screen.contains("~/.a"),
+        screen.contains("incoming 1") && screen.contains("↓  ~/.a"),
         "{screen}"
     );
     tui.press(' ');

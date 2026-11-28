@@ -369,19 +369,8 @@ fn empty_views_name_what_fills_them() {
         let s = tui.screen();
         assert!(s.contains(needle), "{needle:?} after {keys:?}:\n{s}");
     };
-    expect(
-        &mut tui,
-        &['0'],
-        "No pending items · Space in Files tracks a file",
-    );
-    expect(&mut tui, &['3'], "No local changes · edit a tracked file");
-    expect(
-        &mut tui,
-        &[']'],
-        "Nothing staged · Space stages a local change",
-    );
-    expect(&mut tui, &[']'], "No incoming changes · f fetch");
-    expect(&mut tui, &[']'], "No conflicts · f fetch may bring some");
+    expect(&mut tui, &['0'], "No pending items");
+    expect(&mut tui, &['3'], "No changes · edit a tracked file");
     expect(&mut tui, &['4', ']', ']'], "No remotes · n add");
     expect(&mut tui, &[']'], "No stashes · s stash");
     tui.press('2');
@@ -450,10 +439,7 @@ fn no_screen_shows_storage_words() {
         grab(&mut tui, &format!("panel {p}"));
     }
     tui.press('3');
-    for tab in 0..4 {
-        grab(&mut tui, &format!("changes tab {tab}"));
-        tui.press(']');
-    }
+    grab(&mut tui, "changes");
     tui.press('4');
     for tab in 0..4 {
         grab(&mut tui, &format!("git tab {tab}"));

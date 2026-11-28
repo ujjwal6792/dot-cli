@@ -49,16 +49,6 @@ impl Panel {
         Panel::Machines,
     ];
 
-    /// Tab order: the numbered panels, then Pending.
-    pub const CYCLE: [Panel; 6] = [
-        Panel::Status,
-        Panel::Files,
-        Panel::Changes,
-        Panel::Git,
-        Panel::Machines,
-        Panel::Pending,
-    ];
-
     /// 1-5 for the numbered panels, 0 for Pending.
     pub fn number(self) -> usize {
         Self::ALL
@@ -76,12 +66,6 @@ impl Panel {
             Panel::Machines => "Machines",
             Panel::Pending => "Pending",
         }
-    }
-
-    fn shifted(self, by: isize) -> Panel {
-        let n = Self::CYCLE.len() as isize;
-        let at = Self::CYCLE.iter().position(|p| *p == self).unwrap() as isize;
-        Self::CYCLE[(at + by).rem_euclid(n) as usize]
     }
 }
 
@@ -546,9 +530,6 @@ pub struct CommitBox {
     pub amend: bool,
 }
 
-/// Tabs of the Changes panel.
-pub const TABS: [&str; 4] = ["Local", "Staged", "Incoming", "Conflicts"];
-
 /// The review of the pending list: every item, with what approving it would do now.
 #[derive(Debug)]
 pub struct Review {
@@ -712,8 +693,7 @@ pub struct App {
     /// Paths in the current folder that a toggle refused in this session; `a`
     /// does not wait for them. Cleared whenever the listing reloads.
     refused_paths: Arc<Mutex<BTreeSet<std::path::PathBuf>>>,
-    /// Active tab of the Changes panel (index into [`TABS`]) and the row in it.
-    pub changes_tab: usize,
+    /// The selected row of the Changes list.
     pub changes_selected: usize,
     /// The diff shown for the selected change.
     pub diff: Load<ratatui::text::Text<'static>>,
@@ -737,6 +717,14 @@ pub struct App {
     actions: VecDeque<ActionReq>,
     action_running: bool,
     last_fetch: Option<std::time::Instant>,
+    /// A status job is running; its result replaces the one shown, which
+    /// stays on screen meanwhile (lazygit keeps the old rows too).
+    pub status_running: bool,
+    /// Something changed while the status job ran: run it again when it ends.
+    status_again: bool,
+    last_status: Option<std::time::Instant>,
+    /// A key was pressed: the first status no longer picks the focused panel.
+    touched: bool,
 }
 
 impl App {
@@ -780,7 +768,6 @@ impl App {
             message: None,
             dialog: None,
             onboarding: None,
-            changes_tab: 0,
             changes_selected: 0,
             diff: Load::Ready(ratatui::text::Text::default()),
             registry: None,
@@ -797,7 +784,48 @@ impl App {
             refused_paths: Arc::default(),
             action_running: false,
             last_fetch: None,
+            status_running: false,
+            status_again: false,
+            last_status: None,
+            touched: false,
         }
+    }
+
+    /// The numbered panels on screen. Machines only once a second machine
+    /// is registered: with one there is nothing to choose between.
+    pub fn panels(&self) -> Vec<Panel> {
+        Panel::ALL
+            .into_iter()
+            .filter(|p| *p != Panel::Machines || self.shows_machines())
+            .collect()
+    }
+
+    pub fn shows_machines(&self) -> bool {
+        self.registry
+            .as_ref()
+            .is_some_and(|r| r.machines.iter().filter(|m| !m.machine.retired).count() > 1)
+    }
+
+    /// The Pending pane shows only while it holds items (an agent's
+    /// request, a large folder, an item added with the CLI).
+    pub fn shows_pending(&self) -> bool {
+        !self.pending.items.is_empty()
+    }
+
+    /// Tab order: the panels on screen, then Pending when it shows.
+    fn cycle(&self) -> Vec<Panel> {
+        let mut out = self.panels();
+        if self.shows_pending() {
+            out.push(Panel::Pending);
+        }
+        out
+    }
+
+    fn shift_focus(&mut self, by: isize) {
+        let cycle = self.cycle();
+        let n = cycle.len() as isize;
+        let at = cycle.iter().position(|p| *p == self.focus).unwrap_or(0) as isize;
+        self.focus = cycle[(at + by).rem_euclid(n) as usize];
     }
 
     /// Actions queued or running.
@@ -923,7 +951,17 @@ impl App {
         });
     }
 
+    /// Start a status job unless one runs; then it runs again once that one
+    /// ends. A running status is never cancelled: on a large HOME it takes
+    /// longer than the tick, and cancelling it left the panels loading forever.
     fn refresh_status(&mut self) {
+        if self.status_running {
+            self.status_again = true;
+            return;
+        }
+        self.status_running = true;
+        self.status_again = false;
+        self.last_status = Some(std::time::Instant::now());
         let store = Arc::clone(&self.store);
         self.jobs.spawn(KEY_STATUS, move |cancel| {
             Payload::Status(
@@ -972,6 +1010,10 @@ impl App {
                 MouseEventKind::ScrollUp => self.scroll_main(-3),
                 _ => {}
             },
+            Event::Input(TermEvent::FocusGained) if self.onboarding.is_none() => {
+                self.refresh_status();
+                self.refresh_tracking();
+            }
             Event::Input(_) => {}
             Event::Job(done) => self.handle_job(done),
             Event::Tick if self.onboarding.is_some() => {}
@@ -979,7 +1021,9 @@ impl App {
                 if self.last_fetch.is_none_or(|t| t.elapsed() >= FETCH_EVERY) {
                     self.background_fetch();
                 }
-                self.refresh_status();
+                if self.last_status.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
+                    self.refresh_status();
+                }
                 self.refresh_tracking();
                 self.refresh_hide();
             }
@@ -1038,10 +1082,23 @@ impl App {
                 Err(e) => self.message = Some(e),
             },
             Payload::Status(r) => {
+                self.status_running = false;
+                let first = matches!(self.status, Load::Loading);
                 self.status = match r {
                     Ok(s) => Load::Ready(*s),
                     Err(e) => Load::Failed(e),
                 };
+                // Changes is where the work is once something is tracked.
+                if first
+                    && !self.touched
+                    && let Load::Ready(s) = &self.status
+                    && (s.tracked_files > 0 || !s.changes.is_empty())
+                {
+                    self.focus = Panel::Changes;
+                }
+                if self.status_again {
+                    self.refresh_status();
+                }
                 self.changes_selected = self
                     .changes_selected
                     .min(self.change_rows().len().saturating_sub(1));
@@ -1169,8 +1226,8 @@ impl App {
                 match r {
                     Ok(report) => {
                         if report.merge_conflicts {
+                            // Conflicts come first in the list.
                             self.focus = Panel::Changes;
-                            self.changes_tab = 3;
                             self.changes_selected = 0;
                         }
                         self.message = Some(report.message);
@@ -1248,6 +1305,9 @@ impl App {
             }
         }
         self.pending = list;
+        if self.focus == Panel::Pending && !self.shows_pending() {
+            self.focus = Panel::Changes;
+        }
         self.pending_selected = self
             .pending_selected
             .min(self.pending.items.len().saturating_sub(1));
@@ -1780,20 +1840,24 @@ impl App {
         true
     }
 
-    /// Changes shown in the active tab.
+    /// The Changes list, one list as in lazygit: conflicts, then local
+    /// changes, staged ones and incoming ones, each by path. Staging a local
+    /// row moves it down to the staged rows and the cursor lands on the next
+    /// local one.
     pub fn change_rows(&self) -> Vec<&Change> {
         let Load::Ready(s) = &self.status else {
             return Vec::new();
         };
         let needle = self.changes_filter.to_lowercase();
-        s.changes
+        let mut rows: Vec<&Change> = s
+            .changes
             .iter()
-            .filter(|c| tab_of(c.state) == self.changes_tab)
             .filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
-            .collect()
+            .collect();
+        rows.sort_by_key(|c| row_order(c.state));
+        rows
     }
 
-    /// Number of changes per tab.
     /// `Import from …` while staged changes come from applied import items.
     fn import_prefill(&self) -> String {
         let Load::Ready(s) = &self.status else {
@@ -1808,11 +1872,12 @@ impl App {
         crate::import::prefix(&self.store, staged.iter().map(String::as_str)).unwrap_or_default()
     }
 
+    /// Local (new included), staged, incoming and conflicting changes.
     pub fn change_counts(&self) -> [usize; 4] {
         let mut n = [0; 4];
         if let Load::Ready(s) = &self.status {
             for c in &s.changes {
-                n[tab_of(c.state)] += 1;
+                n[count_of(c.state)] += 1;
             }
         }
         n
@@ -1836,8 +1901,7 @@ impl App {
 
     fn changes_act(&mut self, act: Act) -> bool {
         let rows = self.change_rows().len();
-        let before = (self.changes_tab, self.changes_selected);
-        let tab = self.changes_tab;
+        let before = self.changes_selected;
         let selected = self.selected_change().cloned();
         match act {
             Act::Down => {
@@ -1845,14 +1909,6 @@ impl App {
             }
             Act::Up => {
                 self.changes_selected = self.changes_selected.saturating_sub(1);
-            }
-            Act::PrevTab => {
-                self.changes_tab = (tab + TABS.len() - 1) % TABS.len();
-                self.changes_selected = 0;
-            }
-            Act::NextTab => {
-                self.changes_tab = (tab + 1) % TABS.len();
-                self.changes_selected = 0;
             }
             Act::History => {
                 if let Some(c) = selected {
@@ -1893,7 +1949,7 @@ impl App {
                         "a change outside HOME is staged and unstaged whole, not by line".into(),
                     )
                 }
-                Some(c) => self.open_staging(c.path, tab == 1),
+                Some(c) => self.open_staging(c.path, c.state == State::Staged),
                 None => {}
             },
             Act::Stage => {
@@ -1909,8 +1965,18 @@ impl App {
                 Some(c) => self.request_action(ActionReq::Unstage(Some(vec![c.path]))),
                 None => {}
             },
-            Act::StageAll => self.request_action(ActionReq::Stage(None)),
-            Act::UnstageAll => self.request_action(ActionReq::Unstage(None)),
+            // lazygit's `a`: stage everything, or unstage everything when
+            // nothing is left to stage, so a second press takes it back.
+            Act::StageAll => {
+                let [local, staged, ..] = self.change_counts();
+                if local > 0 {
+                    self.request_action(ActionReq::Stage(None))
+                } else if staged > 0 {
+                    self.request_action(ActionReq::Unstage(None))
+                } else {
+                    self.message = Some("nothing to stage".into())
+                }
+            }
             Act::Commit => {
                 if self.change_counts()[1] == 0 {
                     self.message = Some("nothing is staged".into());
@@ -1946,7 +2012,7 @@ impl App {
             },
             _ => return false,
         }
-        if (self.changes_tab, self.changes_selected) != before {
+        if self.changes_selected != before {
             self.request_diff();
         }
         true
@@ -1968,6 +2034,7 @@ impl App {
 
     fn handle_key_inner(&mut self, key: KeyEvent) {
         self.message = None;
+        self.touched = true;
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit = true;
         }
@@ -2031,12 +2098,13 @@ impl App {
         match self.focus {
             Panel::Status => Scope::Status,
             Panel::Files => Scope::Files,
-            Panel::Changes => [
-                Scope::ChangesLocal,
-                Scope::ChangesStaged,
-                Scope::ChangesIncoming,
-                Scope::ChangesConflicts,
-            ][self.changes_tab.min(3)],
+            // The keys of the selected row's kind of change.
+            Panel::Changes => match self.selected_change().map(|c| c.state) {
+                Some(State::Staged) => Scope::ChangesStaged,
+                Some(State::Incoming) => Scope::ChangesIncoming,
+                Some(State::Conflict) => Scope::ChangesConflicts,
+                _ => Scope::ChangesLocal,
+            },
             Panel::Git => match (self.git_tab, self.commit_level) {
                 (0, 2) => Scope::CommitDiff,
                 (0, 1) => Scope::CommitFiles,
@@ -2103,9 +2171,13 @@ impl App {
                     self.menu = Some(Menu { scope, cursor: 0 });
                 }
             }
-            Act::NextPanel | Act::Right => self.focus = self.focus.shifted(1),
-            Act::PrevPanel | Act::Left => self.focus = self.focus.shifted(-1),
-            Act::Focus(p) => self.focus = p,
+            Act::NextPanel | Act::Right => self.shift_focus(1),
+            Act::PrevPanel | Act::Left => self.shift_focus(-1),
+            Act::Focus(p) if self.cycle().contains(&p) => self.focus = p,
+            Act::Focus(Panel::Machines) => {
+                self.message = Some("Machines shows once a second machine is registered".into())
+            }
+            Act::Focus(_) => self.message = Some("No pending items".into()),
             Act::Review => self.open_review(),
             Act::Values => {
                 self.values = Some(ValuesScreen::default());
@@ -3304,12 +3376,27 @@ fn done_message(verb: &str, d: &changes::Done) -> String {
 /// How often the background fetch repeats (the preference comes later).
 const FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
 
-fn tab_of(s: State) -> usize {
+/// How often the status is read again without an action (lazygit's files
+/// refresh interval); actions and terminal focus read it at once.
+const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Index into [`App::change_counts`].
+fn count_of(s: State) -> usize {
     match s {
         State::Local | State::New => 0,
         State::Staged => 1,
         State::Incoming => 2,
         State::Conflict => 3,
+    }
+}
+
+/// Where a change sorts in the Changes list: what needs a decision first.
+fn row_order(s: State) -> usize {
+    match s {
+        State::Conflict => 0,
+        State::Local | State::New => 1,
+        State::Staged => 2,
+        State::Incoming => 3,
     }
 }
 
@@ -3400,15 +3487,69 @@ fn render_diff(
     }
 }
 
-/// Run one queued mutation on a worker thread.
-/// Add one planned item to the pending list, as `dw … ` without `--apply` does.
+/// The most files a folder may hold to be tracked at once from the TUI; a
+/// larger one stays in the pending list, where the review lists its files.
+const AT_ONCE_FILES: usize = 100;
+
+/// A human's items are applied as soon as they are added, like a stage in
+/// lazygit, and `z` takes them back (spec §8). An agent's items, and a
+/// folder of more than [`AT_ONCE_FILES`] files, stay pending. `None` when
+/// nothing was applied.
+fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionReport>> {
+    if changes::agent(store).is_some() {
+        return Ok(None);
+    }
+    let big = |i: &Item| matches!(&i.action, pending::Action::Track { files, .. } if files.len() > AT_ONCE_FILES);
+    let ids: Vec<u64> = items
+        .iter()
+        .filter(|i| !big(i) && !i.action.needs_approval())
+        .filter_map(|i| i.id)
+        .collect();
+    let left: Vec<&Item> = items.iter().filter(|i| big(i)).collect();
+    if ids.is_empty() {
+        return Ok(left.first().map(|i| {
+            report(format!(
+                "{} is large: left in Pending, W reviews it",
+                i.summary
+            ))
+        }));
+    }
+    let results = track::apply_pending(store, Some(&ids))?;
+    let applied: Vec<&ItemResult> = results
+        .iter()
+        .filter(|r| r.status == track::Outcome::Applied)
+        .collect();
+    let mut message = match applied.as_slice() {
+        [] => "Nothing applied".to_string(),
+        [one] => format!("{}: done · z undoes", one.summary),
+        many => format!("{} items done · z undoes", many.len()),
+    };
+    if let Some(n) = applied.iter().find_map(|r| r.message.as_deref()) {
+        message.push_str(&format!("; {n}"));
+    }
+    if let Some(i) = left.first() {
+        message.push_str(&format!("; {} left in Pending (large)", i.summary));
+    }
+    let all = applied.len() == results.len();
+    Ok(Some(ActionReport {
+        results: (!all).then_some(results),
+        ..report(message)
+    }))
+}
+
+/// Add one planned item to the pending list, as `dw … ` without `--apply`
+/// does, then apply it at once when a human asked (see [`apply_at_once`]).
 fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
     let lock = store.lock()?;
     track::recheck(store, &lock, std::slice::from_ref(&item))?;
     let ctx = track::Ctx::load(store)?;
     let check = track::stale_checker(store, &ctx);
     let mut added = pending::add(store, &lock, vec![item], &check)?;
+    drop(lock);
     let item = added.remove(0).item;
+    if let Some(r) = apply_at_once(store, std::slice::from_ref(&item))? {
+        return Ok(r);
+    }
     Ok(report(format!("Added {}: {}", item.label(), item.summary)))
 }
 
@@ -3581,6 +3722,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let mut refused = Vec::new();
             let mut hps = Vec::new();
             let mut origin = Vec::new();
+            let mut added = Vec::new();
             for p in &paths {
                 match track::resolve_home_path(store, &p.to_string_lossy(), &store.dirs.home) {
                     Ok(hp) => {
@@ -3604,6 +3746,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                             (_, Some(_)) => dropped += 1,
                             _ => {}
                         }
+                        added.extend(t.added);
                         messages.push(t.message)
                     }
                     Err(e) => refused.push((p.clone(), format!("{e:#}"))),
@@ -3624,12 +3767,20 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             if !refused.is_empty() {
                 parts.push(format!("{} refused", refused.len()));
             }
-            let message = match (messages.len(), refused.len()) {
+            let mut message = match (messages.len(), refused.len()) {
                 (1, 0) => messages.remove(0),
                 (0, 1) => return Err(anyhow::anyhow!(refused.remove(0).1)),
                 _ if parts.is_empty() => "No pending changes".to_string(),
                 _ => parts.join(", "),
             };
+            let mut results = None;
+            if let Some(r) = apply_at_once(store, &added)? {
+                message = r.message;
+                results = r.results;
+                if !refused.is_empty() {
+                    message.push_str(&format!(", {} refused", refused.len()));
+                }
+            }
             let detail = (!refused.is_empty()).then(|| {
                 let mut d = format!("{}:", message);
                 for (p, why) in &refused {
@@ -3642,7 +3793,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             Ok(ActionReport {
                 merge_conflicts: false,
                 message,
-                results: None,
+                results,
                 amend_message: None,
                 detail,
                 refused,
@@ -3652,6 +3803,9 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
         ActionReq::Hide(path, is_dir) => {
             let hp = track::resolve_home_path(store, &path.to_string_lossy(), &store.dirs.home)?;
             let t = track::toggle_hide(store, &hp, is_dir, "human")?;
+            if let Some(r) = apply_at_once(store, t.added.as_slice())? {
+                return Ok(r);
+            }
             Ok(ActionReport {
                 merge_conflicts: false,
                 message: t.message,
@@ -3898,25 +4052,13 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             }
             let ctx = track::Ctx::load(store)?;
             let item = crate::machines::plan_assign(store, &ctx, &homes, &edits, false, "human")?;
-            let lock = store.lock()?;
-            track::recheck(store, &lock, std::slice::from_ref(&item))?;
-            let ctx = track::Ctx::load(store)?;
-            let check = track::stale_checker(store, &ctx);
-            let mut added = pending::add(store, &lock, vec![item], &check)?;
-            let item = added.remove(0).item;
-            Ok(report(format!("Added {}: {}", item.label(), item.summary)))
+            add_item(store, item)
         }
         ActionReq::Variant(path, target) => {
             let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
             let ctx = track::Ctx::load(store)?;
             let item = crate::variants::plan_add(store, &ctx, &hp, &target, "human")?;
-            let lock = store.lock()?;
-            track::recheck(store, &lock, std::slice::from_ref(&item))?;
-            let ctx = track::Ctx::load(store)?;
-            let check = track::stale_checker(store, &ctx);
-            let mut added = pending::add(store, &lock, vec![item], &check)?;
-            let item = added.remove(0).item;
-            Ok(report(format!("Added {}: {}", item.label(), item.summary)))
+            add_item(store, item)
         }
         ActionReq::VariantRemove(path, target) => {
             let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
@@ -3962,25 +4104,13 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let ctx = track::Ctx::load(store)?;
             let item =
                 crate::values::plan_set(store, &ctx, &name, target.as_deref(), &value, "human")?;
-            let lock = store.lock()?;
-            track::recheck(store, &lock, std::slice::from_ref(&item))?;
-            let ctx = track::Ctx::load(store)?;
-            let check = track::stale_checker(store, &ctx);
-            let mut added = pending::add(store, &lock, vec![item], &check)?;
-            let item = added.remove(0).item;
-            Ok(report(format!("Added {}: {}", item.label(), item.summary)))
+            add_item(store, item)
         }
         ActionReq::Encrypt(path) => {
             let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
             let ctx = track::Ctx::load(store)?;
             let item = crate::encfile::plan(store, &ctx, &hp, "human")?;
-            let lock = store.lock()?;
-            track::recheck(store, &lock, std::slice::from_ref(&item))?;
-            let ctx = track::Ctx::load(store)?;
-            let check = track::stale_checker(store, &ctx);
-            let mut added = pending::add(store, &lock, vec![item], &check)?;
-            let item = added.remove(0).item;
-            Ok(report(format!("Added {}: {}", item.label(), item.summary)))
+            add_item(store, item)
         }
         ActionReq::SecretSet {
             name,
@@ -4065,20 +4195,17 @@ mod tests {
         let (mut a, _rx, _h) = app();
         a.handle_key(key(KeyCode::Char('4')));
         assert_eq!(a.focus, Panel::Git);
-        a.handle_key(key(KeyCode::Tab));
-        assert_eq!(a.focus, Panel::Machines);
-        a.handle_key(key(KeyCode::Tab));
-        assert_eq!(a.focus, Panel::Pending);
+        // One machine and no pending items: Machines and Pending stay off screen.
         a.handle_key(key(KeyCode::Tab));
         assert_eq!(a.focus, Panel::Status);
         a.handle_key(key(KeyCode::BackTab));
-        assert_eq!(a.focus, Panel::Pending);
-        a.handle_key(key(KeyCode::Char('0')));
-        assert_eq!(a.focus, Panel::Pending);
-        a.handle_key(key(KeyCode::BackTab));
-        assert_eq!(a.focus, Panel::Machines);
-        a.handle_key(key(KeyCode::Char('h')));
         assert_eq!(a.focus, Panel::Git);
+        a.handle_key(key(KeyCode::Char('5')));
+        assert_eq!(a.focus, Panel::Git);
+        a.handle_key(key(KeyCode::Char('0')));
+        assert_eq!(a.focus, Panel::Git);
+        a.handle_key(key(KeyCode::Char('h')));
+        assert_eq!(a.focus, Panel::Changes);
     }
 
     #[test]
@@ -4156,11 +4283,19 @@ mod tests {
 
     /// Put the app where `scope`'s table takes the keys.
     fn put_in(a: &mut App, scope: Scope) {
-        let tab = |a: &mut App, panel, git_tab, level, changes_tab| {
+        let tab = |a: &mut App, panel, git_tab, level, state| {
             a.focus = panel;
             a.git_tab = git_tab;
             a.commit_level = level;
-            a.changes_tab = changes_tab;
+            // The Changes keys are those of the selected row's state.
+            let mut s = status::collect(&a.store, None).unwrap();
+            s.changes = vec![Change {
+                path: ".x".into(),
+                state,
+                kind: "modified",
+            }];
+            a.status = Load::Ready(s);
+            a.changes_selected = 0;
         };
         let dialog = match scope {
             Scope::Global | Scope::Status => {
@@ -4172,43 +4307,43 @@ mod tests {
                 None
             }
             Scope::ChangesLocal => {
-                tab(a, Panel::Changes, 0, 0, 0);
+                tab(a, Panel::Changes, 0, 0, State::Local);
                 None
             }
             Scope::ChangesStaged => {
-                tab(a, Panel::Changes, 0, 0, 1);
+                tab(a, Panel::Changes, 0, 0, State::Staged);
                 None
             }
             Scope::ChangesIncoming => {
-                tab(a, Panel::Changes, 0, 0, 2);
+                tab(a, Panel::Changes, 0, 0, State::Incoming);
                 None
             }
             Scope::ChangesConflicts => {
-                tab(a, Panel::Changes, 0, 0, 3);
+                tab(a, Panel::Changes, 0, 0, State::Conflict);
                 None
             }
             Scope::Commits => {
-                tab(a, Panel::Git, 0, 0, 0);
+                tab(a, Panel::Git, 0, 0, State::Local);
                 None
             }
             Scope::CommitFiles => {
-                tab(a, Panel::Git, 0, 1, 0);
+                tab(a, Panel::Git, 0, 1, State::Local);
                 None
             }
             Scope::CommitDiff => {
-                tab(a, Panel::Git, 0, 2, 0);
+                tab(a, Panel::Git, 0, 2, State::Local);
                 None
             }
             Scope::Branches => {
-                tab(a, Panel::Git, 1, 0, 0);
+                tab(a, Panel::Git, 1, 0, State::Local);
                 None
             }
             Scope::Remotes => {
-                tab(a, Panel::Git, 2, 0, 0);
+                tab(a, Panel::Git, 2, 0, State::Local);
                 None
             }
             Scope::Stash => {
-                tab(a, Panel::Git, 3, 0, 0);
+                tab(a, Panel::Git, 3, 0, State::Local);
                 None
             }
             Scope::Machines => {
