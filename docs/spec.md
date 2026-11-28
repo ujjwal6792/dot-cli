@@ -827,8 +827,8 @@ Branches / Remotes / Stash), and 4 Machines (registry, assignments, preview-as)
 only once a second machine is registered. Right: main view (diff via delta,
 preview, assignment editor); the Pending list below it only while it holds
 items. `V` opens Values full screen. Narrow terminals show the focused panel
-with the main view below it. The TUI opens on Changes once anything is tracked,
-else in the file browser (T30).
+with the main view below it. The TUI always opens on Changes; the browser is
+opened on purpose (T30).
 
 **File browser.** `t` opens the HOME browser over the whole screen, laid out as
 yazi: the parent folder, the folder with its tracking and pending markers, and
@@ -842,7 +842,10 @@ staged changes and incoming changes, each row with git's two-column code
 (` M` local, `M ` staged, `??` new, `↓` incoming, `UU` conflict). The keys are
 those of the selected row's kind; staging a local row moves it to the staged
 rows and the cursor to the next local one. Its first line counts the kinds that
-are not empty (`local 2 · staged 1`, initials when narrow, `clean`).
+are not empty and the commits to push and to pull (`local 2 · staged 1 · ↑3 to
+push · ↓1 to pull`, initials and arrows when narrow, `clean`). An empty list
+says what waits (`↑1 commit(s) to push: P`), else that it is in step with the
+upstream; its footer starts with stage, commit, push, pull, undo and `t`.
 
 Default keys (lazygit-compatible, remappable in preferences): `Space` stage/track,
 `a` stage all, or unstage all when nothing is left to stage (in the browser: track all visible entries of the folder, or untrack/drop them when all already are); `t` file browser; `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,

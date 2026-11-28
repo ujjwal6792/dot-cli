@@ -922,27 +922,46 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     }
 }
 
-/// `local 1 · staged 2`: the counts that are not zero, as initials when the
-/// words do not fit in `width`; `clean` when there is nothing.
-fn counts_text(n: [usize; 4], width: usize) -> String {
+/// Commits to push and to pull (fetched, not pulled yet); zero without an
+/// upstream.
+fn ahead_behind(app: &App) -> (u32, u32) {
+    match &app.status {
+        Load::Ready(s) => s
+            .repo
+            .as_ref()
+            .map_or((0, 0), |r| (r.ahead.unwrap_or(0), r.behind.unwrap_or(0))),
+        _ => (0, 0),
+    }
+}
+
+/// `local 1 · staged 2 · ↑3 to push`: the counts that are not zero, then
+/// the commits to push and to pull; initials and arrows when the words do not
+/// fit in `width`; `clean` when there is nothing.
+fn counts_text(n: [usize; 4], (ahead, behind): (u32, u32), width: usize) -> String {
     let names = ["local", "staged", "incoming", "conflicts"];
     let shown: Vec<(usize, usize)> = (0..4).filter(|i| n[*i] > 0).map(|i| (i, n[i])).collect();
-    if shown.is_empty() {
-        return "clean".into();
-    }
-    let words: Vec<String> = shown
+    let mut words: Vec<String> = shown
         .iter()
         .map(|(i, c)| format!("{} {c}", names[*i]))
         .collect();
+    let mut short: Vec<String> = shown
+        .iter()
+        .map(|(i, c)| format!("{}{c}", names[*i][..1].to_uppercase()))
+        .collect();
+    for (count, arrow, verb) in [(ahead, '↑', "push"), (behind, '↓', "pull")] {
+        if count > 0 {
+            words.push(format!("{arrow}{count} to {verb}"));
+            short.push(format!("{arrow}{count}"));
+        }
+    }
+    if words.is_empty() {
+        return "clean".into();
+    }
     let words = words.join(" · ");
     if words.chars().count() <= width {
         return words;
     }
-    shown
-        .iter()
-        .map(|(i, c)| format!("{}{c}", names[*i][..1].to_uppercase()))
-        .collect::<Vec<_>>()
-        .join(" ")
+    short.join(" ")
 }
 
 /// The two-column code of a change, as `git status --short` shows it: the
@@ -995,7 +1014,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
     if !expanded {
         let width = usize::from(area.width.saturating_sub(2));
         return f.render_widget(
-            Paragraph::new(counts_text(counts, width)).block(block),
+            Paragraph::new(counts_text(counts, ahead_behind(app), width)).block(block),
             area,
         );
     }
@@ -1010,8 +1029,12 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
     ])
     .areas(inner);
     f.render_widget(
-        Paragraph::new(counts_text(counts, usize::from(inner.width)))
-            .style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(counts_text(
+            counts,
+            ahead_behind(app),
+            usize::from(inner.width),
+        ))
+        .style(Style::default().fg(Color::DarkGray)),
         head,
     );
     if filtered {
@@ -1052,7 +1075,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
             _ if !app.changes_filter.is_empty() => {
                 format!("No match for /{} · Esc clears", app.changes_filter)
             }
-            _ => empty_changes(app).to_string(),
+            _ => empty_changes(app),
         };
         return f.render_widget(
             Paragraph::new(msg)
@@ -1069,13 +1092,31 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
     );
 }
 
-/// R7: an empty list names what fills it and the key.
-fn empty_changes(app: &App) -> &'static str {
-    match &app.status {
-        Load::Ready(s) if s.tracked_files == 0 && s.tracked_folders == 0 => {
-            "Nothing tracked yet · t opens the file browser, Space there tracks"
+/// R7: an empty list names what fills it and the key: first what waits to be
+/// pushed or pulled, then how to make a change.
+fn empty_changes(app: &App) -> String {
+    let Load::Ready(s) = &app.status else {
+        return "No changes".into();
+    };
+    if s.tracked_files == 0 && s.tracked_folders == 0 {
+        return "Nothing tracked yet · t opens the file browser, Space there tracks".into();
+    }
+    let (ahead, behind) = ahead_behind(app);
+    let mut waiting = Vec::new();
+    if ahead > 0 {
+        waiting.push(format!("↑{ahead} commit(s) to push: P"));
+    }
+    if behind > 0 {
+        waiting.push(format!("↓{behind} commit(s) to pull: p"));
+    }
+    if !waiting.is_empty() {
+        return format!("No local changes · {}", waiting.join(" · "));
+    }
+    match s.repo.as_ref().and_then(|r| r.upstream.as_deref()) {
+        Some(u) => {
+            format!("No changes, in step with {u} · edit a tracked file, or t to track another")
         }
-        _ => "No changes · edit a tracked file, or t to track another",
+        None => "No changes · edit a tracked file, or t to track another".into(),
     }
 }
 
@@ -1404,7 +1445,7 @@ fn no_change_text(app: &App) -> String {
     if !app.changes_filter.is_empty() {
         format!("No match for /{} · Esc clears", app.changes_filter)
     } else if app.change_rows().is_empty() {
-        empty_changes(app).to_string()
+        empty_changes(app)
     } else {
         "No change selected".to_string()
     }

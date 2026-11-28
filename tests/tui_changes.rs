@@ -511,6 +511,41 @@ fn the_apply_prompt_names_existing_files_dotwarden_never_wrote() {
 }
 
 #[test]
+fn changes_says_what_waits_to_be_pushed() {
+    let t = edited();
+    t.dw_ok(&["discard", ".a", "--yes"]);
+    let remote = t.root.path().join("r.git");
+    t.git(
+        &t.home,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
+    t.dw_ok(&["push", "--yes"]);
+    write(&t, ".a", "three\n");
+    t.dw_ok(&["stage", ".a"]);
+    t.dw_ok(&["commit", "-m", "three"]);
+    let mut tui = open(t);
+    let screen = tui.screen();
+    assert!(
+        screen.contains("↑1 to push") && screen.contains("↑1 commit(s) to push: P"),
+        "{screen}"
+    );
+    tui.press('P');
+    tui.press('y');
+    let screen = tui.screen();
+    assert!(
+        screen.contains("No changes, in step with origin/main"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn p_f_and_push_work_from_the_keyboard_and_push_asks_first() {
     let t = edited();
     t.dw_ok(&["discard", ".a", "--yes"]);

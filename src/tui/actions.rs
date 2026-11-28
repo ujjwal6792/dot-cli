@@ -593,7 +593,7 @@ const SYNC: Action = a!(
 const BROWSE: Action = a!(
     Act::Browse,
     &[ch('t')],
-    "track files",
+    "track",
     "Open the file browser to track or untrack files (Esc comes back)",
     F,
 );
@@ -932,11 +932,12 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Stage the selected change",
                         F,
                     ),
-                    STAGE_ALL,
                     COMMIT,
                     PUSH,
+                    PULL,
                     UNDO,
                     BROWSE,
+                    STAGE_ALL,
                     a!(
                         Act::Discard,
                         &[ch('d')],
@@ -980,9 +981,10 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     ),
                     COMMIT,
                     PUSH,
-                    STAGE_ALL,
+                    PULL,
                     UNDO,
                     BROWSE,
+                    STAGE_ALL,
                     a!(
                         Act::Lines,
                         &[code(KeyCode::Enter)],

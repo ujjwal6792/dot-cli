@@ -718,8 +718,6 @@ pub struct App {
     /// Something changed while the status job ran: run it again when it ends.
     status_again: bool,
     last_status: Option<std::time::Instant>,
-    /// A key was pressed: the first status no longer picks the focused panel.
-    pub(super) touched: bool,
 }
 
 impl App {
@@ -745,7 +743,9 @@ impl App {
             store,
             rules: Arc::new(rules),
             jobs: Jobs::new(tx),
-            focus: Panel::Files,
+            // Changes, always: what changed, to stage, pull or push. The browser
+            // (`t`) is for the rarer task of tracking something new.
+            focus: Panel::Changes,
             show_help: false,
             help_scroll: 0,
             menu: None,
@@ -782,7 +782,6 @@ impl App {
             status_running: false,
             status_again: false,
             last_status: None,
-            touched: false,
         }
     }
 
@@ -1108,19 +1107,10 @@ impl App {
             },
             Payload::Status(r) => {
                 self.status_running = false;
-                let first = matches!(self.status, Load::Loading);
                 self.status = match r {
                     Ok(s) => Load::Ready(*s),
                     Err(e) => Load::Failed(e),
                 };
-                // Changes is where the work is once something is tracked.
-                if first
-                    && !self.touched
-                    && let Load::Ready(s) = &self.status
-                    && (s.tracked_files > 0 || !s.changes.is_empty())
-                {
-                    self.focus = Panel::Changes;
-                }
                 if self.status_again {
                     self.refresh_status();
                 }
@@ -2061,7 +2051,6 @@ impl App {
 
     fn handle_key_inner(&mut self, key: KeyEvent) {
         self.message = None;
-        self.touched = true;
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit = true;
         }
@@ -4256,12 +4245,9 @@ mod tests {
         a.handle_key(key(KeyCode::Char('?')));
         assert!(a.show_help);
         a.handle_key(key(KeyCode::Char('3')));
-        assert_eq!(a.focus, Panel::Files);
+        assert_eq!(a.focus, Panel::Changes, "it opens on Changes");
         a.handle_key(key(KeyCode::Esc));
         assert!(!a.show_help);
-        // Nothing tracked: it opened in the browser, where `q` goes back first.
-        a.handle_key(key(KeyCode::Char('q')));
-        assert!(!a.quit);
         a.handle_key(key(KeyCode::Char('q')));
         assert!(a.quit);
     }
@@ -4270,6 +4256,7 @@ mod tests {
     fn browse_into_a_folder_and_back() {
         let (mut a, rx, home) = app();
         a.start();
+        a.handle_key(key(KeyCode::Char('t')));
         pump(&mut a, &rx);
         assert_eq!(a.files.selected_entry().unwrap().display(), "dir");
         a.handle_key(key(KeyCode::Char('l')));
@@ -4285,6 +4272,7 @@ mod tests {
     fn stale_listing_is_ignored() {
         let (mut a, rx, home) = app();
         a.start();
+        a.handle_key(key(KeyCode::Char('t')));
         pump(&mut a, &rx);
         a.handle_key(key(KeyCode::Char('l'))); // enter dir
         // A stale result for the previous directory must not replace the view.

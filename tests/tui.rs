@@ -99,18 +99,42 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
     text(term.backend().buffer())
 }
 
+/// The app with the file browser open (`t`), which most tests here drive.
 fn started(w: u16) -> (tempfile::TempDir, App, Receiver<Event>, Sender<Event>) {
     let _ = w;
     let (dir, store, rules) = fixture();
     let (tx, rx) = channel();
     let mut app = App::new(store, rules, tx.clone());
     app.start();
+    app.handle_event(ch('t'));
     drive(&mut app, &rx);
     (dir, app, rx, tx)
 }
 
 #[test]
-fn nothing_tracked_opens_the_browser_and_esc_shows_the_panels() {
+fn it_opens_on_changes_even_with_nothing_tracked() {
+    let (_d, store, rules) = fixture();
+    let (tx, rx) = channel();
+    let mut app = App::new(store, rules, tx);
+    app.start();
+    drive(&mut app, &rx);
+    assert_eq!(app.focus, Panel::Changes);
+    let screen = render(&mut app, 80, 24);
+    for needle in [
+        "[1] Status",
+        "[2] Changes",
+        "[3] Git",
+        "P push",
+        "p pull",
+        "t track",
+    ] {
+        assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
+    }
+    assert!(!screen.contains(" Files ~"), "{screen}");
+}
+
+#[test]
+fn t_opens_the_browser_over_everything_and_esc_shows_the_panels() {
     let (_d, mut app, _rx, _tx) = started(80);
     let screen = render(&mut app, 80, 24);
     assert!(
@@ -294,6 +318,7 @@ fn dotwardens_own_directories_are_hidden_wherever_xdg_puts_them() {
     let (tx, rx) = channel();
     let mut app = App::new(store, rules, tx);
     app.start();
+    app.handle_event(ch('t'));
     drive(&mut app, &rx);
     let names = |app: &App| {
         app.files
@@ -329,7 +354,7 @@ fn help_overlay_opens_and_closes() {
 #[test]
 fn q_and_ctrl_c_quit() {
     let (_d, mut app, _rx, _tx) = started(80);
-    // Nothing tracked: the browser is open, and its `q` goes back first.
+    // In the browser `q` goes back first.
     app.handle_event(ch('q'));
     assert!(!app.quit);
     app.handle_event(ch('q'));
@@ -471,6 +496,7 @@ fn keys_are_handled_while_a_slow_tool_is_running() {
     for ev in [
         ch('?'),
         key(KeyCode::Esc),
+        ch('t'),
         ch('j'),
         ch('j'),
         ch('.'),

@@ -172,12 +172,13 @@ never touches a remote, and it refuses when something changed since the action
 (exit 7).
 
 `dw` with no arguments opens the terminal screen on 2 Changes, as lazygit opens
-on its files; 1 Status is the branch and backup state, 3 Git the history.
+on its files: what changed in your tracked files, what waits to be pushed
+(`↑2 to push`) or pulled (`↓1 to pull`). 1 Status is the branch and backup state,
+3 Git the history.
 4 Machines appears once a second machine is registered, and the Pending pane (0)
 only while it holds items, such as an agent's request. `t` opens the file
 browser over the whole screen, laid out as yazi (the folder above, the folder,
-a preview): Space tracks or untracks, `Esc` or `q` goes back. While nothing is
-tracked the screen opens in the browser. Move with `j`/`k`, switch with `Tab` or
+a preview): Space tracks or untracks, `Esc` or `q` goes back. Move with `j`/`k`, switch with `Tab` or
 the numbers. `x` lists the actions of the focused panel and `?` lists every key.
 Actions happen at once, as in lazygit, and `z` takes back the last one. These
 keys come from the action table:

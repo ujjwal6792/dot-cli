@@ -13,8 +13,10 @@ Built
 - Changes is one list with git's codes; `a` toggles stage all. Panels numbered as
   lazygit's: 1 Status, 2 Changes, 3 Git, 4 Machines (from two machines on),
   Pending (0) only with items. `t` opens the file browser full screen, yazi's
-  parent | folder | preview; `Esc`/`q` back; variant moved to `T`. With nothing
-  tracked the TUI opens in the browser. Folder listings are cached per path, so a
+  parent | folder | preview; `Esc`/`q` back; variant moved to `T`. The TUI
+  always opens on Changes (the browser is for the rarer task). Its first line and
+  empty text say what waits to push (`↑1 to push`) or pull; footer: stage,
+  commit, push, pull, undo, `t`. Folder listings are cached per path, so a
   folder seen before shows at once and the parent column needs no extra read.
 - Status speed (`statcache.rs`, `changes.rs`, `status.rs`):
   - `chezmoi status` replaced by chezmoi's own rules applied to the dump and

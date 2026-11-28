@@ -366,6 +366,7 @@ fn crowded_home() -> TestEnv {
 #[test]
 fn a_filter_narrows_1500_files_to_the_few_that_match_and_esc_restores_all() {
     let mut tui = Tui::open(crowded_home());
+    tui.press('t');
     let all = names(&tui).len();
     assert!(all >= 1503);
     tui.press('/');
@@ -395,6 +396,7 @@ fn a_filter_narrows_1500_files_to_the_few_that_match_and_esc_restores_all() {
 #[test]
 fn enter_keeps_the_filter_and_returns_to_the_list() {
     let mut tui = Tui::open(crowded_home());
+    tui.press('t');
     tui.press('/');
     tui.type_text("needle");
     tui.code(KeyCode::Enter);
@@ -471,6 +473,7 @@ fn hiding_with_i_removes_the_entry_from_files_at_once() {
     t.dw_ok(&["init", "--name", "testbox"]);
     write(&t, ".junk", "x\n");
     let mut tui = Tui::open(t);
+    tui.press('t');
     let at = names(&tui).iter().position(|n| n == ".junk").unwrap();
     for _ in 0..at {
         tui.press('j');
