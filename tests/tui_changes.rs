@@ -66,7 +66,7 @@ fn open(t: TestEnv) -> Tui {
         _tx: tx,
     };
     tui.settle();
-    tui.press('3');
+    tui.press('2');
     tui
 }
 
@@ -124,7 +124,7 @@ impl Tui {
 #[test]
 fn git_branches_create_switch_and_delete_have_previews() {
     let mut tui = open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press(']');
     tui.press('n');
     tui.type_text("other");
@@ -156,7 +156,7 @@ fn git_branches_create_switch_and_delete_have_previews() {
 #[test]
 fn git_stash_confirmation_lists_home_and_round_trips() {
     let mut tui = open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press('[');
     tui.press('s');
     let screen = tui.screen();
@@ -212,7 +212,7 @@ fn h_shows_the_history_of_one_file_and_esc_shows_all_commits() {
 #[test]
 fn remotes_tab_adds_an_unverifiable_host_on_confirmation_and_removes() {
     let mut tui = open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press(']');
     tui.press(']');
     tui.press('n');
@@ -254,13 +254,13 @@ fn git_history_restore_is_reviewed_as_incoming_before_apply() {
     t.dw_ok(&["commit", "-m", "second"]);
     let head = t.git(&t.dirs().repo(), &["rev-parse", "HEAD"]);
     let mut tui = open(t);
-    tui.press('4');
+    tui.press('3');
     tui.press('j');
     tui.press('R');
     assert!(tui.screen().contains("Review restore"));
     tui.press('y');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "two\n");
-    tui.press('3');
+    tui.press('2');
     tui.press(']');
     tui.press(']');
     assert!(tui.app.change_rows().iter().any(|c| c.kind == "restore"));
@@ -286,7 +286,7 @@ fn commits_cursor_diff_paging_and_revert_confirmation() {
         );
     }
     let mut tui = open(t);
-    tui.press('4');
+    tui.press('3');
     assert_eq!(tui.app.commits.len(), 50);
     for _ in 0..51 {
         tui.press('j');

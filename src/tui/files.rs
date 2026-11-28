@@ -1,5 +1,6 @@
-//! The HOME browser model (panel 2).
+//! The HOME browser model (`t` opens it over the panels).
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,10 @@ pub struct FilesState {
     /// The `/` filter as typed, and lowercased for matching.
     pub filter: String,
     needle: String,
+    /// The last listing of every folder visited (yazi's trick): a folder seen
+    /// before shows at once while its fresh listing is read, and the parent
+    /// column comes from here.
+    cache: HashMap<PathBuf, Vec<Entry>>,
 }
 
 impl FilesState {
@@ -131,6 +136,7 @@ impl FilesState {
             list_state: ListState::default(),
             filter: String::new(),
             needle: String::new(),
+            cache: HashMap::new(),
         }
     }
 
@@ -224,12 +230,39 @@ impl FilesState {
         true
     }
 
+    /// Show the new folder: its last listing when there is one (the fresh one
+    /// replaces it, keeping the selection), else nothing until it arrives.
     pub fn begin_load(&mut self, reselect: Option<OsString>) {
-        self.loading = true;
         self.error = None;
-        self.all.clear();
         self.selected = 0;
         self.reselect = reselect;
+        match self.cache.get(&self.cwd) {
+            Some(entries) => {
+                self.all = entries.clone();
+                self.loading = false;
+                let name = self.reselect.take();
+                self.select_name(name);
+            }
+            None => {
+                self.all.clear();
+                self.loading = true;
+            }
+        }
+    }
+
+    fn select_name(&mut self, name: Option<OsString>) {
+        self.selected = name
+            .and_then(|n| self.visible().iter().position(|e| e.name == n))
+            .unwrap_or(0);
+    }
+
+    /// The last listing read of `dir`.
+    pub fn cached(&self, dir: &Path) -> Option<&[Entry]> {
+        self.cache.get(dir).map(Vec::as_slice)
+    }
+
+    pub fn remember(&mut self, dir: PathBuf, entries: Vec<Entry>) {
+        self.cache.insert(dir, entries);
     }
 
     /// Toggle showing items matched by hide rules, keeping the selection on the same item.
@@ -244,16 +277,18 @@ impl FilesState {
     }
 
     pub fn set_listing(&mut self, result: Result<Vec<Entry>, String>) {
+        let shown = (!self.loading)
+            .then(|| self.selected_entry().map(|e| e.name.clone()))
+            .flatten();
         self.loading = false;
         match result {
             Ok(entries) => {
+                self.cache.insert(self.cwd.clone(), entries.clone());
                 self.all = entries;
                 self.error = None;
-                self.selected = self
-                    .reselect
-                    .take()
-                    .and_then(|n| self.visible().iter().position(|e| e.name == n))
-                    .unwrap_or(0);
+                // A cached listing was on screen: stay on what is selected.
+                let keep = self.reselect.take().or(shown);
+                self.select_name(keep);
             }
             Err(e) => {
                 self.all.clear();

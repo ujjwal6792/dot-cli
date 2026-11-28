@@ -57,7 +57,7 @@ fn open(t: TestEnv) -> Tui {
         _tx: tx,
     };
     tui.settle();
-    tui.press('3');
+    tui.press('2');
     for _ in 0..3 {
         tui.press(']');
     }
@@ -198,7 +198,7 @@ fn repository_merge_hunks_write_only_stored_form_and_continue() {
     a.dw_ok(&["commit", "-m", "alpha"]);
     a.dw_ok(&["push", "--yes"]);
     let mut tui = open(b);
-    tui.press('4');
+    tui.press('3');
     tui.press('M');
     assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Changes);
     assert_eq!(
@@ -219,7 +219,7 @@ fn repository_merge_hunks_write_only_stored_form_and_continue() {
             .unwrap()
             .contains("I2")
     );
-    tui.press('4');
+    tui.press('3');
     tui.press('C');
     assert!(!tui.t.dirs().repo().join(".git/MERGE_HEAD").exists());
     tui.t.dw_ok(&["push", "--yes"]);

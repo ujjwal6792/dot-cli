@@ -87,6 +87,7 @@ pub enum Act {
     PrevPanel,
     Focus(Panel),
     Review,
+    Browse,
     Values,
     Log,
     Fetch,
@@ -132,6 +133,7 @@ pub enum Act {
     Encrypt,
     Range,
     CancelRange,
+    CloseBrowser,
     History,
     ShowHidden,
     Open,
@@ -512,7 +514,7 @@ const ASSIGN: Action = a!(
 );
 const VARIANT: Action = a!(
     Act::Variant,
-    &[ch('t')],
+    &[ch('T')],
     "variant",
     "Add a variant of the selected file for one target",
     M,
@@ -588,6 +590,13 @@ const SYNC: Action = a!(
     "Pull, apply, stage, commit and push in one plan (y/n)",
     F,
 );
+const BROWSE: Action = a!(
+    Act::Browse,
+    &[ch('t')],
+    "track files",
+    "Open the file browser to track or untrack files (Esc comes back)",
+    F,
+);
 const UNDO: Action = a!(
     Act::Undo,
     &[ch('z')],
@@ -660,6 +669,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         H,
                     ),
                     REVIEW,
+                    BROWSE,
                     SYNC,
                     FETCH,
                     PULL,
@@ -708,25 +718,18 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         H
                     ),
                     a!(
-                        Act::Focus(Panel::Files),
-                        &[ch('2')],
-                        "files",
-                        "Focus Files",
-                        H
-                    ),
-                    a!(
                         Act::Focus(Panel::Changes),
-                        &[ch('3')],
+                        &[ch('2')],
                         "changes",
                         "Focus Changes",
                         H
                     ),
-                    a!(Act::Focus(Panel::Git), &[ch('4')], "git", "Focus Git", H),
+                    a!(Act::Focus(Panel::Git), &[ch('3')], "git", "Focus Git", H),
                     a!(
                         Act::Focus(Panel::Machines),
-                        &[ch('5')],
+                        &[ch('4')],
                         "machines",
-                        "Focus Machines",
+                        "Focus Machines (shown from two machines on)",
                         H
                     ),
                     a!(
@@ -795,7 +798,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
-        Scope::Status => const { &[SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
+        Scope::Status => const { &[BROWSE, SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
         Scope::Files => {
             const {
                 &[
@@ -886,8 +889,15 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     a!(
                         Act::CancelRange,
                         &[code(KeyCode::Esc)],
-                        "cancel",
-                        "End the range selection, else clear the filter",
+                        "back",
+                        "End the range selection, else clear the filter, else go back to Changes",
+                        F,
+                    ),
+                    a!(
+                        Act::CloseBrowser,
+                        &[ch('q')],
+                        "back",
+                        "Go back to Changes",
                         H,
                     ),
                     FILTER,
@@ -926,6 +936,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     COMMIT,
                     PUSH,
                     UNDO,
+                    BROWSE,
                     a!(
                         Act::Discard,
                         &[ch('d')],
@@ -971,6 +982,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     PUSH,
                     STAGE_ALL,
                     UNDO,
+                    BROWSE,
                     a!(
                         Act::Lines,
                         &[code(KeyCode::Enter)],

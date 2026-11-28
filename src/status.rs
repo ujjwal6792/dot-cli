@@ -130,6 +130,7 @@ pub fn vault_state(store: &Store) -> String {
     vault_status(store).label()
 }
 
+#[derive(Clone)]
 struct GitFacts {
     branch: Option<String>,
     head: Option<String>,
@@ -138,49 +139,108 @@ struct GitFacts {
     ahead: Option<u32>,
     behind: Option<u32>,
     remotes: Vec<String>,
+    /// Commit times of what no remote holds (the backup state).
+    unpushed: Vec<u64>,
+}
+
+/// What `git status --porcelain=v2 --branch` says in one run: branch, HEAD,
+/// upstream with ahead/behind, and the changed paths. Four git runs before.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BranchStatus {
+    branch: Option<String>,
+    head: Option<String>,
+    upstream: Option<String>,
+    ahead_behind: Option<(u32, u32)>,
+    changed_paths: usize,
+}
+
+fn parse_branch_status(text: &str) -> BranchStatus {
+    let mut b = BranchStatus::default();
+    for line in text.lines() {
+        let Some(header) = line.strip_prefix("# ") else {
+            if !line.is_empty() {
+                b.changed_paths += 1;
+            }
+            continue;
+        };
+        let (key, value) = header.split_once(' ').unwrap_or((header, ""));
+        match key {
+            "branch.oid" if value != "(initial)" => {
+                b.head = Some(value.chars().take(7).collect());
+            }
+            "branch.head" => {
+                b.branch = Some(if value == "(detached)" {
+                    "HEAD".into()
+                } else {
+                    value.into()
+                });
+            }
+            "branch.upstream" => b.upstream = Some(value.into()),
+            "branch.ab" => {
+                let mut it = value
+                    .split_whitespace()
+                    .map(|n| n.trim_start_matches(['+', '-']).parse::<u32>().ok());
+                if let (Some(Some(a)), Some(Some(z))) = (it.next(), it.next()) {
+                    b.ahead_behind = Some((a, z));
+                }
+            }
+            _ => {}
+        }
+    }
+    b
 }
 
 fn git_facts(store: &Store, cancel: Option<&CancelToken>) -> Result<GitFacts> {
-    let branch = trimmed(store, &["rev-parse", "--abbrev-ref", "HEAD"], cancel);
-    let head = trimmed(store, &["rev-parse", "--short", "HEAD"], cancel);
-    let changed_paths = store
-        .git_cancellable(&["--no-optional-locks", "status", "--porcelain"], cancel)?
-        .stdout
-        .lines()
-        .count();
-    let upstream = crate::remote::tracking_ref(store);
-    let (ahead, behind) = match &upstream {
-        Some(u) => trimmed(
-            store,
-            &[
-                "rev-list",
-                "--left-right",
-                "--count",
-                &format!("HEAD...{u}"),
-            ],
-            cancel,
+    let (status, remotes) = std::thread::scope(|s| {
+        let remotes = s.spawn(|| store.git_cancellable(&["remote"], cancel));
+        (
+            store.git_cancellable(
+                &[
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                ],
+                cancel,
+            ),
+            remotes.join().expect("git remote"),
         )
-        .and_then(|s| {
-            let mut it = s.split_whitespace().map(|n| n.parse::<u32>().ok());
-            Some((it.next()??, it.next()??))
-        })
-        .map_or((None, None), |(a, b)| (Some(a), Some(b))),
-        None => (None, None),
+    });
+    let b = parse_branch_status(&status?.stdout);
+    let remotes: Vec<String> = remotes?.stdout.lines().map(str::to_string).collect();
+    // Without a remote there is no upstream to look for.
+    let (upstream, counts) = match (&b.upstream, b.ahead_behind) {
+        _ if remotes.is_empty() => (None, None),
+        (Some(u), Some(ab)) => (Some(u.clone()), Some(ab)),
+        _ => {
+            let upstream = crate::remote::tracking_ref(store);
+            let counts = upstream.as_ref().and_then(|u| {
+                let s = trimmed(
+                    store,
+                    &[
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        &format!("HEAD...{u}"),
+                    ],
+                    cancel,
+                )?;
+                let mut it = s.split_whitespace().map(|n| n.parse::<u32>().ok());
+                Some((it.next()??, it.next()??))
+            });
+            (upstream, counts)
+        }
     };
-    let remotes: Vec<String> = store
-        .git_cancellable(&["remote"], cancel)?
-        .stdout
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let unpushed = crate::backup::unpushed_times(store, upstream.as_deref(), cancel);
     Ok(GitFacts {
-        branch,
-        head,
-        changed_paths,
+        branch: b.branch,
+        head: b.head,
+        changed_paths: b.changed_paths,
         upstream,
-        ahead,
-        behind,
+        ahead: counts.map(|c| c.0),
+        behind: counts.map(|c| c.1),
         remotes,
+        unpushed,
     })
 }
 
@@ -237,9 +297,20 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
     // folders are independent: run them side by side (each spawns processes,
     // which is where the time goes).
     let (git, new_files, changes) = std::thread::scope(|s| {
-        let git = s.spawn(|| git_facts(store, cancel));
+        // Remembered while the repository is unchanged (TUI refreshes).
+        let git = s.spawn(|| {
+            static MEMO: std::sync::OnceLock<crate::statcache::Memo<GitFacts>> =
+                std::sync::OnceLock::new();
+            let repo = store.repo();
+            MEMO.get_or_init(crate::statcache::Memo::new).get_or(
+                &repo,
+                crate::changes::git_key(&repo),
+                || git_facts(store, cancel),
+            )
+        });
+        // The classification lists new files itself; walk only without it.
         let new_files = s.spawn(|| {
-            if merging {
+            if merging || classify {
                 Ok(Vec::new())
             } else {
                 crate::track::new_files(&store.dirs.home, &tracked, &rules, cancel)
@@ -264,8 +335,18 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         ahead,
         behind,
         remotes,
+        unpushed,
     } = git?;
-    let (new_files, changes) = (new_files?, changes?);
+    let changes = changes?;
+    let new_files = if classify && !merging {
+        changes
+            .iter()
+            .filter(|c| c.state == crate::changes::State::New)
+            .map(|c| c.path.clone())
+            .collect()
+    } else {
+        new_files?
+    };
     let value_changes = if merging || changes.is_empty() {
         Vec::new()
     } else {
@@ -281,7 +362,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         }
         None => Vec::new(),
     };
-    let mut backup = crate::backup::collect(store, &changes, upstream.as_deref(), cancel);
+    let mut backup = crate::backup::summarise(store, &changes, unpushed);
     let nothing_tracked = !merging && tracked.files.is_empty() && tracked.folders.is_empty();
     if nothing_tracked {
         // The repository's own first commits are no backup worth warning about (F2).
@@ -541,5 +622,29 @@ impl Status {
             }
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_porcelain_v2_run_gives_branch_head_upstream_counts_and_dirt() {
+        let b = parse_branch_status(
+            "# branch.oid 8242286a1b2c3d4e\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -3\n1 .M N... 100644 100644 100644 a b x\n? y\n",
+        );
+        assert_eq!(
+            b,
+            BranchStatus {
+                branch: Some("main".into()),
+                head: Some("8242286".into()),
+                upstream: Some("origin/main".into()),
+                ahead_behind: Some((2, 3)),
+                changed_paths: 2,
+            }
+        );
+        let fresh = parse_branch_status("# branch.oid (initial)\n# branch.head (detached)\n");
+        assert_eq!((fresh.head, fresh.branch.as_deref()), (None, Some("HEAD")));
     }
 }

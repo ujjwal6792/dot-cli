@@ -1345,6 +1345,8 @@ impl App {
         if finish == Finish::Incoming {
             self.focus = Panel::Changes;
         }
+        // The first status picks Changes or the browser, as at any start.
+        self.touched = false;
         self.start();
     }
 }

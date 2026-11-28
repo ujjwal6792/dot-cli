@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -23,6 +24,7 @@ use crate::exec;
 use crate::pending::{Action, FileChange, Item, Preview};
 use crate::snapshot;
 use crate::source::{self, decode_source_path};
+use crate::statcache::{Inputs, Memo};
 use crate::store::Store;
 use crate::track::{self, Ctx, git_literal, refuse};
 
@@ -63,6 +65,7 @@ pub struct Change {
     pub kind: &'static str,
 }
 
+#[derive(Clone)]
 pub(crate) struct Target {
     pub link: bool,
     /// File contents, or the link target for symlinks.
@@ -114,8 +117,68 @@ pub(crate) fn targets(store: &Store) -> Result<BTreeMap<String, Target>> {
     Ok(map)
 }
 
-/// Last-written records: absolute path to (type, content hash).
-pub(crate) fn last_written(store: &Store) -> Result<BTreeMap<String, (String, String)>> {
+/// [`targets`], remembered while nothing it renders from changed: the
+/// repository's files, chezmoi's configuration, whether the vault is unlocked
+/// (secret references render through it) and the environment. A repository
+/// with `modify_` sources, which read HOME while rendering, is always rendered.
+pub(crate) fn targets_memo(store: &Store) -> Result<BTreeMap<String, Target>> {
+    static MEMO: OnceLock<Memo<Arc<BTreeMap<String, Target>>>> = OnceLock::new();
+    let repo = store.repo();
+    let mut inputs = Inputs::new();
+    let names = inputs.tree(&repo, &[".git"]);
+    inputs
+        .path(&store.dirs.chezmoi_config())
+        .value(crate::vault::is_unlocked(store))
+        .value(format!("{:?}", store.env()));
+    let key = inputs
+        .key()
+        .filter(|_| !names.iter().any(|n| n.starts_with("modify_")));
+    let found = MEMO
+        .get_or_init(Memo::new)
+        .get_or(&repo, key, || targets(store).map(Arc::new))?;
+    Ok((*found).clone())
+}
+
+/// A key for everything git reports about the repository: its working tree,
+/// index, HEAD, refs and configuration. `None` while any of them is racy, or
+/// when `.git` is not a folder (its index and refs would be elsewhere).
+pub fn git_key(repo: &Path) -> Option<u64> {
+    let git = repo.join(".git");
+    if !git.is_dir() {
+        return None;
+    }
+    let mut inputs = Inputs::new();
+    inputs.tree(repo, &[".git"]);
+    for f in [
+        "HEAD",
+        "index",
+        "packed-refs",
+        "config",
+        "FETCH_HEAD",
+        "MERGE_HEAD",
+        "ORIG_HEAD",
+        "REBASE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "info/exclude",
+    ] {
+        inputs.path(&git.join(f));
+    }
+    inputs.tree(&git.join("refs"), &[]);
+    inputs.key()
+}
+
+/// One entry state as chezmoi compares them: type, permission bits and
+/// content hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// `file`, `symlink`, `dir`, `remove` (absent) or another chezmoi type.
+    pub ty: String,
+    pub perm: u32,
+    pub sha: String,
+}
+
+/// chezmoi's last-written entry states, by absolute path.
+fn last_states(store: &Store) -> Result<BTreeMap<String, Entry>> {
     let out = store.chezmoi(&["state", "dump", "--format", "json"])?;
     let v: Value = serde_json::from_str(&out.stdout).context("reading chezmoi state")?;
     Ok(v["entryState"]
@@ -125,35 +188,102 @@ pub(crate) fn last_written(store: &Store) -> Result<BTreeMap<String, (String, St
         .map(|(k, e)| {
             (
                 k.clone(),
-                (
-                    e["type"].as_str().unwrap_or_default().to_string(),
-                    e["contentsSHA256"].as_str().unwrap_or_default().to_string(),
-                ),
+                Entry {
+                    ty: e["type"].as_str().unwrap_or_default().to_string(),
+                    perm: e["mode"].as_u64().unwrap_or(0) as u32 & 0o777,
+                    sha: e["contentsSHA256"].as_str().unwrap_or_default().to_string(),
+                },
             )
         })
         .collect())
 }
 
-/// `chezmoi status` columns per target path.
-fn status_columns(store: &Store) -> Result<BTreeMap<String, (char, char)>> {
-    let mut args: Vec<String> = ["status", "--include=files,symlinks"]
-        .map(String::from)
-        .into();
-    match crate::variants::render_scope(store)? {
-        Some(paths) if paths.is_empty() => return Ok(BTreeMap::new()),
-        Some(paths) => args.extend(paths),
-        None => {}
-    }
-    let out = store.chezmoi(&args)?;
-    Ok(out
-        .stdout
-        .lines()
-        .filter(|l| l.len() > 3)
-        .map(|l| {
-            let mut c = l.chars();
-            (l[3..].to_string(), (c.next().unwrap(), c.next().unwrap()))
-        })
+/// [`last_states`], remembered while chezmoi's state database is unchanged.
+fn last_states_memo(store: &Store) -> Result<BTreeMap<String, Entry>> {
+    static MEMO: OnceLock<Memo<Arc<BTreeMap<String, Entry>>>> = OnceLock::new();
+    let mut inputs = Inputs::new();
+    inputs.path(&store.dirs.chezmoi_state());
+    let found = MEMO
+        .get_or_init(Memo::new)
+        .get_or(&store.repo(), inputs.key(), || {
+            last_states(store).map(Arc::new)
+        })?;
+    Ok((*found).clone())
+}
+
+/// Last-written records: absolute path to (type, content hash).
+pub(crate) fn last_written(store: &Store) -> Result<BTreeMap<String, (String, String)>> {
+    Ok(last_states(store)?
+        .into_iter()
+        .map(|(k, e)| (k, (e.ty, e.sha)))
         .collect())
+}
+
+/// The entry state of a HOME path as chezmoi reads it; the content hash comes
+/// from the stat cache, so an unchanged file is not read again.
+fn actual_entry(path: &Path) -> Entry {
+    use std::os::unix::fs::PermissionsExt;
+    let entry = |ty: &str, perm: u32, sha: String| Entry {
+        ty: ty.into(),
+        perm,
+        sha,
+    };
+    let Ok(m) = fs::symlink_metadata(path) else {
+        return entry("remove", 0, String::new());
+    };
+    let t = m.file_type();
+    if t.is_symlink() || t.is_file() {
+        let sha = crate::statcache::content_sha(path, &m).unwrap_or_default();
+        if t.is_symlink() {
+            return entry("symlink", 0, sha);
+        }
+        return entry("file", m.permissions().mode() & 0o777, sha);
+    }
+    if t.is_dir() {
+        return entry("dir", m.permissions().mode() & 0o777, String::new());
+    }
+    entry("other", 0, String::new())
+}
+
+/// The two columns `chezmoi status` prints, computed from what dump and state
+/// dump already returned instead of a third chezmoi run that renders every
+/// template again. As chezmoi's `statuscmd.go`: nothing when HOME is the
+/// target; else column 2 compares HOME with the target, column 1 the last
+/// written state with HOME (blank without a record).
+fn status_columns(
+    home: &Path,
+    targets: &BTreeMap<String, Target>,
+    last: &BTreeMap<String, Entry>,
+) -> BTreeMap<String, (char, char)> {
+    let mut out = BTreeMap::new();
+    for (rel, t) in targets {
+        let abs = home.join(rel);
+        let actual = actual_entry(&abs);
+        let target = Entry {
+            ty: if t.link { "symlink" } else { "file" }.into(),
+            perm: if t.link { 0 } else { t.perm as u32 & 0o777 },
+            sha: t.sha(),
+        };
+        if actual == target {
+            continue;
+        }
+        let absent = actual.ty == "remove";
+        let y = if absent { 'A' } else { 'M' };
+        let x = match last.get(&abs.to_string_lossy().into_owned()) {
+            Some(w) if *w != actual => {
+                if absent {
+                    'D'
+                } else if w.ty == "remove" {
+                    'A'
+                } else {
+                    'M'
+                }
+            }
+            _ => ' ',
+        };
+        out.insert(rel.clone(), (x, y));
+    }
+    out
 }
 
 /// Paths changed between HEAD and the index: `(status letter, repo path)`.
@@ -207,19 +337,36 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
     let home = &store.dirs.home;
     let repo = store.repo();
     let prints = crate::fingerprints::before(store, &ctx.tracked);
-    let targets = targets(store)?;
+    // The renders, chezmoi's state and the index are independent reads.
+    let (targets, states, staged_list) = std::thread::scope(|s| {
+        let states = s.spawn(|| last_states_memo(store));
+        let staged = s.spawn(|| {
+            static MEMO: OnceLock<Memo<Vec<(char, String)>>> = OnceLock::new();
+            MEMO.get_or_init(Memo::new)
+                .get_or(&repo, git_key(&repo), || staged_paths(store))
+        });
+        (
+            targets_memo(store),
+            states.join().expect("chezmoi state"),
+            staged.join().expect("staged paths"),
+        )
+    });
+    let (targets, states) = (targets?, states?);
     if let Some(before) = prints {
         crate::fingerprints::record(store, before, &ctx.tracked, &targets);
     }
-    let columns = status_columns(store)?;
-    let last = last_written(store)?;
+    let columns = status_columns(home, &targets, &states);
+    let last: BTreeMap<String, (String, String)> = states
+        .into_iter()
+        .map(|(k, e)| (k, (e.ty, e.sha)))
+        .collect();
     let clashes = crate::variants::clashes(store)?;
     let locked = crate::values::locked_files(store)?;
     let vars = crate::variants::Variants::read(&repo)?;
     let mut changes = Vec::new();
 
     let mut staged: BTreeMap<String, &'static str> = BTreeMap::new();
-    for (letter, path) in staged_paths(store)? {
+    for (letter, path) in staged_list? {
         match repo_target(&repo, &vars, &path) {
             Some(target) => {
                 let present = fs::symlink_metadata(repo.join(&path)).is_ok();

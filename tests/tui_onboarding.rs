@@ -328,7 +328,7 @@ fn the_new_path_ends_with_a_repository_a_vault_the_gh_remote_and_a_tracked_file(
     assert!(tracked.contains(".vimrc"), "{tracked}");
     let screen = tui.screen();
     assert!(
-        screen.contains("Files") && screen.contains("Changes"),
+        screen.contains("[2] Changes") && screen.contains(".vimrc"),
         "{screen}"
     );
 }

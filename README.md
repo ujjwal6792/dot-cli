@@ -171,13 +171,16 @@ snapshot) or a commit that is not pushed yet. `dw undo --list` shows the journal
 never touches a remote, and it refuses when something changed since the action
 (exit 7).
 
-`dw` with no arguments opens the terminal screen. It opens on 3 Changes (on
-2 Files while nothing is tracked); 1 Status is the branch and backup state, 4 Git
-the history. 5 Machines appears once a second machine is registered, and the
-Pending pane (0) only while it holds items, such as an agent's request. Move with
-`j`/`k`, switch with `Tab` or the numbers. `x` lists the actions of the focused
-panel and `?` lists every key. Actions happen at once, as in lazygit, and `z`
-takes back the last one. These keys come from the action table:
+`dw` with no arguments opens the terminal screen on 2 Changes, as lazygit opens
+on its files; 1 Status is the branch and backup state, 3 Git the history.
+4 Machines appears once a second machine is registered, and the Pending pane (0)
+only while it holds items, such as an agent's request. `t` opens the file
+browser over the whole screen, laid out as yazi (the folder above, the folder,
+a preview): Space tracks or untracks, `Esc` or `q` goes back. While nothing is
+tracked the screen opens in the browser. Move with `j`/`k`, switch with `Tab` or
+the numbers. `x` lists the actions of the focused panel and `?` lists every key.
+Actions happen at once, as in lazygit, and `z` takes back the last one. These
+keys come from the action table:
 
 | Key | Where | Does |
 | --- | --- | --- |
@@ -185,7 +188,8 @@ takes back the last one. These keys come from the action table:
 | `f` `p` `P` | everywhere | fetch, pull, push |
 | `z` | everywhere | undo |
 | `W` | everywhere | review pending items |
-| `Space`, `a` | Files | track or untrack the file, all files of the folder |
+| `t` | everywhere | open the file browser |
+| `Space`, `a` | file browser | track or untrack the file, all files of the folder |
 | `Space`, `c`, `d` | Changes, a local change | stage, commit, discard |
 | `Space` | Changes, a staged change | unstage |
 | `a` | Changes | stage all; unstage all when nothing is left to stage |

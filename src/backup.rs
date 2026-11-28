@@ -81,28 +81,33 @@ fn days_text(days: Option<u64>) -> String {
 }
 
 /// The backup state from the classified `changes` and the branch's `upstream`.
-pub fn collect(
+/// Commit times of the commits no remote holds (against `upstream` when there
+/// is one): the git half of the backup state, which needs no changes.
+pub fn unpushed_times(
     store: &Store,
-    changes: &[Change],
     upstream: Option<&str>,
     cancel: Option<&CancelToken>,
-) -> Backup {
-    let now = crate::snapshot::now_unix();
-    let files = changes
-        .iter()
-        .filter(|c| matches!(c.state, State::Local | State::New | State::Staged))
-        .count();
+) -> Vec<u64> {
     let range: Vec<String> = match upstream {
         Some(u) => vec![format!("{u}..HEAD")],
         None => vec!["HEAD".into(), "--not".into(), "--remotes".into()],
     };
     let mut log = vec!["log", "--format=%ct"];
     log.extend(range.iter().map(String::as_str));
-    let times: Vec<u64> = git_text(store, &log, cancel)
+    git_text(store, &log, cancel)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.parse().ok())
-        .collect();
+        .collect()
+}
+
+/// The backup state from the changes and [`unpushed_times`].
+pub fn summarise(store: &Store, changes: &[Change], times: Vec<u64>) -> Backup {
+    let now = crate::snapshot::now_unix();
+    let files = changes
+        .iter()
+        .filter(|c| matches!(c.state, State::Local | State::New | State::Staged))
+        .count();
     let last = last_push(store);
     let since = last
         .as_ref()

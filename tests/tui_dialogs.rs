@@ -82,7 +82,7 @@ impl Tui {
     }
 
     fn select(&mut self, name: &str) {
-        self.press('2');
+        self.press('t');
         let i = self
             .app
             .files
@@ -219,19 +219,19 @@ fn dialogs() -> Vec<(&'static str, &'static str, Vec<KeyCode>)> {
         ("review", "Review pending items", vec![c('W')]),
         ("sync", "Sync alpha:", vec![c('S')]),
         ("push", "Push the branch", vec![c('P')]),
-        ("discard", "Discard ~/.a", vec![c('3'), c('d')]),
+        ("discard", "Discard ~/.a", vec![c('2'), c('d')]),
         ("passphrase", "vault passphrase", vec![c('V'), c('u')]),
         ("wire", "Wire FONT", vec![c('V'), c('w')]),
         ("unset", "Unset FONT", vec![c('V'), c('-')]),
         (
             "variant remove",
             "Remove variant of ~/.b",
-            vec![c('2'), c('D')],
+            vec![c('t'), c('D')],
         ),
         (
             "commit",
             "Commit staged changes",
-            vec![c('3'), c(' '), c('c')],
+            vec![c('2'), c(' '), c('c')],
         ),
     ]
 }
@@ -330,7 +330,7 @@ fn incoming_pair() -> TestEnv {
 #[test]
 fn the_apply_dialog_follows_the_same_shape_and_esc_writes_nothing() {
     let mut tui = Tui::open(incoming_pair());
-    tui.press('3');
+    tui.press('2');
     tui.press(']');
     tui.press(']');
     tui.press_key(KeyCode::Enter);
@@ -370,10 +370,10 @@ fn empty_views_name_what_fills_them() {
         assert!(s.contains(needle), "{needle:?} after {keys:?}:\n{s}");
     };
     expect(&mut tui, &['0'], "No pending items");
-    expect(&mut tui, &['3'], "No changes · edit a tracked file");
-    expect(&mut tui, &['4', ']', ']'], "No remotes · n add");
+    expect(&mut tui, &['2'], "No changes · edit a tracked file");
+    expect(&mut tui, &['3', ']', ']'], "No remotes · n add");
     expect(&mut tui, &[']'], "No stashes · s stash");
-    tui.press('2');
+    tui.press('t');
     tui.app.files.selected = tui
         .app
         .files
@@ -403,13 +403,13 @@ fn the_git_panel_names_itself_once_and_its_rows_fit_80_columns() {
         "Rework the shell prompt so it shows the branch and the exit status",
     ]);
     let mut tui = Tui::open(t);
-    tui.press('4');
+    tui.press('3');
     let rows = tui.rows();
     let text = rows.join("\n");
-    assert!(text.contains("[4] Git · Commits"), "{text}");
+    assert!(text.contains("[3] Git · Commits"), "{text}");
     assert_eq!(text.matches("Git").count(), 1, "the name once:\n{text}");
     // The left column is 28 wide: its right edge is column 27.
-    let title = rows.iter().position(|r| r.contains("[4] Git")).unwrap();
+    let title = rows.iter().position(|r| r.contains("[3] Git")).unwrap();
     let bottom = (title..rows.len())
         .find(|&i| rows[i].starts_with('└'))
         .unwrap();
@@ -434,13 +434,13 @@ fn no_screen_shows_storage_words() {
         let s = tui.screen();
         seen.push((what.to_string(), s));
     };
-    for p in ['1', '2', '0', '5'] {
+    for p in ['1', 't', '0', '4'] {
         tui.press(p);
         grab(&mut tui, &format!("panel {p}"));
     }
-    tui.press('3');
+    tui.press('2');
     grab(&mut tui, "changes");
-    tui.press('4');
+    tui.press('3');
     for tab in 0..4 {
         grab(&mut tui, &format!("git tab {tab}"));
         tui.press(']');

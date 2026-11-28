@@ -562,6 +562,11 @@ needed a review before it became a change, and an accidental key had no undo.
   The TUI opens on Changes once something is tracked.
 - Decluttered: Machines shows from two machines on, Pending only with items,
   Status is the branch, vault and backup lines.
+- Changes is the main screen, numbered as lazygit (1 Status, 2 Changes, 3 Git);
+  `t` opens the file browser full screen, laid out as yazi, with cached listings.
+- Status is cheaper: no `chezmoi status` run (its columns come from dump and
+  state dump), stat-keyed memos for renders, chezmoi state and git, one porcelain
+  v2 call for branch facts.
 
 Acceptance: the TUI tests drive each of these; the full suite stays green.
 

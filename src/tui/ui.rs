@@ -106,7 +106,7 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
     }
     if panel == Panel::Files {
         title = format!(
-            " [2] Files {}{}",
+            " Files {}{}",
             tilde(&app.files.root, &app.files.cwd),
             if app.files.show_hidden {
                 " (+hidden) "
@@ -116,7 +116,7 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
         );
     }
     if panel == Panel::Git {
-        title = format!(" [4] Git · {} ", git_sub(app));
+        title = format!(" [{}] Git · {} ", panel.number(), git_sub(app));
     }
     let focused = app.focus == panel;
     Block::default()
@@ -487,6 +487,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_log(f, app, body);
     } else if app.values.is_some() {
         draw_values(f, app, body);
+    } else if app.focus == Panel::Files {
+        draw_browser(f, app, body);
     } else if is_single_panel(area) {
         // The focused panel on top and the main view below it, so that a diff
         // can be read and scrolled in a small terminal.
@@ -1071,10 +1073,76 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
 fn empty_changes(app: &App) -> &'static str {
     match &app.status {
         Load::Ready(s) if s.tracked_files == 0 && s.tracked_folders == 0 => {
-            "Nothing tracked yet · 2 opens Files, Space tracks a file"
+            "Nothing tracked yet · t opens the file browser, Space there tracks"
         }
-        _ => "No changes · edit a tracked file, or track one in Files (2)",
+        _ => "No changes · edit a tracked file, or t to track another",
     }
+}
+
+/// The file browser over the whole screen, as yazi lays it out: the parent
+/// folder, the folder with its tracking markers, and the preview. Narrow
+/// terminals keep the folder only.
+fn draw_browser(f: &mut Frame, app: &mut App, area: Rect) {
+    let at_root = app.files.cwd == app.files.root;
+    let (parent, list, preview) = match (area.width >= NARROW_WIDTH, at_root) {
+        (false, _) => (0, 1, 0),
+        (true, true) => (0, 1, 1),
+        (true, false) => (1, 4, 3),
+    };
+    let [p, l, v] = Layout::horizontal([
+        Constraint::Fill(parent),
+        Constraint::Fill(list),
+        Constraint::Fill(preview),
+    ])
+    .areas(area);
+    if parent > 0 {
+        draw_parent(f, app, p);
+    }
+    let block = panel_block(app, Panel::Files);
+    draw_files(f, app, block, l);
+    if preview > 0 {
+        draw_main(f, app, v);
+    }
+}
+
+/// The browser's parent column: the folder above, the current one marked.
+fn draw_parent(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(border(false));
+    let Some(parent) = app.files.cwd.parent() else {
+        return f.render_widget(block, area);
+    };
+    let here = app.files.cwd.file_name();
+    let entries: Vec<&super::files::Entry> = app
+        .files
+        .cached(parent)
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| app.files.show_hidden || !e.hidden)
+        .collect();
+    let selected = entries
+        .iter()
+        .position(|e| Some(e.name.as_os_str()) == here);
+    let items: Vec<ListItem> = entries
+        .iter()
+        .map(|e| {
+            let style = if e.is_dir {
+                Style::default().fg(Color::Blue)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            ListItem::new(Line::styled(e.display(), style))
+        })
+        .collect();
+    let mut state = ListState::default().with_selected(selected);
+    f.render_stateful_widget(
+        List::new(items)
+            .block(block)
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+        area,
+        &mut state,
+    );
 }
 
 fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {

@@ -1,47 +1,53 @@
 # T30 report: the TUI works like lazygit
 
-Principles taken (lazygit `docs/Config.md` refresher, its Files panel and `z`;
-Aiven PG Studio's table editing): an action happens at once and is undoable; a
-refresh never blanks a panel; the place you work in is the first thing you see;
-edits show inline where you made them, one key saves them (commit), one takes them
-back (`a` / `z`); a panel appears only when it has something to show.
+Principles (lazygit's refresher, Files panel and `z`; yazi's columns and listing
+cache; Aiven PG Studio's table editing): actions happen at once and undo; a
+refresh never blanks a panel; the screen opens where the work is; edits show
+inline where made, one key saves (commit), one takes back (`a` / `z`).
 
 Built
-- "Status keeps loading": every 2 s tick started a new status job and cancelled
-  the running one; a status takes about 1 s here (14 process spawns, 3 chezmoi
-  runs), more on a real HOME, so it never arrived. Now a running status is never
-  cancelled: a request while it runs makes it run once more afterwards; reads after
-  every action, on terminal focus (`EnableFocusChange`) and every 10 s; the old
-  rows stay, `⟳` marks the refresh. `status::collect` runs its git queries,
-  chezmoi's classification and the folder walk on three threads.
-- Space / `a` in Files, `i`, `E`, `m`, `t`, `D` and the Values edits apply at once
-  (`apply_at_once`: added, then applied as one journal entry); footer
-  `Track ~/.zshrc: done · z undoes`. Assign, variant, value and encrypt share
-  `add_item` instead of four copies.
-- Changes is one list: conflicts, local, staged, incoming, with git's codes
-  (` M`, `M `, `??`, `↓`, `UU`); the keys follow the selected row; `a` stages all,
-  or unstages all when nothing is left; `c`, `P`, `z` in the footer. Counts line
-  shows the non-empty kinds (`local 2 · staged 1`, initials when narrow, `clean`).
-- Opens on Changes once anything is tracked. Machines shows from two machines on,
-  Pending only with items (focus leaves it when it empties). Status is the branch,
-  vault (when there is one) and backup lines. Fixed the "Main ─ Diff" double title.
+- Status never cancelled by the next tick (it was, every 2 s, so on a slow HOME
+  none arrived); refresh after actions, on focus, every 10 s; old rows stay, `⟳`.
+- A human's TUI items apply at once, one journal entry each (`apply_at_once`);
+  agents' items and folders of more than 100 files stay pending.
+- Changes is one list with git's codes; `a` toggles stage all. Panels numbered as
+  lazygit's: 1 Status, 2 Changes, 3 Git, 4 Machines (from two machines on),
+  Pending (0) only with items. `t` opens the file browser full screen, yazi's
+  parent | folder | preview; `Esc`/`q` back; variant moved to `T`. With nothing
+  tracked the TUI opens in the browser. Folder listings are cached per path, so a
+  folder seen before shows at once and the parent column needs no extra read.
+- Status speed (`statcache.rs`, `changes.rs`, `status.rs`):
+  - `chezmoi status` replaced by chezmoi's own rules applied to the dump and
+    state dump already read (type, perm bits, SHA-256; `statuscmd.go`).
+  - Memos keyed by a fingerprint of `lstat` of the inputs: the render (repo
+    files, chezmoi config, vault unlocked, env), the last-written state (state
+    file), git's answers (repo tree, index, HEAD, refs, config); HOME hashes by
+    `lstat`. Racy inputs (changed < 2 s ago) are never remembered; `modify_`
+    sources disable the render memo.
+  - One `git status --porcelain=v2 --branch` instead of four calls; no upstream
+    lookup without a remote; the backup `git log` in the git thread; the new-file
+    walk no longer runs twice; dump, state dump, index read and git run in
+    parallel.
+  - Measured on 300 tracked files (debug build): `dw status` 12 → 7 processes,
+    same JSON as before; in the TUI a repeat status spawns none: 123 ms cold,
+    11 ms warm, and an edited HOME file still shows (HOME is always re-stat'ed).
 
 Decisions
-- Kept pending for agents (ADR 0007) and for a folder of more than 100 files
-  (tracking `~/Downloads` by accident would copy it; the review lists it first).
-- Push, discard and apply still ask `y`/`n`: they leave the machine or overwrite
-  HOME; everything that only changes the repository is immediate.
-- Machines is hidden, not removed: assignments and variants still work from Files.
-- Spec §8 and §10 changed accordingly (owner request); README key table updated.
+- Kept pending for agents (ADR 0007) and large folders; push, discard and apply
+  still ask y/n (they leave the machine or overwrite HOME).
+- Memos live in memory only: the render can hold secret values, so it is never
+  written to disk; a CLI run therefore saves processes, not renders.
+- Machines is hidden, not removed. Spec §8, §10 and the README follow.
 
 Tests: TUI suites rewritten to the new behaviour (Space tracks and `z` undoes,
-untrack and undo, `i` hide and undo, assign/variant/value/encrypt applied, the
-one list with `a` toggling, panels hidden, counts at 26 columns). Full suite: 556
-passed, 0 failed; fmt and clippy clean.
+untrack/hide/assign/variant/value/encrypt applied, one list with `a` toggling,
+hidden panels, new numbering, browser parent column and cached listing); unit
+tests for the porcelain v2 parser and for the stat cache missing a same-size
+rewrite. All change-state tests pass against the computed columns. Full suite:
+559 passed, 0 failed; fmt and clippy clean.
 
 Gaps
-- The status is still ~1 s of process spawns; `git status --porcelain=v2
-  --branch` could replace five git calls, and the chezmoi runs could be shared
-  with the diff. Not needed for the loading bug.
-- Checked only through ratatui's test backend; not run by hand in a terminal.
+- Checked through ratatui's test backend only; not run by hand in a terminal.
 - `?` help still lists Machines keys while that panel is hidden.
+- A cold status still runs `chezmoi dump`; templates could be rendered only for
+  files whose sources changed, which chezmoi does not offer per file cheaply.

@@ -121,7 +121,7 @@ fn open_with(t: TestEnv, store: Store) -> Tui {
     };
     tui.settle();
     // These tests are about Files; with tracked files the TUI opens on Changes.
-    tui.press('2');
+    tui.press('t');
     tui
 }
 
@@ -513,7 +513,7 @@ fn enter_on_a_commit_drills_into_its_files_and_the_diff_scrolls() {
     t.dw_ok(&["track", ".gamma", "--apply"]);
     t.dw_ok(&["commit", "-m", "later"]);
     let mut tui = open(t);
-    tui.press('4');
+    tui.press('3');
     tui.press('j'); // "two files" (newest first: later, two files, ...)
     let commit = tui.app.commit_selected;
     tui.press_key(KeyCode::Enter);
@@ -712,7 +712,7 @@ fn the_pending_pane_shows_requesters_previews_and_drops_items() {
     assert_eq!(tui.app.pending.items.len(), 1);
     assert!(tui.screen().contains("Dropped #2"));
     // Tab reaches the pane too: Git -> Pending, while it holds items.
-    tui.press('4');
+    tui.press('3');
     tui.press_key(KeyCode::Tab);
     assert_eq!(tui.app.focus, Panel::Pending);
     tui.press('d');
@@ -833,7 +833,7 @@ fn the_pending_pane_is_usable_in_a_single_narrow_panel() {
         screen.contains("[0] Pending (1)") && screen.contains("Track ~/.a"),
         "{screen}"
     );
-    assert!(!screen.contains("[2] Files"), "{screen}");
+    assert!(!screen.contains(" Files ~"), "{screen}");
 }
 
 #[test]
@@ -848,6 +848,8 @@ fn changes_made_by_the_cli_appear_after_refresh() {
     assert!(screen.contains("✓  .a"), "{screen}");
     cli(&tui.t, &["untrack", ".a"]);
     tui.press('r');
+    assert!(tui.screen().contains("✓- .a"), "inline in the browser");
+    tui.press_key(KeyCode::Esc);
     assert!(tui.screen().contains("[x] #1 human: Untrack ~/.a"));
 }
 
@@ -1095,5 +1097,7 @@ fn the_tick_also_picks_up_pending_items_added_by_the_cli() {
     tui.t.dw_ok(&["track", ".a"]);
     tui.app.handle_event(Event::Tick);
     tui.settle();
+    assert!(tui.screen().contains(" + .a"), "inline in the browser");
+    tui.press_key(KeyCode::Esc);
     assert!(tui.screen().contains("[x] #1 human: Track ~/.a"));
 }

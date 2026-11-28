@@ -159,7 +159,7 @@ fn e_stores_the_selected_tracked_file_encrypted_at_once() {
     fs::write(t.home.join(".note"), "just text\n").unwrap();
     t.dw_ok(&["track", ".note", "--apply"]);
     let mut tui = Tui::open(t);
-    tui.press('2');
+    tui.press('t');
     tui.app.files.selected = tui
         .app
         .files

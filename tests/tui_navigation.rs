@@ -193,7 +193,7 @@ fn crowd_status(tui: &mut Tui) {
 #[test]
 fn the_left_column_at_80x24_shows_its_counts_and_status_lines_whole() {
     let mut tui = Tui::open(edited());
-    tui.press('3');
+    tui.press('2');
     crowd_status(&mut tui);
     let rows = tui.rows(80, 24);
     let left = left_column(&rows, 28);
@@ -214,7 +214,7 @@ fn the_left_column_at_80x24_shows_its_counts_and_status_lines_whole() {
     );
 
     // The words do not fit in 26 columns: initials, every count whole.
-    let changes = panel_rows(&left, "[3] Changes");
+    let changes = panel_rows(&left, "[2] Changes");
     let got: Vec<&str> = changes[0].split_whitespace().collect();
     assert_eq!(got, ["L12", "S3", "I4", "C1"], "{}", left.join("\n"));
     // Conflicts first, then local, staged and incoming rows in one list.
@@ -262,7 +262,7 @@ fn long_diff() -> TestEnv {
 
 fn at_diff(w: u16, h: u16) -> Tui {
     let mut tui = Tui::open(long_diff());
-    tui.press('3');
+    tui.press('2');
     let s = tui.screen(w, h);
     assert!(!s.contains("last-line"), "the end is not visible yet:\n{s}");
     tui
@@ -332,7 +332,7 @@ fn the_scroll_position_resets_when_the_selection_changes() {
     t.dw_ok(&["track", ".b", "--apply"]);
     write(&t, ".b", "b2\n");
     let mut tui = Tui::open(t);
-    tui.press('3');
+    tui.press('2');
     tui.scroll(KeyCode::End, KeyModifiers::NONE, 80, 24);
     assert!(tui.app.main_scroll > 0);
     tui.press('j');
@@ -345,7 +345,7 @@ fn long_diff_lines_wrap_so_they_can_be_read_in_full() {
     let long: String = (0..40).map(|i| format!("word{i} ")).collect();
     write(&t, ".a", &format!("{long}END\n"));
     let mut tui = Tui::open(t);
-    tui.press('3');
+    tui.press('2');
     let s = tui.screen(80, 24);
     assert!(s.contains("word0") && s.contains("END"), "{s}");
 }
@@ -425,7 +425,7 @@ fn a_filter_in_changes_narrows_the_rows_by_path() {
         write(&t, n, "two\n");
     }
     let mut tui = Tui::open(t);
-    tui.press('3');
+    tui.press('2');
     assert_eq!(tui.app.change_rows().len(), 3);
     tui.press('/');
     tui.type_text("BET");
@@ -527,7 +527,7 @@ fn incoming_pair() -> TestEnv {
 
 fn at_incoming() -> Tui {
     let mut tui = Tui::open(incoming_pair());
-    tui.press('3');
+    tui.press('2');
     tui.press(']');
     tui.press(']');
     tui
@@ -571,7 +571,7 @@ fn the_apply_prompt_lists_the_files_and_marks_the_one_that_replaces_a_file() {
 #[test]
 fn empty_git_views_name_what_fills_them_and_the_key() {
     let mut tui = Tui::open(edited());
-    tui.press('4');
+    tui.press('3');
     tui.press(']');
     tui.press(']');
     tui.press(']');

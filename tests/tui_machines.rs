@@ -51,7 +51,7 @@ impl Tui {
         };
         tui.settle();
         // These tests start in Files; with tracked files the TUI opens on Changes.
-        tui.press('2');
+        tui.press('t');
         tui
     }
 
@@ -220,7 +220,7 @@ fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
             .contains("not tracked")
     );
 
-    tui.press('3');
+    tui.press('2');
     tui.press('m');
     let Some(Dialog::Assign(e)) = &tui.app.dialog else {
         panic!("the editor opens for the selected change");
@@ -260,7 +260,7 @@ fn files_show_assignment_badges_and_the_machines_panel_previews_a_machine() {
     assert!(line(".b").contains("[!srv]"), "{screen}");
     assert!(!line(".loose").contains('['), "{screen}");
 
-    tui.press('5');
+    tui.press('4');
     assert_eq!(tui.app.focus, Panel::Machines);
     let screen = tui.screen();
     assert!(
@@ -331,7 +331,7 @@ fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_variant() {
     );
 
     tui.select(".a");
-    tui.press('t');
+    tui.press('T');
     let Some(Dialog::Assign(e)) = &tui.app.dialog else {
         panic!("the picker is open")
     };
@@ -348,7 +348,7 @@ fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_variant() {
     let variants = tui.t.dw_ok(&["variant", "list"]);
     assert!(variants.contains("machine:alpha"), "{variants}");
     tui.select(".b");
-    tui.press('t');
+    tui.press('T');
     let Some(Dialog::Assign(e)) = &tui.app.dialog else {
         panic!("the picker is open")
     };

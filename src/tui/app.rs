@@ -40,16 +40,11 @@ pub enum Panel {
 }
 
 impl Panel {
-    /// The numbered panels of the left column.
-    pub const ALL: [Panel; 5] = [
-        Panel::Status,
-        Panel::Files,
-        Panel::Changes,
-        Panel::Git,
-        Panel::Machines,
-    ];
+    /// The numbered panels of the left column, numbered as lazygit's. Files is
+    /// not one: `t` opens it as the browser over the whole screen.
+    pub const ALL: [Panel; 4] = [Panel::Status, Panel::Changes, Panel::Git, Panel::Machines];
 
-    /// 1-5 for the numbered panels, 0 for Pending.
+    /// 1-4 for the numbered panels, 0 for Pending and the browser.
     pub fn number(self) -> usize {
         Self::ALL
             .iter()
@@ -724,7 +719,7 @@ pub struct App {
     status_again: bool,
     last_status: Option<std::time::Instant>,
     /// A key was pressed: the first status no longer picks the focused panel.
-    touched: bool,
+    pub(super) touched: bool,
 }
 
 impl App {
@@ -819,6 +814,22 @@ impl App {
             out.push(Panel::Pending);
         }
         out
+    }
+
+    /// `t`: the file browser over the whole screen, at the folder and entry
+    /// it showed last.
+    fn open_browser(&mut self) {
+        if self.focus == Panel::Files {
+            return;
+        }
+        self.focus = Panel::Files;
+        let keep = self.files.selected_entry().map(|e| e.name.clone());
+        self.reload_listing(keep);
+    }
+
+    fn close_browser(&mut self) {
+        self.range_anchor = None;
+        self.focus = Panel::Changes;
     }
 
     fn shift_focus(&mut self, by: isize) {
@@ -982,6 +993,20 @@ impl App {
             let entries = files::list_dir(&dir, &rules, cancel);
             Payload::Listing { dir, entries }
         });
+        // The parent column, unless the cache has it (it usually does).
+        if let Some(parent) = self.files.cwd.parent().map(std::path::Path::to_path_buf)
+            && self.files.cwd != self.files.root
+            && self.files.cached(&parent).is_none()
+        {
+            let rules = Arc::clone(&self.rules);
+            self.jobs.spawn("parent", move |cancel| {
+                let entries = files::list_dir(&parent, &rules, cancel);
+                Payload::Listing {
+                    dir: parent,
+                    entries,
+                }
+            });
+        }
     }
 
     fn request_preview(&mut self) {
@@ -1122,6 +1147,8 @@ impl App {
                 if dir == self.files.cwd {
                     self.files.set_listing(entries);
                     self.request_preview();
+                } else if let Ok(entries) = entries {
+                    self.files.remember(dir, entries);
                 }
             }
             Payload::Hide(r) => match r {
@@ -2174,6 +2201,7 @@ impl App {
             Act::NextPanel | Act::Right => self.shift_focus(1),
             Act::PrevPanel | Act::Left => self.shift_focus(-1),
             Act::Focus(p) if self.cycle().contains(&p) => self.focus = p,
+            Act::Browse => self.open_browser(),
             Act::Focus(Panel::Machines) => {
                 self.message = Some("Machines shows once a second machine is registered".into())
             }
@@ -3172,7 +3200,7 @@ impl App {
     /// made now, off the event loop.
     fn open_review(&mut self) {
         if self.pending.items.is_empty() {
-            return self.message = Some("No pending items · Space in Files tracks a file".into());
+            return self.message = Some("No pending items".into());
         }
         let items = self.pending.items.clone();
         let store = Arc::clone(&self.store);
@@ -3212,7 +3240,7 @@ impl App {
         });
     }
 
-    /// Space in Files: flip tracking of the selected entry, or of the `v` range.
+    /// Space in the browser: flip tracking of the selected entry, or of the `v` range.
     fn toggle_selection(&mut self) {
         let visible = self.files.visible();
         let (lo, hi) = self
@@ -3304,10 +3332,15 @@ impl App {
                 };
             }
             Act::CancelRange => {
-                if self.range_anchor.take().is_none() && !self.files.filter.is_empty() {
-                    self.set_filter(String::new());
+                if self.range_anchor.take().is_none() {
+                    if self.files.filter.is_empty() {
+                        self.close_browser();
+                    } else {
+                        self.set_filter(String::new());
+                    }
                 }
             }
+            Act::CloseBrowser => self.close_browser(),
             Act::Filter => self.start_filter(),
             Act::ShowHidden => {
                 self.files.toggle_hidden();
@@ -4193,19 +4226,28 @@ mod tests {
     #[test]
     fn panel_focus_keys() {
         let (mut a, _rx, _h) = app();
-        a.handle_key(key(KeyCode::Char('4')));
+        a.handle_key(key(KeyCode::Char('3')));
         assert_eq!(a.focus, Panel::Git);
         // One machine and no pending items: Machines and Pending stay off screen.
         a.handle_key(key(KeyCode::Tab));
         assert_eq!(a.focus, Panel::Status);
         a.handle_key(key(KeyCode::BackTab));
         assert_eq!(a.focus, Panel::Git);
-        a.handle_key(key(KeyCode::Char('5')));
+        a.handle_key(key(KeyCode::Char('4')));
         assert_eq!(a.focus, Panel::Git);
         a.handle_key(key(KeyCode::Char('0')));
         assert_eq!(a.focus, Panel::Git);
         a.handle_key(key(KeyCode::Char('h')));
         assert_eq!(a.focus, Panel::Changes);
+        // The browser is no panel: `t` opens it, Esc and `q` go back to Changes.
+        a.handle_key(key(KeyCode::Char('t')));
+        assert_eq!(a.focus, Panel::Files);
+        a.handle_key(key(KeyCode::Esc));
+        assert_eq!(a.focus, Panel::Changes);
+        a.handle_key(key(KeyCode::Char('t')));
+        a.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(a.focus, Panel::Changes);
+        assert!(!a.quit);
     }
 
     #[test]
@@ -4217,6 +4259,9 @@ mod tests {
         assert_eq!(a.focus, Panel::Files);
         a.handle_key(key(KeyCode::Esc));
         assert!(!a.show_help);
+        // Nothing tracked: it opened in the browser, where `q` goes back first.
+        a.handle_key(key(KeyCode::Char('q')));
+        assert!(!a.quit);
         a.handle_key(key(KeyCode::Char('q')));
         assert!(a.quit);
     }

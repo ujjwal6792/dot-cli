@@ -88,7 +88,7 @@ impl Tui {
     }
 
     fn select(&mut self, name: &str) {
-        self.press('2');
+        self.press('t');
         let i = self
             .app
             .files
@@ -304,7 +304,7 @@ fn unlocked_with_secret_in_a_command() -> Tui {
     tui.press_key(KeyCode::Enter);
     tui.press_key(KeyCode::Esc);
     // A commit whose message carries the value puts it in git's arguments.
-    tui.press('3');
+    tui.press('2');
     tui.press('c');
     tui.typed(&format!("note {VALUE}"));
     tui.press_key(KeyCode::Enter);
@@ -478,7 +478,7 @@ fn e_edits_the_selected_file_in_editor_and_the_change_appears() {
         fs::read_to_string(&log).unwrap().trim(),
         home.join(".a").display().to_string()
     );
-    tui.press('3');
+    tui.press('2');
     let rows: Vec<String> = tui
         .app
         .change_rows()
