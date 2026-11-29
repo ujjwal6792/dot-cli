@@ -20,7 +20,7 @@ use crate::pending::{Action, FileChange, Item, Preview};
 use crate::prefs::{self, Def, Place, Prefs, Problem, SETTINGS};
 use crate::store::Store;
 use crate::track::{Ctx, new_item};
-use crate::tui::actions::{Scope, table};
+use crate::tui::actions::{Key, Keymap, Scope, table};
 use crate::tui::keymap;
 
 /// The repository file holding the repository-wide settings.
@@ -300,6 +300,50 @@ pub fn unset_keys(store: &Store, key: &str, dry_run: bool) -> Result<Changed> {
         default: None,
         file: file_label(store),
     })
+}
+
+/// One action of the action table as the Settings screen lists it.
+#[derive(Debug, Clone)]
+pub struct KeyRow {
+    pub scope: Scope,
+    pub index: usize,
+    /// `keys.<scope>.<action>`, the name `dw settings set` takes.
+    pub key: String,
+    pub name: &'static str,
+    pub help: &'static str,
+    /// The keys in effect and the built-in ones.
+    pub keys: Vec<Key>,
+    pub default: Vec<Key>,
+}
+
+/// Every action of every scope with its keys in `map`.
+pub fn key_rows(map: &Keymap) -> Vec<KeyRow> {
+    Scope::ALL
+        .iter()
+        .flat_map(|&scope| {
+            table(scope)
+                .iter()
+                .enumerate()
+                .map(move |(index, built)| KeyRow {
+                    scope,
+                    index,
+                    key: format!("keys.{}.{}", scope.id(), built.name),
+                    name: built.name,
+                    help: built.help,
+                    keys: map.table(scope)[index].keys.to_vec(),
+                    default: built.keys.to_vec(),
+                })
+        })
+        .collect()
+}
+
+/// Bind one key to an action: the key replaces the action's keys. A key that
+/// cannot be written in the file, or would clash, is a usage error naming why;
+/// nothing is written then.
+pub fn bind_key(store: &Store, row: &KeyRow, key: Key) -> Result<Changed> {
+    let name = keymap::key_name(key)
+        .ok_or_else(|| DwError::usage(format!("{} cannot be bound", key.label())))?;
+    set_keys(store, &row.key, &name, false)
 }
 
 // ---- repository-wide settings ----------------------------------------------

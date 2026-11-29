@@ -6,13 +6,26 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use super::actions::{self, Keymap, Scope};
-use super::app::{App, Dialog, Load, Panel, Review, TABS};
+use super::app::{App, Dialog, Load, Panel, Review, ScreenMode, TABS};
+use super::theme::Palette;
 use crate::paths::tilde;
+use crate::prefs::Theme;
 use crate::source::TrackState;
 use crate::track::Outcome;
+
+thread_local! {
+    static PALETTE: Cell<Palette> = Cell::new(Palette::of(Theme::Dark));
+}
+
+/// The colours of the frame being drawn: set once per frame from the app, so
+/// drawing helpers need not carry it.
+pub fn pal() -> Palette {
+    PALETTE.get()
+}
 
 /// Below this size only the focused panel is shown.
 pub const NARROW_WIDTH: u16 = 60;
@@ -24,9 +37,9 @@ pub fn is_single_panel(area: Rect) -> bool {
 
 fn border(focused: bool) -> Style {
     if focused {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(pal().accent)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(pal().border)
     }
 }
 
@@ -80,7 +93,7 @@ fn git_list(
         return f.render_widget(
             Paragraph::new(empty.to_string())
                 .wrap(Wrap { trim: false })
-                .style(Style::default().fg(Color::DarkGray))
+                .style(Style::default().fg(pal().muted))
                 .block(block),
             area,
         );
@@ -209,13 +222,189 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
                 Line::from(format!("{}█", i.edit.shown(&i.text))),
                 Line::styled(
                     keys.trim_start().to_string(),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(pal().warning),
                 ),
             ])
             .block(Block::default().borders(Borders::ALL).title(prompt)),
             input,
         );
     }
+}
+
+/// `fit` a label to `width` columns, `…` at the cut.
+fn clip(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return format!("{text:<width$}");
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+/// Most problem lines the Settings screen shows; a last line counts the rest.
+const SETTINGS_PROBLEM_LINES: usize = 3;
+
+/// The Settings screen (`,`): the problems on top, every setting and key in
+/// groups, and the selected one's description, default and allowed values.
+fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
+    use super::app::{SettingRow, key_label};
+    let Some(s) = &app.settings else { return };
+    let width = usize::from(area.width);
+    let mut problems: Vec<String> = s
+        .problems
+        .iter()
+        .map(|p| clip(&format!("⚠ {p}"), width).trim_end().to_string())
+        .collect();
+    if problems.len() > SETTINGS_PROBLEM_LINES {
+        let more = problems.len() - (SETTINGS_PROBLEM_LINES - 1);
+        problems.truncate(SETTINGS_PROBLEM_LINES - 1);
+        problems.push(format!("  (and {more} more: dw doctor)"));
+    }
+    let [top, list_area, detail_area] = Layout::vertical([
+        Constraint::Length(problems.len() as u16),
+        Constraint::Min(5),
+        Constraint::Length(6),
+    ])
+    .areas(area);
+    f.render_widget(
+        Paragraph::new(problems.into_iter().map(Line::from).collect::<Vec<_>>())
+            .style(Style::default().fg(pal().warning)),
+        top,
+    );
+
+    let rows = s.rows();
+    let inner = usize::from(list_area.width.saturating_sub(2));
+    let label_w = 40.min(inner.saturating_sub(24));
+    let mut lines: Vec<Line> = Vec::new();
+    let mut selected_line = 0;
+    let mut group = None;
+    for (n, row) in rows.iter().enumerate() {
+        let g = s.group(*row);
+        if group != Some(g) {
+            group = Some(g);
+            lines.push(Line::styled(
+                clip(g.title(), inner).trim_end().to_string(),
+                Style::default()
+                    .fg(pal().accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        let (label, value, changed) = match *row {
+            SettingRow::Entry(i) => {
+                let e = &s.entries[i];
+                let changed = match e.place {
+                    crate::prefs::Place::Preference => {
+                        e.source == "preferences" && e.value.as_deref() != e.default
+                    }
+                    crate::prefs::Place::Repository => e.source == "repository",
+                };
+                (
+                    e.key.to_string(),
+                    e.value.clone().unwrap_or_else(|| "(not set)".into()),
+                    changed,
+                )
+            }
+            SettingRow::Key(i) => {
+                let k = &s.keys[i];
+                (key_label(k), key_text(&k.keys), k.keys != k.default)
+            }
+        };
+        let text = format!(
+            "{} {} {}",
+            if changed { '*' } else { ' ' },
+            clip(&label, label_w),
+            value
+        );
+        let text = clip(&text, inner).trim_end().to_string();
+        if n == s.selected {
+            selected_line = lines.len();
+            lines.push(Line::styled(
+                text,
+                Style::default().add_modifier(Modifier::REVERSED),
+            ));
+        } else {
+            lines.push(Line::from(text));
+        }
+    }
+    if rows.is_empty() {
+        lines.push(Line::from(
+            "No setting or key matches · Esc clears the filter",
+        ));
+    }
+    let room = usize::from(list_area.height.saturating_sub(2)).max(1);
+    let first = selected_line
+        .saturating_sub(room / 2)
+        .min(lines.len().saturating_sub(room));
+    let title = if s.filtering || !s.filter.is_empty() {
+        format!(
+            " Settings  /{}{} {}/{} ",
+            s.filter,
+            if s.filtering { "█" } else { "" },
+            rows.len(),
+            s.entries.len() + s.keys.len()
+        )
+    } else {
+        format!(" Settings  {} ", s.entries.len() + s.keys.len())
+    };
+    f.render_widget(
+        Paragraph::new(lines).scroll((first as u16, 0)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(border(true))
+                .title(title),
+        ),
+        list_area,
+    );
+
+    let (title, detail) = match s.selected_row() {
+        Some(SettingRow::Entry(i)) => {
+            let e = &s.entries[i];
+            (
+                format!(" {} ", e.key),
+                vec![
+                    Line::from(e.about.to_string()),
+                    Line::from(format!(
+                        "Default: {} · allowed: {}",
+                        e.default.unwrap_or("(not set)"),
+                        e.expected
+                    )),
+                    Line::from(format!(
+                        "Now: {} ({})",
+                        e.value.as_deref().unwrap_or("(not set)"),
+                        e.source
+                    )),
+                ],
+            )
+        }
+        Some(SettingRow::Key(i)) => {
+            let k = &s.keys[i];
+            (
+                format!(" {} ", k.key),
+                vec![
+                    Line::from(k.help.to_string()),
+                    Line::from(format!("Default: {}", key_text(&k.default))),
+                    Line::from(format!("Now: {}", key_text(&k.keys))),
+                ],
+            )
+        }
+        None => (" Settings ".to_string(), Vec::new()),
+    };
+    f.render_widget(
+        Paragraph::new(detail).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(border(false))
+                .title(title),
+        ),
+        detail_area,
+    );
+}
+
+/// Keys as help writes them: `j / ↓`.
+fn key_text(keys: &[super::actions::Key]) -> String {
+    keys.iter()
+        .map(|k| k.label())
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 /// The `@` log: a tab line, then the commands of this session or the
@@ -230,7 +419,7 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
         let style = if i == l.tab {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(pal().muted)
         };
         tabs.push(Span::styled(format!(" {name} "), style));
     }
@@ -245,7 +434,7 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
         if commands.lines.iter().any(|c| c.contains(" …")) {
             lines.push(Line::styled(
                 super::commands::ISOLATION_NOTE,
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(pal().muted),
             ));
         }
         lines.extend(commands.lines.iter().map(|c| Line::from(c.clone())));
@@ -381,7 +570,7 @@ fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
                     )
                     .trim_start()
                     .to_string(),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(pal().warning),
             ),
         ];
         f.render_widget(
@@ -415,18 +604,18 @@ fn draw_staging(f: &mut Frame, app: &App, area: Rect) {
     if let Some(why) = &view.readonly {
         lines.push(Line::styled(
             format!("read-only (masked): {why}"),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(pal().warning),
         ));
     }
     let skip = lines.len();
     for (i, row) in staging_rows(view).into_iter().enumerate() {
         let (text, color) = match row {
-            StagingRow::Header(h) => (view.hunks[h].header.clone(), Color::Cyan),
+            StagingRow::Header(h) => (view.hunks[h].header.clone(), pal().accent),
             StagingRow::Line(h, l) => {
                 let line = &view.hunks[h].lines[l];
                 let color = match line.tag {
-                    '+' => Color::Green,
-                    '-' => Color::Red,
+                    '+' => pal().added,
+                    '-' => pal().removed,
                     _ => Color::Reset,
                 };
                 (format!("{}{}", line.tag, line.text), color)
@@ -450,6 +639,7 @@ fn draw_staging(f: &mut Frame, app: &App, area: Rect) {
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
+    PALETTE.set(app.palette);
     if let Some(o) = &app.onboarding {
         return super::onboarding::draw(f, o, &app.keymap);
     }
@@ -472,7 +662,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(
             Paragraph::new(lines).style(
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(pal().warning)
                     .add_modifier(Modifier::BOLD),
             ),
             banner,
@@ -486,13 +676,21 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_conflict(f, app, body);
     } else if app.log.is_some() {
         draw_log(f, app, body);
+    } else if app.settings.is_some() {
+        draw_settings(f, app, body);
     } else if app.values.is_some() {
         draw_values(f, app, body);
-    } else if is_single_panel(area) {
+    } else if app.screen_mode == ScreenMode::Full {
+        draw_main(f, app, body);
+    } else if app.screen_mode == ScreenMode::Half || is_single_panel(area) {
         // The focused panel on top and the main view below it, so that a diff
         // can be read and scrolled in a small terminal.
         if body.height >= 9 {
-            let panel_rows = (body.height * 2 / 5).max(4);
+            let panel_rows = if app.screen_mode == ScreenMode::Half {
+                body.height / 2
+            } else {
+                (body.height * 2 / 5).max(4)
+            };
             let [top, main] =
                 Layout::vertical([Constraint::Length(panel_rows), Constraint::Min(4)]).areas(body);
             draw_panel(f, app, app.focus, top, true);
@@ -518,9 +716,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         None => app.keymap.footer(app.scope(), usize::from(area.width)),
     };
     let (text, style) = match &app.message {
-        Some(m) => (format!(" {m}"), Style::default().fg(Color::Yellow)),
-        None if app.actions_busy() => (" working…".to_string(), Style::default().fg(Color::Yellow)),
-        None => (hint, Style::default().fg(Color::DarkGray)),
+        Some(m) => (
+            fit_message(&format!(" {m}"), usize::from(area.width)),
+            Style::default().fg(pal().warning),
+        ),
+        None if app.actions_busy() => (" working…".to_string(), Style::default().fg(pal().warning)),
+        None => (hint, Style::default().fg(pal().muted)),
     };
     f.render_widget(Paragraph::new(text).style(style), footer);
     if app.show_help {
@@ -532,6 +733,25 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(d) = &app.dialog {
         draw_dialog(f, d, area, &app.unchecked, &app.keymap);
     }
+}
+
+/// A message cut to `width` columns with `…`; a closing `(and N more: dw
+/// doctor)` is kept whole and the text before it is what gives way.
+fn fit_message(text: &str, width: usize) -> String {
+    let len = |t: &str| t.chars().count();
+    if len(text) <= width {
+        return text.to_string();
+    }
+    if let Some(at) = text.rfind(" (and ").filter(|_| text.ends_with(')')) {
+        let (head, tail) = text.split_at(at);
+        if len(tail) + 8 <= width {
+            let room = width - len(tail);
+            let kept: String = head.chars().take(room.saturating_sub(1)).collect();
+            return format!("{}…{tail}", kept.trim_end());
+        }
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// The backup summary when it is a warning (spec §10 "Backup banner").
@@ -592,7 +812,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
         Panel::Changes => draw_changes(f, app, block, area, expanded),
         Panel::Machines => draw_machines(f, app, block, area, expanded),
         Panel::Git => {
-            let yellow = Style::default().fg(Color::Yellow);
+            let yellow = Style::default().fg(pal().warning);
             if app.git_tab != 0 {
                 let (empty, rows): (&str, Vec<String>) = if app.git_tab == 2 {
                     (
@@ -646,7 +866,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
                 let highlight = if app.commit_level == 1 {
                     yellow
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(pal().muted)
                 };
                 return git_list(
                     f,
@@ -720,7 +940,7 @@ fn draw_machines(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect
                 text.push_str(" (retired)");
             }
             let style = if m.retired {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(pal().muted)
             } else {
                 Style::default()
             };
@@ -765,9 +985,9 @@ fn variant_badge(app: &App, rel: &str) -> Option<Span<'static>> {
     };
     let v = s.variants.iter().find(|v| v.path == rel)?;
     let (text, colour) = if v.clash.is_some() {
-        (format!(" ◆{}!", v.targets.len() + 1), Color::Red)
+        (format!(" ◆{}!", v.targets.len() + 1), pal().error)
     } else {
-        (format!(" ◆{}", v.targets.len() + 1), Color::Magenta)
+        (format!(" ◆{}", v.targets.len() + 1), pal().note)
     };
     Some(Span::styled(text, Style::default().fg(colour)))
 }
@@ -845,7 +1065,7 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             width,
         )
         .into_iter()
-        .map(|l| Line::styled(l, Style::default().fg(Color::Red)))
+        .map(|l| Line::styled(l, Style::default().fg(pal().error)))
         .collect(),
         Load::Ready(s) => {
             let machine = match &s.machine {
@@ -900,9 +1120,9 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 && let Some(summary) = &b.summary
             {
                 let colour = if b.warning {
-                    Color::Yellow
+                    pal().warning
                 } else {
-                    Color::DarkGray
+                    pal().muted
                 };
                 let text = format!("backup: {summary}");
                 lines.extend(
@@ -924,7 +1144,7 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 /// fit, else the active tab's name and the others' initials, else initials.
 fn tab_bar(counts: [usize; 4], active: usize, width: usize) -> Vec<Span<'static>> {
     let on = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    let off = Style::default().fg(Color::DarkGray);
+    let off = Style::default().fg(pal().muted);
     let build = |full: &dyn Fn(usize) -> bool, pad: &str| -> Vec<Span<'static>> {
         TABS.iter()
             .enumerate()
@@ -973,10 +1193,10 @@ fn filter_line(
     let room = width.saturating_sub(count.chars().count() + 2);
     let skip = text.chars().count().saturating_sub(room);
     let tail: String = text.chars().skip(skip).collect();
-    let yellow = Style::default().fg(Color::Yellow);
+    let yellow = Style::default().fg(pal().warning);
     Line::from(vec![
         Span::styled(format!("/{tail}{}", if editing { "█" } else { "" }), yellow),
-        Span::styled(count, Style::default().fg(Color::DarkGray)),
+        Span::styled(count, Style::default().fg(pal().muted)),
     ])
 }
 
@@ -1016,10 +1236,10 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         .iter()
         .map(|c| {
             let (mark, colour) = match (c.state, c.kind) {
-                (_, "deleted" | "removed") => ("-", Color::Red),
-                (_, "new") => ("+", Color::Green),
-                (_, "repo") => ("#", Color::Blue),
-                _ => ("~", Color::Yellow),
+                (_, "deleted" | "removed") => ("-", pal().removed),
+                (_, "new") => ("+", pal().added),
+                (_, "repo") => ("#", pal().folder),
+                _ => ("~", pal().warning),
             };
             let name = if c.kind == "repo" {
                 format!("{} (repository)", c.path)
@@ -1047,7 +1267,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         return f.render_widget(
             Paragraph::new(msg)
                 .wrap(Wrap { trim: false })
-                .style(Style::default().fg(Color::DarkGray)),
+                .style(Style::default().fg(pal().muted)),
             body,
         );
     }
@@ -1076,7 +1296,7 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
     if let Some(e) = &app.files.error {
         return f.render_widget(
             Paragraph::new(e.clone())
-                .style(Style::default().fg(Color::Red))
+                .style(Style::default().fg(pal().error))
                 .wrap(Wrap { trim: true })
                 .block(block),
             area,
@@ -1094,8 +1314,8 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
             let rel = app.files.rel_of(e);
             let (marker, marker_style) = marker_for(app, e, &rel);
             let pending = match marks.get(&rel) {
-                Some(&"track") => Span::styled("+", Style::default().fg(Color::Yellow)),
-                Some(_) => Span::styled("-", Style::default().fg(Color::Yellow)),
+                Some(&"track") => Span::styled("+", Style::default().fg(pal().warning)),
+                Some(_) => Span::styled("-", Style::default().fg(pal().warning)),
                 None => Span::raw(" "),
             };
             let mut name = e.display();
@@ -1106,10 +1326,10 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
             }
             let mut style = Style::default();
             if e.is_dir {
-                style = style.fg(Color::Blue).add_modifier(Modifier::BOLD);
+                style = style.fg(pal().folder).add_modifier(Modifier::BOLD);
             }
             if e.hidden {
-                style = style.fg(Color::DarkGray).add_modifier(Modifier::DIM);
+                style = style.fg(pal().muted).add_modifier(Modifier::DIM);
             }
             let mut spans = vec![
                 Span::styled(marker, marker_style),
@@ -1120,7 +1340,7 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
             if let Some(a) = assignments.as_ref().and_then(|a| a.get(&rel)) {
                 spans.push(Span::styled(
                     format!(" {}", assignment_badge(a)),
-                    Style::default().fg(Color::Cyan),
+                    Style::default().fg(pal().accent),
                 ));
             }
             if let Some(b) = variant_badge(app, &rel) {
@@ -1128,7 +1348,7 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
             }
             let item = ListItem::new(Line::from(spans));
             if range.is_some_and(|(lo, hi)| (lo..=hi).contains(&row)) {
-                item.style(Style::default().bg(Color::DarkGray))
+                item.style(Style::default().bg(pal().selected))
             } else {
                 item
             }
@@ -1164,7 +1384,7 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
         return f.render_widget(
             Paragraph::new(msg)
                 .wrap(Wrap { trim: false })
-                .style(Style::default().fg(Color::DarkGray)),
+                .style(Style::default().fg(pal().muted)),
             body,
         );
     }
@@ -1178,10 +1398,10 @@ fn marker_for(app: &App, e: &super::files::Entry, rel: &str) -> (&'static str, S
         return (" ", Style::default());
     }
     match app.tracked.state_of(rel, e.is_dir) {
-        TrackState::Tracked => ("✓", Style::default().fg(Color::Green)),
-        TrackState::TrackedFolder => ("▣", Style::default().fg(Color::Green)),
-        TrackState::ContainsTracked => ("◇", Style::default().fg(Color::Green)),
-        TrackState::New => ("?", Style::default().fg(Color::Magenta)),
+        TrackState::Tracked => ("✓", Style::default().fg(pal().added)),
+        TrackState::TrackedFolder => ("▣", Style::default().fg(pal().added)),
+        TrackState::ContainsTracked => ("◇", Style::default().fg(pal().added)),
+        TrackState::New => ("?", Style::default().fg(pal().note)),
         TrackState::Untracked => (" ", Style::default()),
     }
 }
@@ -1313,7 +1533,7 @@ fn draw_scrolled(
         block.title_bottom(
             Line::styled(
                 format!(" {}–{last}/{total} ", scroll + 1),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(pal().muted),
             )
             .right_aligned(),
         )
@@ -1341,10 +1561,16 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
         (Panel::Status, _, _) => " Status ".to_string(),
         _ => " Main ".to_string(),
     };
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(border(false))
         .title(title);
+    if app.screen_mode != ScreenMode::Normal {
+        block = block.title_bottom(format!(
+            " {} · + bigger _ smaller ",
+            app.screen_mode.title()
+        ));
+    }
     if app.focus == Panel::Git && app.git_tab != 0 {
         let text = match app.git_tab {
             1 => app.branches.get(app.git_selected).map_or(
@@ -1450,7 +1676,7 @@ fn draw_pending_list(f: &mut Frame, app: &mut App, block: Block<'static>, area: 
         return f.render_widget(
             Paragraph::new("No pending items · Space in Files tracks a file")
                 .wrap(Wrap { trim: false })
-                .style(Style::default().fg(Color::DarkGray))
+                .style(Style::default().fg(pal().muted))
                 .block(block),
             area,
         );
@@ -1489,7 +1715,7 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     let inner = usize::from(area.width.saturating_sub(4).min(90).saturating_sub(2)).max(8);
     let budget = usize::from(area.height.saturating_sub(4));
     let fit = |t: String| -> String { t.chars().take(inner).collect() };
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = Style::default().fg(pal().muted);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let checked = |i: &crate::pending::Item| i.id.is_some_and(|id| !unchecked.contains(&id));
     let ticked = r.items.iter().filter(|i| checked(i)).count();
@@ -1596,9 +1822,9 @@ fn draw_dialog(
             let mut l = Vec::new();
             for r in results {
                 let (tag, colour) = match r.status {
-                    Outcome::Applied => ("applied", Color::Green),
-                    Outcome::Stale => ("stale  ", Color::Yellow),
-                    Outcome::Failed => ("failed ", Color::Red),
+                    Outcome::Applied => ("applied", pal().added),
+                    Outcome::Stale => ("stale  ", pal().warning),
+                    Outcome::Failed => ("failed ", pal().error),
                 };
                 l.push(Line::from(vec![
                     Span::styled(tag, Style::default().fg(colour)),
@@ -1611,7 +1837,7 @@ fn draw_dialog(
                 if let Some(m) = &r.message {
                     l.push(Line::styled(
                         format!("    {m}"),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(pal().muted),
                     ));
                 }
             }
@@ -1634,7 +1860,7 @@ fn draw_dialog(
                 .collect();
             if let Some(last) = l.last_mut() {
                 last.spans
-                    .push(Span::styled("█", Style::default().fg(Color::Yellow)));
+                    .push(Span::styled("█", Style::default().fg(pal().warning)));
             }
             l.push(Line::from(""));
             (
@@ -1663,7 +1889,7 @@ fn draw_dialog(
             if !replaced.is_empty() {
                 l.push(Line::styled(
                     "! replaces an existing file dotwarden never wrote here",
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(pal().warning),
                 ));
             }
             // The files that replace something come first; the keys line stays visible.
@@ -1681,7 +1907,7 @@ fn draw_dialog(
             let shown = if hidden > 0 { room - 1 } else { rows.len() };
             for (replaces, path) in rows.iter().take(shown) {
                 l.push(if *replaces {
-                    Line::styled(format!("! ~/{path}"), Style::default().fg(Color::Yellow))
+                    Line::styled(format!("! ~/{path}"), Style::default().fg(pal().warning))
                 } else {
                     Line::from(format!("  ~/{path}"))
                 });
@@ -1767,14 +1993,14 @@ fn draw_dialog(
             for (i, r) in e.rows.iter().enumerate() {
                 if r.group != group {
                     group = r.group;
-                    body.push(Line::styled(group, Style::default().fg(Color::Blue)));
+                    body.push(Line::styled(group, Style::default().fg(pal().folder)));
                 }
                 let (mark, colour) = match r.state {
                     _ if e.variant => ("      ", Color::Reset),
-                    crate::assign::Tri::None => ("[ ] —  ", Color::DarkGray),
-                    crate::assign::Tri::Include => ("[+] incl", Color::Green),
-                    crate::assign::Tri::Exclude => ("[x] excl", Color::Red),
-                    crate::assign::Tri::Mixed => ("[~] mixed", Color::Yellow),
+                    crate::assign::Tri::None => ("[ ] —  ", pal().muted),
+                    crate::assign::Tri::Include => ("[+] incl", pal().added),
+                    crate::assign::Tri::Exclude => ("[x] excl", pal().removed),
+                    crate::assign::Tri::Mixed => ("[~] mixed", pal().warning),
                 };
                 let value = r.target.split_once(':').map_or("", |(_, v)| v);
                 let mut style = Style::default().fg(colour);
@@ -1844,7 +2070,7 @@ fn draw_dialog(
                     } else {
                         "Replaces every occurrence of the value in the file."
                     },
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(pal().muted),
                 ));
                 l.push(Line::from(format!(
                     "/{}█ {}/{}",
@@ -1872,6 +2098,80 @@ fn draw_dialog(
             l.push(Line::from(""));
             (title, l)
         }
+        Dialog::SettingPick {
+            key,
+            choices,
+            cursor,
+        } => {
+            let mut l = vec![Line::from(format!("Set {key} to:"))];
+            for (i, c) in choices.iter().enumerate() {
+                let style = if i == *cursor {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default()
+                };
+                l.push(Line::styled(format!("  {c}"), style));
+            }
+            l.push(Line::from(""));
+            (format!(" Set {key} "), l)
+        }
+        Dialog::SettingInput { key, text, error } => {
+            let expected = crate::prefs::def(key).map_or(String::new(), crate::prefs::expected);
+            let mut l = vec![
+                Line::from(format!("Allowed: {expected}")),
+                Line::from(format!("{key}: {text}█")),
+            ];
+            if let Some(e) = error {
+                l.push(Line::styled(e.clone(), Style::default().fg(pal().error)));
+            }
+            l.push(Line::from(""));
+            (format!(" Set {key} "), l)
+        }
+        Dialog::SettingConfirm(item) => {
+            let mut l: Vec<Line> = item
+                .preview
+                .data
+                .iter()
+                .chain(&item.preview.notes)
+                .map(|t| Line::from(t.clone()))
+                .collect();
+            l.push(Line::from(""));
+            l.push(Line::from("Add it to the pending list?"));
+            (format!(" {} ", item.summary), l)
+        }
+        Dialog::KeyCapture {
+            scope,
+            index,
+            error,
+        } => {
+            let action = &keymap.table(*scope)[*index];
+            let now = action
+                .keys
+                .iter()
+                .map(|k| k.label())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let mut l = vec![
+                Line::from(format!(
+                    "Press the new key for {} in {}.",
+                    action.name,
+                    scope.title()
+                )),
+                Line::from(format!("Now: {now}; the new key replaces it.")),
+                Line::styled(
+                    "Esc keeps the current key, so Esc and Ctrl-C cannot be bound here.",
+                    Style::default().fg(pal().muted),
+                ),
+            ];
+            if let Some(e) = error {
+                l.push(Line::styled(
+                    format!("{e}; nothing was changed"),
+                    Style::default().fg(pal().error),
+                ));
+            }
+            l.push(Line::from(""));
+            (format!(" New key for {} ", action.name), l)
+        }
         Dialog::ConfirmDiscard(paths) => (
             format!(
                 " Discard {} ",
@@ -1898,7 +2198,7 @@ fn draw_dialog(
     let mut lines = lines;
     lines.push(Line::styled(
         dialog_keys(dialog, w, keymap),
-        Style::default().fg(Color::Yellow),
+        Style::default().fg(pal().warning),
     ));
     let inner = usize::from(w.saturating_sub(2).max(1));
     let rows = lines.iter().map(|l| wrapped_rows(l, inner)).sum::<usize>();
@@ -1985,7 +2285,7 @@ pub fn help_lines(keymap: &Keymap, first: Scope, width: usize) -> Vec<Line<'stat
         out.push(Line::styled(
             title,
             Style::default()
-                .fg(Color::Cyan)
+                .fg(pal().accent)
                 .add_modifier(Modifier::BOLD),
         ));
         for (keys, text) in rows {
@@ -2019,7 +2319,7 @@ pub fn help_lines(keymap: &Keymap, first: Scope, width: usize) -> Vec<Line<'stat
 
 fn help_row(keys: &str, text: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(keys.to_string(), Style::default().fg(Color::Yellow)),
+        Span::styled(keys.to_string(), Style::default().fg(pal().warning)),
         Span::raw(text.to_string()),
     ])
 }

@@ -5,7 +5,9 @@ use ratatui::style::Color;
 
 use crate::prefs::{Colour, Prefs, Theme};
 
-/// The colour of every role the TUI draws with.
+/// The colour of every role the TUI draws with. `folder` and `note` are not
+/// roles of `[theme.colors]`: they follow the theme (directories and the
+/// repository marker, untracked files and variant badges).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub accent: Color,
@@ -16,30 +18,40 @@ pub struct Palette {
     pub warning: Color,
     pub error: Color,
     pub muted: Color,
+    pub folder: Color,
+    pub note: Color,
 }
 
 impl Palette {
+    /// `dark` is the colours the TUI always drew: the terminal's own 16, which
+    /// suit a dark background. `terminal` differs only where it must not guess
+    /// (selection is blue, errors bright red). `light` is made of RGB colours
+    /// that read on a light background.
     pub fn of(theme: Theme) -> Self {
         match theme {
             Theme::Dark => Self {
-                accent: Color::Rgb(0x56, 0xb6, 0xc2),
-                border: Color::Rgb(0x5c, 0x63, 0x70),
-                selected: Color::Rgb(0x3e, 0x44, 0x51),
-                added: Color::Rgb(0x98, 0xc3, 0x79),
-                removed: Color::Rgb(0xe0, 0x6c, 0x75),
-                warning: Color::Rgb(0xe5, 0xc0, 0x7b),
-                error: Color::Rgb(0xff, 0x5f, 0x5f),
-                muted: Color::Rgb(0x7f, 0x84, 0x8e),
+                accent: Color::Cyan,
+                border: Color::DarkGray,
+                selected: Color::DarkGray,
+                added: Color::Green,
+                removed: Color::Red,
+                warning: Color::Yellow,
+                error: Color::Red,
+                muted: Color::DarkGray,
+                folder: Color::Blue,
+                note: Color::Magenta,
             },
             Theme::Light => Self {
                 accent: Color::Rgb(0x01, 0x84, 0xbc),
-                border: Color::Rgb(0xa0, 0xa1, 0xa7),
+                border: Color::Rgb(0x80, 0x82, 0x8a),
                 selected: Color::Rgb(0xd0, 0xd8, 0xe8),
-                added: Color::Rgb(0x50, 0xa1, 0x4f),
+                added: Color::Rgb(0x2e, 0x7d, 0x32),
                 removed: Color::Rgb(0xca, 0x12, 0x43),
                 warning: Color::Rgb(0x98, 0x68, 0x01),
-                error: Color::Rgb(0xe4, 0x56, 0x49),
+                error: Color::Rgb(0xb7, 0x1c, 0x1c),
                 muted: Color::Rgb(0x69, 0x6c, 0x77),
+                folder: Color::Rgb(0x40, 0x78, 0xf2),
+                note: Color::Rgb(0xa6, 0x26, 0xa4),
             },
             Theme::Terminal => Self {
                 accent: Color::Cyan,
@@ -50,6 +62,8 @@ impl Palette {
                 warning: Color::Yellow,
                 error: Color::LightRed,
                 muted: Color::DarkGray,
+                folder: Color::Blue,
+                note: Color::Magenta,
             },
         }
     }

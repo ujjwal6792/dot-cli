@@ -9,6 +9,10 @@ use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 
+mod settings_screen;
+
+pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
+
 use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
@@ -97,6 +101,8 @@ pub struct BulkEntry {
 #[derive(Debug, Clone)]
 pub enum ActionReq {
     Git(GitOp, String),
+    /// A planned item the human confirmed: add it to the pending list.
+    AddItem(Box<Item>),
     /// Space: flip the tracked state of these HOME paths (absolute).
     Toggle(Vec<std::path::PathBuf>),
     /// `a` / `A` in Files. Decided when it runs, from the pending list and the
@@ -428,6 +434,38 @@ pub struct Handoff {
     pub command: std::process::Command,
     /// The conflict merge being edited; `None` for `e` on a file.
     pub session: Option<crate::conflicts::EditSession>,
+    /// `G`: lazygit, not an editor.
+    pub lazygit: bool,
+}
+
+/// `+` and `_` (spec §10, §12): how much of the screen the main view takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScreenMode {
+    /// The panels beside the main view.
+    #[default]
+    Normal,
+    /// The focused panel above the main view, each half of the screen.
+    Half,
+    /// The main view alone.
+    Full,
+}
+
+impl ScreenMode {
+    pub const ALL: [ScreenMode; 3] = [ScreenMode::Normal, ScreenMode::Half, ScreenMode::Full];
+
+    /// The mode `by` steps on, wrapping around.
+    pub fn shifted(self, by: isize) -> Self {
+        let at = Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as isize;
+        Self::ALL[(at + by).rem_euclid(3) as usize]
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ScreenMode::Normal => "normal",
+            ScreenMode::Half => "half",
+            ScreenMode::Full => "full screen",
+        }
+    }
 }
 
 /// What a [`Picker`] picks for.
@@ -609,6 +647,27 @@ pub enum Dialog {
         text: String,
         scroll: u16,
     },
+    /// Settings: a value out of a fixed set (a theme, true or false).
+    SettingPick {
+        key: &'static str,
+        choices: Vec<String>,
+        cursor: usize,
+    },
+    /// Settings: a number or text, refused with the CLI's message when invalid.
+    SettingInput {
+        key: &'static str,
+        text: String,
+        error: Option<String>,
+    },
+    /// Settings: the preview of a repository-wide change; y adds it as a
+    /// pending item.
+    SettingConfirm(Box<Item>),
+    /// Settings: the next key pressed becomes the action's key.
+    KeyCapture {
+        scope: Scope,
+        index: usize,
+        error: Option<String>,
+    },
 }
 
 impl Dialog {
@@ -637,6 +696,10 @@ impl Dialog {
                 PickFor::Wire(_) => Scope::WirePath,
             },
             Dialog::Details { .. } => Scope::Details,
+            Dialog::SettingPick { .. } => Scope::SettingPick,
+            Dialog::SettingInput { .. } => Scope::SettingInput,
+            Dialog::SettingConfirm(_) => Scope::SettingConfirm,
+            Dialog::KeyCapture { .. } => Scope::KeyCapture,
         }
     }
 }
@@ -722,6 +785,10 @@ pub struct App {
     pub machines_selected: usize,
     /// The Values screen, open while `Some`.
     pub values: Option<ValuesScreen>,
+    /// The Settings screen, open while `Some`.
+    pub settings: Option<SettingsScreen>,
+    /// `+` / `_`: how much of the screen the main view takes.
+    pub screen_mode: ScreenMode,
     /// The Conflicts screen, open while `Some`.
     pub conflict: Option<ConflictScreen>,
     /// The `@` log, open while `Some`.
@@ -741,7 +808,7 @@ pub struct App {
     pub prefs: crate::prefs::Prefs,
     /// The action table with the preferences' remaps.
     pub keymap: actions::Keymap,
-    /// The theme's colours with the preferences' overrides (not drawn with yet).
+    /// The theme's colours with the preferences' overrides.
     pub palette: super::theme::Palette,
     /// Change marker of the preferences file last loaded.
     prefs_stamp: crate::prefs::Stamp,
@@ -793,6 +860,8 @@ impl App {
             diff: Load::Ready(ratatui::text::Text::default()),
             registry: None,
             values: None,
+            settings: None,
+            screen_mode: ScreenMode::Normal,
             conflict: None,
             log: None,
             commands: Arc::new(Mutex::new(super::commands::CommandLog::new())),
@@ -868,6 +937,7 @@ impl App {
         self.palette = super::theme::Palette::from_prefs(&prefs);
         self.prefs = prefs;
         self.keymap = keymap;
+        self.reload_settings();
     }
 
     /// Actions queued or running.
@@ -1162,6 +1232,11 @@ impl App {
                     self.tracked = Arc::new(*t);
                 }
             }
+            Payload::Settings(r) => match r {
+                Ok(view) => self.settings_loaded(*view),
+                Err(e) => self.message = Some(e),
+            },
+            Payload::SettingPlan(r) => self.setting_planned(r),
             Payload::Values(r) => match r {
                 Ok(view) => {
                     if let Some(v) = &mut self.values {
@@ -1664,6 +1739,10 @@ impl App {
                 };
                 self.dialog = Some(Dialog::Details { text, scroll });
             }
+            d @ (Dialog::SettingPick { .. }
+            | Dialog::SettingInput { .. }
+            | Dialog::SettingConfirm(_)
+            | Dialog::KeyCapture { .. }) => return self.setting_dialog_act(d, act),
             Dialog::Result(results) => match act {
                 Act::Close => {}
                 _ => {
@@ -1684,12 +1763,19 @@ impl App {
         {
             return;
         }
+        if self.dialog.is_none() && self.settings_type(c) {
+            return;
+        }
         if self.filtering && self.dialog.is_none() {
             let mut text = self.filter_text();
             text.push(c);
             return self.set_filter(text);
         }
         match (&mut self.dialog, &mut self.values) {
+            (Some(Dialog::SettingInput { text, error, .. }), _) => {
+                text.push(c);
+                *error = None;
+            }
             (Some(Dialog::Commit(b)), _) => b.text.push(c),
             (Some(Dialog::SyncUnlock { text, .. }), _) => text.push(c),
             (Some(Dialog::GitCreate(name)), _) => name.push(c),
@@ -2056,6 +2142,7 @@ impl App {
             Some((scope, act)) => {
                 self.act(scope, act);
             }
+            None if self.scope() == Scope::KeyCapture => self.capture_key(key),
             None => self.type_char(key),
         }
     }
@@ -2098,6 +2185,13 @@ impl App {
         }
         if self.log.is_some() {
             return Scope::Log;
+        }
+        if let Some(s) = &self.settings {
+            return if s.filtering {
+                Scope::SettingsFilter
+            } else {
+                Scope::Settings
+            };
         }
         if let Some(v) = &self.values {
             return if v.input.is_some() {
@@ -2144,6 +2238,8 @@ impl App {
             Scope::Branches | Scope::Remotes | Scope::Stash => self.git_list_act(act),
             Scope::Machines => self.machines_act(act),
             Scope::Pending => self.pending_act(act),
+            Scope::Settings => self.settings_act(act),
+            Scope::SettingsFilter => self.settings_filter_act(act),
             Scope::Values => self.values_act(act),
             Scope::ValueInput => self.value_input_act(act),
             Scope::Conflict | Scope::ConflictConfirm => self.conflict_act(act),
@@ -2189,6 +2285,10 @@ impl App {
                 self.values = Some(ValuesScreen::default());
                 self.reload_values();
             }
+            Act::Settings => self.open_settings(),
+            Act::Lazygit => self.open_lazygit(),
+            Act::NextMode => self.screen_mode = self.screen_mode.shifted(1),
+            Act::PrevMode => self.screen_mode = self.screen_mode.shifted(-1),
             Act::Log => {
                 self.log = Some(LogScreen {
                     tab: 0,
@@ -2558,6 +2658,38 @@ impl App {
         });
     }
 
+    /// `G`: hand the terminal to lazygit opened on the repository.
+    fn open_lazygit(&mut self) {
+        if !self.store.is_initialised() {
+            self.message = Some("there is no repository yet to open lazygit on".into());
+            return;
+        }
+        match super::ext::lazygit(&self.store) {
+            Some(command) => {
+                self.handoff = Some(Handoff {
+                    command,
+                    session: None,
+                    lazygit: true,
+                })
+            }
+            None => self.message = Some(format!("{} was not found on PATH", super::ext::LAZYGIT)),
+        }
+    }
+
+    /// lazygit returned: the user may have committed, so every panel is read again.
+    pub fn finish_lazygit(&mut self, status: Result<std::process::ExitStatus, String>) {
+        match status {
+            Err(e) => self.message = Some(format!("could not start lazygit: {e}")),
+            Ok(s) if !s.success() => self.message = Some(format!("lazygit exited with {s}")),
+            Ok(_) => {}
+        }
+        self.refresh_tracking();
+        self.refresh_hide();
+        self.refresh_status();
+        self.reload_listing(None);
+        self.refresh_commits();
+    }
+
     /// The editor returned: its merge file becomes the result awaiting y/n;
     /// after `e` on a file the changes and the preview are read again.
     pub fn finish_handoff(
@@ -2784,6 +2916,7 @@ impl App {
                         self.handoff = Some(Handoff {
                             command,
                             session: Some(session),
+                            lazygit: false,
                         });
                     }
                     Err(e) => self.message = Some(format!("{e:#}")),
@@ -3057,6 +3190,7 @@ impl App {
                 self.handoff = Some(Handoff {
                     command: super::ext::editor(&self.store, &abs),
                     session: None,
+                    lazygit: false,
                 })
             }
             Act::OpenFile => self.request_action(ActionReq::OpenFile(abs)),
@@ -4027,6 +4161,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 )?,
             )
         }
+        ActionReq::AddItem(item) => add_item(store, *item),
         ActionReq::OpenFile(path) => Ok(report(super::ext::open(store, &path)?)),
         ActionReq::CopyPath(text) => Ok(report(super::ext::copy(store, &text)?)),
         ActionReq::Value {
@@ -4408,6 +4543,42 @@ mod tests {
                 };
                 Some(Dialog::Pick(Picker::new(what, Vec::new())))
             }
+            Scope::Settings | Scope::SettingsFilter => {
+                a.settings = Some(SettingsScreen {
+                    filtering: scope == Scope::SettingsFilter,
+                    ..SettingsScreen::default()
+                });
+                None
+            }
+            Scope::SettingPick => Some(Dialog::SettingPick {
+                key: "theme",
+                choices: vec!["dark".into(), "light".into()],
+                cursor: 0,
+            }),
+            Scope::SettingInput => Some(Dialog::SettingInput {
+                key: "fetch_interval_minutes",
+                text: "5".into(),
+                error: None,
+            }),
+            Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
+                id: None,
+                action: crate::pending::Action::SettingSet {
+                    key: "default_branch=main".into(),
+                    name: "default_branch".into(),
+                    value: Some("main".into()),
+                },
+                requester: "human".into(),
+                created: String::new(),
+                summary: "Set default_branch to main (repository-wide)".into(),
+                preview: crate::pending::Preview::default(),
+                guard: Default::default(),
+                import: None,
+            }))),
+            Scope::KeyCapture => Some(Dialog::KeyCapture {
+                scope: Scope::Files,
+                index: 0,
+                error: None,
+            }),
             Scope::OnboardMenu
             | Scope::OnboardInput
             | Scope::OnboardGh

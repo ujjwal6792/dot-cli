@@ -36,6 +36,8 @@ pub const KEY_CONFLICT: &str = "conflict";
 pub const KEY_STAGING: &str = "staging";
 pub const KEY_LOG: &str = "log";
 pub const KEY_ONBOARD: &str = "onboard";
+pub const KEY_SETTINGS: &str = "settings";
+pub const KEY_SETTING_PLAN: &str = "setting-plan";
 
 /// The Values screen's data, read off the event loop.
 #[derive(Debug, Default)]
@@ -43,6 +45,13 @@ pub struct ValuesView {
     pub rows: Vec<crate::values::Row>,
     /// Decrypted secrets; empty while the vault is locked.
     pub reveal: std::collections::BTreeMap<String, crate::values::Reveal>,
+}
+
+/// The Settings screen's data, read off the event loop.
+#[derive(Debug, Default)]
+pub struct SettingsView {
+    pub entries: Vec<crate::settings::Entry>,
+    pub problems: Vec<crate::prefs::Problem>,
 }
 
 /// One conflicting hunk as the Conflicts screen shows it: secret values hidden.
@@ -129,6 +138,9 @@ pub enum Payload {
     Fetch(Result<Option<String>, String>),
     Registry(Result<Box<RegistryView>, String>),
     Values(Result<Box<ValuesView>, String>),
+    Settings(Result<Box<SettingsView>, String>),
+    /// The pending item a repository-wide setting change would add.
+    SettingPlan(Result<Box<crate::pending::Item>, String>),
     Conflict {
         path: String,
         data: Result<Box<ConflictData>, String>,

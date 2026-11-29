@@ -221,7 +221,7 @@ pub const SETTINGS: &[Def] = &[
         "chezmoi.umask",
         Ty::Umask,
         false,
-        "File mode mask chezmoi writes files with (three octal digits, e.g. 022)",
+        "File mode mask applied files are written with (three octal digits, e.g. 022)",
     ),
 ];
 

@@ -87,6 +87,41 @@ pub fn parse_key(s: &str) -> Option<Key> {
     Some(plain(code))
 }
 
+/// The name of a key in preferences, the inverse of [`parse_key`]; `None` for
+/// a key the file cannot name.
+pub fn key_name(k: Key) -> Option<String> {
+    let base = match k.code {
+        KeyCode::Char(' ') => "space".to_string(),
+        KeyCode::Char(c) if !c.is_control() => c.to_string(),
+        KeyCode::Enter => "enter".into(),
+        KeyCode::Esc => "esc".into(),
+        KeyCode::Tab => "tab".into(),
+        KeyCode::BackTab => "shift-tab".into(),
+        KeyCode::Backspace => "backspace".into(),
+        KeyCode::Delete => "delete".into(),
+        KeyCode::Up => "up".into(),
+        KeyCode::Down => "down".into(),
+        KeyCode::Left => "left".into(),
+        KeyCode::Right => "right".into(),
+        KeyCode::PageUp => "pgup".into(),
+        KeyCode::PageDown => "pgdn".into(),
+        KeyCode::Home => "home".into(),
+        KeyCode::End => "end".into(),
+        KeyCode::F(n @ 1..=12) => format!("f{n}"),
+        _ => return None,
+    };
+    let name = match (
+        k.mods.contains(KeyModifiers::CONTROL),
+        k.mods.contains(KeyModifiers::ALT),
+    ) {
+        (false, false) => base,
+        (true, false) => format!("ctrl-{base}"),
+        (false, true) => format!("alt-{base}"),
+        (true, true) => return None,
+    };
+    (parse_key(&name) == Some(k)).then_some(name)
+}
+
 pub fn scope_by_id(id: &str) -> Option<Scope> {
     Scope::ALL.into_iter().find(|s| s.id() == id)
 }

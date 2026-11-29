@@ -99,6 +99,10 @@ pub enum Act {
     Sync,
     Undo,
     Refresh,
+    Settings,
+    Lazygit,
+    NextMode,
+    PrevMode,
     // Movement.
     Down,
     Up,
@@ -211,6 +215,7 @@ pub enum Act {
     Exclude,
     Unset,
     Literal,
+    Reset,
     // Onboarding.
     Skip,
 }
@@ -306,6 +311,12 @@ pub enum Scope {
     OnboardDoneFirst,
     OnboardRetry,
     OnboardWorking,
+    Settings,
+    SettingsFilter,
+    SettingPick,
+    SettingInput,
+    SettingConfirm,
+    KeyCapture,
 }
 
 impl Scope {
@@ -335,6 +346,8 @@ impl Scope {
         matches!(
             self,
             Scope::ValueInput
+                | Scope::SettingsFilter
+                | Scope::SettingInput
                 | Scope::Filter
                 | Scope::Commit
                 | Scope::SyncUnlock
@@ -346,7 +359,7 @@ impl Scope {
         )
     }
 
-    pub const ALL: [Scope; 55] = [
+    pub const ALL: [Scope; 61] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -402,6 +415,12 @@ impl Scope {
         Scope::OnboardDoneFirst,
         Scope::OnboardRetry,
         Scope::OnboardWorking,
+        Scope::Settings,
+        Scope::SettingsFilter,
+        Scope::SettingPick,
+        Scope::SettingInput,
+        Scope::SettingConfirm,
+        Scope::KeyCapture,
     ];
 
     /// A panel of the main screen: global keys apply after its own.
@@ -429,7 +448,12 @@ impl Scope {
     pub fn is_screen(self) -> bool {
         matches!(
             self,
-            Scope::Values | Scope::Conflict | Scope::Staging | Scope::Unstaging | Scope::Log
+            Scope::Values
+                | Scope::Settings
+                | Scope::Conflict
+                | Scope::Staging
+                | Scope::Unstaging
+                | Scope::Log
         )
     }
 
@@ -486,6 +510,12 @@ impl Scope {
             Scope::OnboardDone | Scope::OnboardDoneFirst => "Onboarding · step done",
             Scope::OnboardRetry => "Onboarding · failed",
             Scope::OnboardWorking => "Onboarding · working",
+            Scope::Settings => "Settings",
+            Scope::SettingsFilter => "Settings · filter",
+            Scope::SettingPick => "Settings · pick a value",
+            Scope::SettingInput => "Settings · typing a value",
+            Scope::SettingConfirm => "Settings · repository-wide",
+            Scope::KeyCapture => "Settings · new key",
         }
     }
 }
@@ -719,6 +749,34 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         &[ch('r')],
                         "refresh",
                         "Re-read the files, the hide rules and the status",
+                        M,
+                    ),
+                    a!(
+                        Act::Settings,
+                        &[ch(',')],
+                        "settings",
+                        "Open Settings: preferences, repository-wide settings and keys",
+                        M,
+                    ),
+                    a!(
+                        Act::Lazygit,
+                        &[ch('G')],
+                        "lazygit",
+                        "Open lazygit on the repository (dotwarden waits and refreshes after)",
+                        M,
+                    ),
+                    a!(
+                        Act::NextMode,
+                        &[ch('+')],
+                        "bigger view",
+                        "Screen mode: normal, then half, then the main view alone",
+                        M,
+                    ),
+                    a!(
+                        Act::PrevMode,
+                        &[ch('_')],
+                        "smaller view",
+                        "Screen mode: back one step",
                         M,
                     ),
                     a!(
@@ -2312,6 +2370,122 @@ pub fn table(scope: Scope) -> &'static [Action] {
             }
         }
         Scope::OnboardWorking => const { &[] },
+        Scope::Settings => {
+            const {
+                &[
+                    a!(
+                        Act::Edit,
+                        &[code(KeyCode::Enter), ch('e')],
+                        "edit",
+                        "Change the selected setting, or ask for the selected action's new key",
+                        F,
+                    ),
+                    a!(
+                        Act::Reset,
+                        &[ch('-')],
+                        "reset",
+                        "Return the selected setting or key to its default",
+                        F,
+                    ),
+                    a!(
+                        Act::Filter,
+                        &[ch('/')],
+                        "filter",
+                        "Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc)],
+                        "close",
+                        "Back to the panels",
+                        F,
+                    ),
+                    HELP,
+                    DOWN,
+                    UP,
+                ]
+            }
+        }
+        Scope::SettingsFilter => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "keep",
+                        "Keep the filter and return to the list",
+                        F,
+                    ),
+                    a!(
+                        Act::Cancel,
+                        &[code(KeyCode::Esc)],
+                        "clear",
+                        "Clear the filter and show every row",
+                        F,
+                    ),
+                    DELETE_CHAR,
+                    a!(Act::Down, &[code(KeyCode::Down)], "down", "Move down", H),
+                    a!(Act::Up, &[code(KeyCode::Up)], "up", "Move up", H),
+                ]
+            }
+        }
+        Scope::SettingPick => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "set",
+                        "Set the setting to the selected value",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    UP,
+                ]
+            }
+        }
+        Scope::SettingInput => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "set",
+                        "Set the setting to what was typed",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
+                ]
+            }
+        }
+        Scope::SettingConfirm => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "add to pending",
+                        "Add the change to the pending list (apply it from there)",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::KeyCapture => {
+            const {
+                &[a!(
+                    Act::Cancel,
+                    &[code(KeyCode::Esc)],
+                    "cancel",
+                    "Keep the current key; Esc and Ctrl-C cannot be bound here",
+                    F,
+                )]
+            }
+        }
     }
 }
 
@@ -2433,7 +2607,7 @@ impl Keymap {
     /// Help lines: the scope's group first, then the global keys, then every
     /// other panel and screen. Each entry is (key column, text).
     pub fn help(&self, first: Scope) -> Vec<(String, Vec<(String, String)>)> {
-        const ORDER: [Scope; 21] = [
+        const ORDER: [Scope; 22] = [
             Scope::Status,
             Scope::Files,
             Scope::ChangesLocal,
@@ -2450,6 +2624,7 @@ impl Keymap {
             Scope::Pending,
             Scope::Values,
             Scope::ValueInput,
+            Scope::Settings,
             Scope::Conflict,
             Scope::ConflictConfirm,
             Scope::Staging,

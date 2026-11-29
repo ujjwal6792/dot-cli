@@ -31,6 +31,25 @@ pub fn editor(store: &Store, path: &Path) -> Command {
     shell(&crate::prefs::editor(store), path, store.env())
 }
 
+/// The program `G` hands the terminal to.
+pub const LAZYGIT: &str = "lazygit";
+
+/// lazygit opened on the repository, found on the store's `PATH`; `None` when
+/// it is not installed.
+pub fn lazygit(store: &Store) -> Option<Command> {
+    let env = store.env();
+    let program = var(env, "PATH").and_then(|p| {
+        std::env::split_paths(p)
+            .map(|d| d.join(LAZYGIT))
+            .find(|c| c.is_file())
+    })?;
+    let repo = store.repo();
+    let mut cmd = Command::new(program);
+    cmd.arg("-p").arg(&repo).current_dir(&repo);
+    cmd.env_clear().envs(env);
+    Some(cmd)
+}
+
 /// A program found on `PATH`.
 fn on_path(env: &Env, name: &str) -> bool {
     var(env, "PATH").is_some_and(|p| std::env::split_paths(p).any(|d| d.join(name).is_file()))
