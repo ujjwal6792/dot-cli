@@ -24,15 +24,30 @@ fn shell(script: &std::ffi::OsString, path: &Path, env: &Env) -> Command {
     cmd
 }
 
-/// The editor for `path`: `$VISUAL`, else `$EDITOR`, else `vi` (found on the
-/// store's `PATH`, as the conflict view's editor does).
+/// The editor for `path`: the `editor` preference, else `$VISUAL`, else
+/// `$EDITOR`, else `vi` (found on the store's `PATH`, as the conflict view's
+/// editor does).
 pub fn editor(store: &Store, path: &Path) -> Command {
+    shell(&crate::prefs::editor(store), path, store.env())
+}
+
+/// The program `G` hands the terminal to.
+pub const LAZYGIT: &str = "lazygit";
+
+/// lazygit opened on the repository, found on the store's `PATH`; `None` when
+/// it is not installed.
+pub fn lazygit(store: &Store) -> Option<Command> {
     let env = store.env();
-    let fallback = std::ffi::OsString::from("vi");
-    let editor = var(env, "VISUAL")
-        .or_else(|| var(env, "EDITOR"))
-        .unwrap_or(&fallback);
-    shell(editor, path, env)
+    let program = var(env, "PATH").and_then(|p| {
+        std::env::split_paths(p)
+            .map(|d| d.join(LAZYGIT))
+            .find(|c| c.is_file())
+    })?;
+    let repo = store.repo();
+    let mut cmd = Command::new(program);
+    cmd.arg("-p").arg(&repo).current_dir(&repo);
+    cmd.env_clear().envs(env);
+    Some(cmd)
 }
 
 /// A program found on `PATH`.

@@ -195,11 +195,22 @@ impl Store {
         self.identity.get_or_init(|| self.read_git_identity())
     }
 
+    /// A forwarded key of the global git config (not the repository's settings).
     pub fn git_identity_value(&self, key: &str) -> Option<&str> {
         self.git_identity()
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The identity and signing in effect: the repository's settings (spec §12)
+    /// over the global git config's.
+    pub fn effective_git_value(&self, key: &str) -> Option<String> {
+        crate::settings::git_overrides(&self.repo())
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+            .or_else(|| self.git_identity_value(key).map(str::to_string))
     }
 
     fn read_git_identity(&self) -> Vec<(String, String)> {
@@ -245,10 +256,16 @@ impl Store {
         for (k, v) in self.tools.git_env() {
             cmd.env(k, v);
         }
+        let overrides: Vec<(String, String)> = crate::settings::git_overrides(&self.repo())
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
         let identity: Vec<&(String, String)> = self
             .git_identity()
             .iter()
             .filter(|(k, _)| credentials || !toolchain::is_credential_key(k))
+            .filter(|(k, _)| !overrides.iter().any(|(o, _)| o == k))
+            .chain(&overrides)
             .collect();
         cmd.env("GIT_CONFIG_COUNT", identity.len().to_string());
         for (i, (k, v)) in identity.into_iter().enumerate() {

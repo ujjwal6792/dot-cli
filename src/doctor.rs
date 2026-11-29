@@ -94,13 +94,21 @@ pub fn run(store: &Store) -> Report {
         &t.delta(),
     ));
 
-    let name = store.git_identity_value("user.name");
-    let email = store.git_identity_value("user.email");
+    let name = store.effective_git_value("user.name");
+    let email = store.effective_git_value("user.email");
+    let from = if crate::settings::git_overrides(&d.repo())
+        .iter()
+        .any(|(k, _)| *k == "user.name" || *k == "user.email")
+    {
+        "the repository's settings"
+    } else {
+        "the global git config"
+    };
     checks.push(check(
         "git identity",
         name.is_some() && email.is_some(),
         match (name, email) {
-            (Some(n), Some(e)) => format!("{n} <{e}> (from the global git config)"),
+            (Some(n), Some(e)) => format!("{n} <{e}> (from {from})"),
             _ => "user.name/user.email missing from the global git config".into(),
         },
     ));
@@ -144,6 +152,26 @@ pub fn run(store: &Store) -> Report {
                 if exists { "" } else { " (not created yet)" }
             ),
         ));
+    }
+
+    let prefs_file = tilde(&d.home, &d.preferences());
+    let problems = crate::settings::problems(store);
+    if problems.is_empty() {
+        checks.push(check(
+            "preferences",
+            true,
+            if d.preferences().exists() {
+                format!("{prefs_file}: the preferences are fine")
+            } else {
+                format!("{prefs_file} does not exist; every preference has its default")
+            },
+        ));
+    }
+    for p in problems {
+        // Informational: a bad preference falls back and never stops dotwarden.
+        let mut c = check("preferences", true, format!("{prefs_file}: {p}"));
+        c.warning = true;
+        checks.push(c);
     }
 
     if !store.is_initialised() {
@@ -290,7 +318,11 @@ impl Report {
         for c in &self.checks {
             s.push_str(&format!(
                 "[{}] {:<18} {}\n",
-                if c.ok { "ok" } else { "FAIL" },
+                match (c.ok, c.warning) {
+                    (false, _) => "FAIL",
+                    (true, true) => "warn",
+                    (true, false) => "ok",
+                },
                 c.name,
                 c.detail
             ));

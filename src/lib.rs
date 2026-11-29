@@ -37,6 +37,8 @@ pub mod render;
 pub mod repo;
 pub mod restores;
 pub mod secrets;
+pub mod settings;
+pub mod settings_cmds;
 pub mod share;
 pub mod snapshot;
 pub mod source;

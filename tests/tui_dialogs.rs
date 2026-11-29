@@ -233,7 +233,44 @@ fn dialogs() -> Vec<(&'static str, &'static str, Vec<KeyCode>)> {
             "Commit staged changes",
             vec![c('2'), c(' '), c('c')],
         ),
+        ("setting pick", "Set theme", settings_keys("theme", &[])),
+        (
+            "setting input",
+            "Set fetch_interval_minutes",
+            settings_keys("fetch_interval", &[]),
+        ),
+        (
+            "setting confirm",
+            "Set default_branch to x",
+            settings_keys(
+                "default_branch",
+                &[
+                    vec![KeyCode::Backspace; 20],
+                    vec![KeyCode::Char('x'), KeyCode::Enter],
+                ]
+                .concat(),
+            ),
+        ),
+        (
+            KEY_CAPTURE,
+            "New key for track",
+            settings_keys("files: track", &[]),
+        ),
     ]
+}
+
+/// The dialog that takes the next key press as its answer: no key is
+/// "unrelated" there.
+const KEY_CAPTURE: &str = "key capture";
+
+/// `,`, a filter that keeps the setting wanted first, Enter, then Enter to
+/// edit it and `then` typed into the dialog; the last key opens the dialog.
+fn settings_keys(filter: &str, then: &[KeyCode]) -> Vec<KeyCode> {
+    let mut keys = vec![KeyCode::Char(','), KeyCode::Char('/')];
+    keys.extend(filter.chars().map(KeyCode::Char));
+    keys.extend([KeyCode::Enter, KeyCode::Enter]);
+    keys.extend_from_slice(then);
+    keys
 }
 
 #[test]
@@ -290,6 +327,14 @@ fn a_key_outside_a_dialogs_table_leaves_it_open_and_unchanged() {
     let mut tui = Tui::open(world());
     for (name, _, keys) in dialogs() {
         open(&mut tui, name, keys);
+        if name == KEY_CAPTURE {
+            // Its answer is the next key: F5 would be bound. Esc leaves it
+            // (and the key table of the dialog has nothing else to ignore).
+            esc(&mut tui);
+            esc(&mut tui);
+            tui.press('1');
+            continue;
+        }
         let scope = tui.app.scope();
         // Not the last row: a message may sit there.
         let body = |tui: &mut Tui| tui.rows()[..23].join("\n");
@@ -452,6 +497,14 @@ fn no_screen_shows_storage_words() {
         esc(&mut tui);
         tui.press('1');
     }
+    // The Settings screen at every row of the preferences and the settings
+    // (the keys are the action table's own words, covered by help).
+    tui.press(',');
+    for n in 0..30 {
+        grab(&mut tui, &format!("settings row {n}"));
+        tui.press('j');
+    }
+    esc(&mut tui);
     tui.press('?');
     grab(&mut tui, "help");
     esc(&mut tui);
@@ -460,6 +513,9 @@ fn no_screen_shows_storage_words() {
     tui.press(']');
     grab(&mut tui, "log activity");
     for (what, s) in seen {
+        // `chezmoi.umask` is a setting's name (spec §12), typed by the user; the
+        // words around it are checked.
+        let s = s.replace("chezmoi.umask", "umask");
         for w in forbidden {
             assert!(!s.contains(w), "{what} shows {w:?}:\n{s}");
         }

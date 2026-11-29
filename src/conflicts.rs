@@ -778,13 +778,20 @@ impl EditSession {
         Ok(s)
     }
 
-    /// The editor command: `$VISUAL` / `$EDITOR`, with nvim in diff mode.
+    /// The command that merges: the `merge_tool` preference, started with the
+    /// file to write, this machine's version and the incoming one; else the
+    /// editor (`$VISUAL` / `$EDITOR`), with nvim in diff mode.
     pub fn command(&self, store: &Store) -> std::process::Command {
-        let editor = ["VISUAL", "EDITOR"]
-            .iter()
-            .find_map(|k| store.env().get(OsStr::new(k)).filter(|v| !v.is_empty()))
-            .cloned()
-            .unwrap_or_else(|| "vi".into());
+        if let Some(tool) = crate::prefs::Prefs::load(store).text("merge_tool") {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c")
+                .arg(format!("{tool} \"$1\" \"$2\" \"$3\""))
+                .arg("sh")
+                .args([&self.merge, &self.local, &self.incoming]);
+            cmd.env_clear().envs(store.env());
+            return cmd;
+        }
+        let editor = crate::prefs::editor(store);
         let name = Path::new(&editor)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

@@ -176,6 +176,13 @@ pub enum Action {
         /// The current source file of `path`.
         source: String,
     },
+    /// Set (`value`) or unset a repository-wide setting in `dotwarden.toml`.
+    SettingSet {
+        /// Identifies the request (`name=value`).
+        key: String,
+        name: String,
+        value: Option<String>,
+    },
     /// Move a value that looks like a secret (found at `line`, byte range
     /// `start..end` of the HOME file; never the value itself) into the vault
     /// as `name` and replace it by a reference.
@@ -224,6 +231,7 @@ impl Action {
             Action::Encrypt { .. } => "encrypt",
             Action::UpgradeTemplates { .. } => "upgrade_templates",
             Action::SecretMove { .. } => "secret_move",
+            Action::SettingSet { .. } => "setting_set",
         }
     }
 
@@ -267,7 +275,8 @@ impl Action {
             | Action::ValueRemove { key, .. }
             | Action::UpgradeTemplates { key }
             | Action::Encrypt { key, .. }
-            | Action::SecretMove { key, .. } => key,
+            | Action::SecretMove { key, .. }
+            | Action::SettingSet { key, .. } => key,
         };
         (self.kind_name(), what)
     }

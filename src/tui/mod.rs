@@ -8,8 +8,10 @@ pub mod event;
 pub mod ext;
 pub mod files;
 pub mod jobs;
+pub mod keymap;
 pub mod log;
 pub mod onboarding;
+pub mod theme;
 pub mod tree;
 pub mod ui;
 
@@ -76,7 +78,12 @@ fn hand_off<B: Backend>(
     )?;
     terminal.clear().map_err(|e| anyhow!("{e}"))?;
     event::pause_input(false);
-    app.finish_handoff(h.session, status.map_err(|e| e.to_string()));
+    let status = status.map_err(|e| e.to_string());
+    if h.lazygit {
+        app.finish_lazygit(status);
+    } else {
+        app.finish_handoff(h.session, status);
+    }
     Ok(())
 }
 

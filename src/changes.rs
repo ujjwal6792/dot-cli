@@ -1477,11 +1477,7 @@ fn edit_message(store: &Store, initial: &str) -> Result<String> {
         "{initial}\n# Write the commit message. Lines starting with '#' are ignored;\n# an empty message aborts the commit.\n"
     );
     crate::fsutil::write_atomic(&file, body)?;
-    let editor = ["VISUAL", "EDITOR"]
-        .iter()
-        .find_map(|k| store.env().get(OsStr::new(k)).filter(|v| !v.is_empty()))
-        .cloned()
-        .unwrap_or_else(|| "vi".into());
+    let editor = crate::prefs::editor(store);
     let mut cmd = std::process::Command::new("sh");
     let mut script = editor;
     script.push(" \"$1\"");
@@ -1804,23 +1800,114 @@ pub fn diff(store: &Store, sel: Option<&[String]>) -> Result<Vec<FileDiff>> {
     Ok(out)
 }
 
-/// Run a plain unified diff through the bundled delta, returning ANSI-styled
-/// text, or `None` when delta is unavailable or fails.
+/// Run a plain unified diff through the `diff_tool` preference (a filter that
+/// reads the diff on stdin) or else the bundled delta, returning ANSI-styled
+/// text, or `None` when neither is available or both fail.
 pub fn through_delta(
     store: &Store,
     plain: &str,
     cancel: Option<&exec::CancelToken>,
 ) -> Option<String> {
+    let prefs = crate::prefs::Prefs::load(store);
+    if let Some(tool) = prefs.text("diff_tool") {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(tool).env_clear().envs(store.env());
+        let shown = exec::run_with_input(cmd, Some(plain.as_bytes().to_vec()), cancel).ok();
+        if let Some(out) = shown.filter(|o| o.success() && !o.stdout.trim().is_empty()) {
+            return Some(out.stdout);
+        }
+    }
     let mut cmd = std::process::Command::new(store.tools.delta());
+    let theme = prefs.theme();
     cmd.env_clear()
-        .args(["--paging=never", "--no-gitconfig", "--true-color=never"]);
+        .args(["--paging=never", "--no-gitconfig", "--true-color=never"])
+        .arg(if theme.is_light() {
+            "--light"
+        } else {
+            "--dark"
+        });
+    let terminal = theme == crate::prefs::Theme::Terminal;
+    if terminal {
+        cmd.args([
+            "--syntax-theme=none",
+            "--minus-style=red",
+            "--plus-style=green",
+            "--minus-emph-style=red reverse",
+            "--plus-emph-style=green reverse",
+        ]);
+    }
     let out = exec::run_with_input(cmd, Some(plain.as_bytes().to_vec()), cancel).ok()?;
-    (out.success() && !out.stdout.trim().is_empty()).then_some(out.stdout)
+    let styled = (out.success() && !out.stdout.trim().is_empty()).then_some(out.stdout)?;
+    Some(if terminal { ansi16(&styled) } else { styled })
+}
+
+/// `text` with every colour reduced to the terminal's own 16: 256-colour
+/// codes below 16 become the plain ones, other 256-colour and RGB codes go.
+pub fn ansi16(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("\x1b[") {
+        out.push_str(&rest[..at]);
+        let seq = &rest[at + 2..];
+        let Some(end) = seq.find(|c: char| !(c.is_ascii_digit() || c == ';')) else {
+            out.push_str(&rest[at..]);
+            return out;
+        };
+        if seq.as_bytes()[end] != b'm' {
+            out.push_str(&rest[at..at + 2 + end + 1]);
+            rest = &seq[end + 1..];
+            continue;
+        }
+        let params: Vec<&str> = seq[..end].split(';').collect();
+        let mut kept: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < params.len() {
+            let ground = match params[i] {
+                "38" => Some(30),
+                "48" => Some(40),
+                _ => None,
+            };
+            match (ground, params.get(i + 1).copied()) {
+                (Some(base), Some("5")) => {
+                    let n: u32 = params
+                        .get(i + 2)
+                        .and_then(|p| p.parse().ok())
+                        .unwrap_or(256);
+                    match n {
+                        0..=7 => kept.push((base + n).to_string()),
+                        8..=15 => kept.push((base + 60 + n - 8).to_string()),
+                        _ => {}
+                    }
+                    i += 3;
+                }
+                (Some(_), Some("2")) => i += 5,
+                _ => {
+                    kept.push(params[i].to_string());
+                    i += 1;
+                }
+            }
+        }
+        if !kept.is_empty() {
+            out.push_str(&format!("\x1b[{}m", kept.join(";")));
+        }
+        rest = &seq[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi16_keeps_the_terminals_colours_and_drops_the_rest() {
+        let styled = "\x1b[38;5;1mred\x1b[0m \x1b[48;5;10mgreen\x1b[0m \x1b[38;5;99mx\x1b[38;2;1;2;3my\x1b[1;38;5;12mz\x1b[0m";
+        assert_eq!(
+            ansi16(styled),
+            "\x1b[31mred\x1b[0m \x1b[102mgreen\x1b[0m xy\x1b[1;94mz\x1b[0m"
+        );
+    }
 
     #[test]
     fn selectors_cover_files_and_folders_only_on_boundaries() {

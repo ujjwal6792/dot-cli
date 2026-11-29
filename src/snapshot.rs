@@ -18,11 +18,6 @@ use crate::fsutil;
 use crate::pending::rfc3339;
 use crate::store::Store;
 
-/// Snapshots younger than this are always kept.
-pub const RETENTION_DAYS: u64 = 30;
-/// Older snapshots survive while they are among this many most recent per file.
-pub const MIN_KEEP_PER_FILE: usize = 5;
-
 const META: &str = "meta.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -233,7 +228,13 @@ fn take_inner(
     }
     fs::set_permissions(dir.join(META), fs::Permissions::from_mode(0o600))?;
     // Retention is housekeeping: failing to prune never fails the overwrite.
-    let _ = prune(store, now, RETENTION_DAYS, MIN_KEEP_PER_FILE);
+    let prefs = crate::prefs::Prefs::load(store);
+    let _ = prune(
+        store,
+        now,
+        prefs.snapshot_retention_days(),
+        prefs.snapshot_keep_per_file(),
+    );
     Ok(Some(snap))
 }
 

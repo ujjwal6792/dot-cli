@@ -12,13 +12,14 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::actions::{self, Act, Scope};
 use super::app::{App, Panel};
 use super::jobs::{Jobs, KEY_ONBOARD, Payload};
+use super::ui::pal;
 use crate::hide::HideRules;
 use crate::import::ImportPlan;
 use crate::onboard::{self, Gh, RemoteChoice, Start, Step};
@@ -983,7 +984,7 @@ impl Onboarding {
     /// The body rows of the current screen; `rows` is what fits.
     fn body(&self, rows: usize) -> Vec<(String, Style)> {
         let plain = Style::default();
-        let dim = Style::default().fg(Color::DarkGray);
+        let dim = Style::default().fg(pal().muted);
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let mut out: Vec<(String, Style)> = Vec::new();
         let mut say = |t: &str| out.push((t.to_string(), plain));
@@ -1023,7 +1024,7 @@ impl Onboarding {
             }
             Screen::Code { code, text } => {
                 out.push(("Your recovery code (shown once):".into(), bold));
-                out.push((format!("  {code}"), Style::default().fg(Color::Cyan)));
+                out.push((format!("  {code}"), Style::default().fg(pal().accent)));
                 out.push((
                     "It restores the vault if the passphrase is lost. Store it safely; the vault is written only after you confirm.".into(),
                     plain,
@@ -1082,7 +1083,7 @@ impl Onboarding {
             }
             Screen::Retry(m) => {
                 out.push(("This step could not be prepared:".into(), bold));
-                out.push((m.clone(), Style::default().fg(Color::Red)));
+                out.push((m.clone(), Style::default().fg(pal().error)));
             }
             Screen::Working(label) => out.push((label.clone(), plain)),
         }
@@ -1090,7 +1091,7 @@ impl Onboarding {
             out.push((n.clone(), dim));
         }
         if let Some(e) = &self.error {
-            out.push((format!("✗ {e}"), Style::default().fg(Color::Red)));
+            out.push((format!("✗ {e}"), Style::default().fg(pal().error)));
         }
         if self.went_back && !matches!(self.screen, Screen::Done | Screen::Menu(_)) {
             let done: Vec<&String> = self
@@ -1285,7 +1286,7 @@ impl App {
         let Some(o) = self.onboarding.as_mut() else {
             return;
         };
-        match actions::resolve(o.scope(), &key) {
+        match self.keymap.resolve(o.scope(), &key) {
             Some((scope, act)) => {
                 self.onboarding_act(scope, act);
             }
@@ -1374,7 +1375,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-pub fn draw(f: &mut Frame, o: &Onboarding) {
+pub fn draw(f: &mut Frame, o: &Onboarding, keymap: &actions::Keymap) {
     let area = f.area();
     let w = area.width.saturating_sub(4).min(90);
     let inner = usize::from(w.saturating_sub(2));
@@ -1391,15 +1392,15 @@ pub fn draw(f: &mut Frame, o: &Onboarding) {
         lines.truncate(room.saturating_sub(1));
         lines.push(Line::styled(
             format!("… {more} more line(s)"),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(pal().muted),
         ));
     }
     let keys = match o.scope() {
         Scope::OnboardWorking => "working… please wait".to_string(),
-        s => actions::footer(s, inner).trim_start().to_string(),
+        s => keymap.footer(s, inner).trim_start().to_string(),
     };
     lines.push(Line::from(""));
-    lines.push(Line::styled(keys, Style::default().fg(Color::Yellow)));
+    lines.push(Line::styled(keys, Style::default().fg(pal().warning)));
     let h = (lines.len() as u16 + 2).min(max_h);
     let rect = Rect {
         x: area.x + area.width.saturating_sub(w) / 2,

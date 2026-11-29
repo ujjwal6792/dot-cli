@@ -121,8 +121,8 @@ pub fn require_empty_repo_location(store: &Store) -> Result<()> {
 }
 
 pub fn require_git_identity(store: &Store) -> Result<()> {
-    if store.git_identity_value("user.name").is_none()
-        || store.git_identity_value("user.email").is_none()
+    if store.effective_git_value("user.name").is_none()
+        || store.effective_git_value("user.email").is_none()
     {
         bail!(
             "git identity is not configured; run `git config --global user.name \"Your Name\"` \
