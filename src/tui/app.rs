@@ -535,6 +535,31 @@ pub struct Review {
     pub cursor: usize,
 }
 
+/// The steps of the status read that runs now, for the loading dialog.
+#[derive(Debug, Default)]
+pub struct LoadSteps {
+    pub started: Option<std::time::Instant>,
+    /// Each step that started: when, and how long it took once it ended.
+    pub steps: Vec<(
+        &'static str,
+        std::time::Instant,
+        Option<std::time::Duration>,
+    )>,
+}
+
+impl LoadSteps {
+    /// One line per step and the total, for the log.
+    pub fn summary(&self) -> String {
+        let total = self.started.map(|t| t.elapsed()).unwrap_or_default();
+        let mut out = format!("status read in {} ms:", total.as_millis());
+        for (label, _, took) in &self.steps {
+            let ms = took.map_or("running".to_string(), |d| format!("{} ms", d.as_millis()));
+            out.push_str(&format!("\n  {label}: {ms}"));
+        }
+        out
+    }
+}
+
 /// A modal dialog over the main screen.
 #[derive(Debug)]
 pub enum Dialog {
@@ -659,6 +684,9 @@ pub struct App {
     pub store: Arc<Store>,
     pub(super) rules: Arc<HideRules>,
     pub(super) jobs: Jobs,
+    tx: Sender<Event>,
+    /// What the status read is doing; the loading dialog shows it.
+    pub load_steps: Arc<Mutex<LoadSteps>>,
     pub focus: Panel,
     pub show_help: bool,
     /// First line of help shown; bounded when drawn.
@@ -688,8 +716,12 @@ pub struct App {
     /// Paths in the current folder that a toggle refused in this session; `a`
     /// does not wait for them. Cleared whenever the listing reloads.
     refused_paths: Arc<Mutex<BTreeSet<std::path::PathBuf>>>,
-    /// The selected row of the Changes list.
+    /// The selected row of the Changes tree.
     pub changes_selected: usize,
+    /// Folders of the Changes tree that are closed (all start open).
+    pub closed: BTreeSet<String>,
+    /// Select the first file in this state once the next status is read.
+    select_on_status: Option<State>,
     /// The diff shown for the selected change.
     pub diff: Load<ratatui::text::Text<'static>>,
     /// The machine registry and the assignments; `None` until first loaded.
@@ -742,7 +774,9 @@ impl App {
             commit_path: None,
             store,
             rules: Arc::new(rules),
-            jobs: Jobs::new(tx),
+            jobs: Jobs::new(tx.clone()),
+            tx,
+            load_steps: Arc::default(),
             // Changes, always: what changed, to stage, pull or push. The browser
             // (`t`) is for the rarer task of tracking something new.
             focus: Panel::Changes,
@@ -764,6 +798,8 @@ impl App {
             dialog: None,
             onboarding: None,
             changes_selected: 0,
+            closed: BTreeSet::new(),
+            select_on_status: None,
             diff: Load::Ready(ratatui::text::Text::default()),
             registry: None,
             values: None,
@@ -972,10 +1008,33 @@ impl App {
         self.status_running = true;
         self.status_again = false;
         self.last_status = Some(std::time::Instant::now());
+        *self.load_steps.lock().expect("load steps") = LoadSteps {
+            started: self.last_status,
+            steps: Vec::new(),
+        };
+        if matches!(self.status, Load::Loading) {
+            super::event::animate(true);
+        }
+        let steps = Arc::clone(&self.load_steps);
+        let tx = self.tx.clone();
+        let progress = crate::progress::Progress::new(Arc::new(move |label, took| {
+            {
+                let mut s = steps.lock().expect("load steps");
+                match took {
+                    None => s.steps.push((label, std::time::Instant::now(), None)),
+                    Some(d) => {
+                        if let Some(step) = s.steps.iter_mut().find(|x| x.0 == label) {
+                            step.2 = Some(d);
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(Event::Redraw);
+        }));
         let store = Arc::clone(&self.store);
         self.jobs.spawn(KEY_STATUS, move |cancel| {
             Payload::Status(
-                status::collect(&store, Some(cancel))
+                status::collect_with(&store, Some(cancel), &progress)
                     .map(Box::new)
                     .map_err(|e| format!("{e:#}")),
             )
@@ -1040,6 +1099,7 @@ impl App {
             }
             Event::Input(_) => {}
             Event::Job(done) => self.handle_job(done),
+            Event::Redraw => {}
             Event::Tick if self.onboarding.is_some() => {}
             Event::Tick => {
                 if self.last_fetch.is_none_or(|t| t.elapsed() >= FETCH_EVERY) {
@@ -1107,6 +1167,19 @@ impl App {
             },
             Payload::Status(r) => {
                 self.status_running = false;
+                super::event::animate(false);
+                // The first read and any slow one leave their steps in the log,
+                // so a slow HOME can say where the time goes.
+                let first = matches!(self.status, Load::Loading);
+                let steps = self.load_steps.lock().expect("load steps");
+                if first
+                    || steps
+                        .started
+                        .is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(1))
+                {
+                    super::log::append(&self.store.dirs.state_dir(), &steps.summary());
+                }
+                drop(steps);
                 self.status = match r {
                     Ok(s) => Load::Ready(*s),
                     Err(e) => Load::Failed(e),
@@ -1116,7 +1189,14 @@ impl App {
                 }
                 self.changes_selected = self
                     .changes_selected
-                    .min(self.change_rows().len().saturating_sub(1));
+                    .min(self.change_tree().len().saturating_sub(1));
+                // A read that began before the action may come first: wait
+                // for one that holds such a file.
+                if let Some(state) = self.select_on_status
+                    && self.select_first(state)
+                {
+                    self.select_on_status = None;
+                }
                 if self.focus == Panel::Changes {
                     self.request_diff();
                 }
@@ -1243,9 +1323,8 @@ impl App {
                 match r {
                     Ok(report) => {
                         if report.merge_conflicts {
-                            // Conflicts come first in the list.
                             self.focus = Panel::Changes;
-                            self.changes_selected = 0;
+                            self.select_on_status = Some(State::Conflict);
                         }
                         self.message = Some(report.message);
                         self.refused_paths
@@ -1857,22 +1936,30 @@ impl App {
         true
     }
 
-    /// The Changes list, one list as in lazygit: conflicts, then local
-    /// changes, staged ones and incoming ones, each by path. Staging a local
-    /// row moves it down to the staged rows and the cursor lands on the next
-    /// local one.
+    /// The changes the `/` filter lets through, flat.
     pub fn change_rows(&self) -> Vec<&Change> {
         let Load::Ready(s) = &self.status else {
             return Vec::new();
         };
         let needle = self.changes_filter.to_lowercase();
-        let mut rows: Vec<&Change> = s
-            .changes
+        s.changes
             .iter()
             .filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
-            .collect();
-        rows.sort_by_key(|c| row_order(c.state));
-        rows
+            .collect()
+    }
+
+    /// The rows of the Changes panel: folders and files as a tree (see
+    /// [`super::tree`]). Staging a file keeps its row, so the cursor stays.
+    pub fn change_tree(&self) -> Vec<super::tree::Row> {
+        super::tree::build(
+            &self.change_rows(),
+            &self.closed,
+            !self.changes_filter.is_empty(),
+        )
+    }
+
+    pub fn selected_row(&self) -> Option<super::tree::Row> {
+        self.change_tree().into_iter().nth(self.changes_selected)
     }
 
     /// `Import from …` while staged changes come from applied import items.
@@ -1900,13 +1987,31 @@ impl App {
         n
     }
 
-    pub fn selected_change(&self) -> Option<&Change> {
-        self.change_rows().get(self.changes_selected).copied()
+    /// Put the cursor on the first file whose most urgent change is in `state`,
+    /// with every folder open.
+    /// Whether there was one.
+    fn select_first(&mut self, state: State) -> bool {
+        self.closed.clear();
+        let at = self.change_tree().iter().position(
+            |r| matches!(r, super::tree::Row::File { changes, .. } if changes[0].state == state),
+        );
+        if let Some(i) = at {
+            self.changes_selected = i;
+        }
+        at.is_some()
+    }
+
+    /// The change that decides the selected file row's keys; `None` on a folder.
+    pub fn selected_change(&self) -> Option<Change> {
+        match self.selected_row()? {
+            super::tree::Row::File { mut changes, .. } => Some(changes.remove(0)),
+            super::tree::Row::Dir { .. } => None,
+        }
     }
 
     fn request_diff(&mut self) {
         self.main_scroll = 0;
-        let Some(c) = self.selected_change().cloned() else {
+        let Some(c) = self.selected_change() else {
             self.diff = Load::Ready(ratatui::text::Text::default());
             return;
         };
@@ -1916,10 +2021,53 @@ impl App {
         });
     }
 
+    /// Keys on a folder row: Enter opens or closes it, Space stages everything
+    /// in it, or unstages it when nothing is left to stage (lazygit).
+    fn folder_act(&mut self, act: Act, path: String, open: bool) -> bool {
+        match act {
+            Act::Toggle => {
+                if open {
+                    self.closed.insert(path);
+                } else {
+                    self.closed.remove(&path);
+                }
+            }
+            Act::Stage if path.starts_with(super::tree::REPOSITORY) => {
+                self.message = Some("changes outside HOME are staged together: press a".into())
+            }
+            Act::Stage => {
+                let below = format!("{path}/");
+                let rows: Vec<&Change> = self
+                    .change_rows()
+                    .into_iter()
+                    .filter(|c| c.path == path || c.path.starts_with(&below))
+                    .collect();
+                let local = rows
+                    .iter()
+                    .any(|c| matches!(c.state, State::Local | State::New));
+                let staged = rows.iter().any(|c| c.state == State::Staged);
+                if local {
+                    self.request_action(ActionReq::Stage(Some(vec![path])));
+                } else if staged {
+                    self.request_action(ActionReq::Unstage(Some(vec![path])));
+                } else {
+                    self.message = Some("nothing to stage in this folder".into());
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn changes_act(&mut self, act: Act) -> bool {
-        let rows = self.change_rows().len();
+        let rows = self.change_tree().len();
         let before = self.changes_selected;
-        let selected = self.selected_change().cloned();
+        let selected = self.selected_change();
+        if let Some(super::tree::Row::Dir { path, open, .. }) = self.selected_row()
+            && self.folder_act(act, path, open)
+        {
+            return true;
+        }
         match act {
             Act::Down => {
                 self.changes_selected = (self.changes_selected + 1).min(rows.saturating_sub(1));
@@ -1933,6 +2081,11 @@ impl App {
                 }
                 return true;
             }
+            Act::CollapseAll => {
+                self.closed = super::tree::all_dirs(&self.change_rows());
+                self.changes_selected = 0;
+            }
+            Act::ExpandAll => self.closed.clear(),
             Act::Filter => {
                 self.start_filter();
                 return true;
@@ -2114,12 +2267,15 @@ impl App {
         match self.focus {
             Panel::Status => Scope::Status,
             Panel::Files => Scope::Files,
-            // The keys of the selected row's kind of change.
-            Panel::Changes => match self.selected_change().map(|c| c.state) {
-                Some(State::Staged) => Scope::ChangesStaged,
-                Some(State::Incoming) => Scope::ChangesIncoming,
-                Some(State::Conflict) => Scope::ChangesConflicts,
-                _ => Scope::ChangesLocal,
+            // The keys of the selected row: a folder, or a file's most urgent change.
+            Panel::Changes => match self.selected_row() {
+                Some(super::tree::Row::Dir { .. }) => Scope::ChangesDir,
+                _ => match self.selected_change().map(|c| c.state) {
+                    Some(State::Staged) => Scope::ChangesStaged,
+                    Some(State::Incoming) => Scope::ChangesIncoming,
+                    Some(State::Conflict) => Scope::ChangesConflicts,
+                    _ => Scope::ChangesLocal,
+                },
             },
             Panel::Git => match (self.git_tab, self.commit_level) {
                 (0, 2) => Scope::CommitDiff,
@@ -2141,6 +2297,7 @@ impl App {
             Scope::Global | Scope::Status => false,
             Scope::Files => self.files_act(act),
             Scope::ChangesLocal
+            | Scope::ChangesDir
             | Scope::ChangesStaged
             | Scope::ChangesIncoming
             | Scope::ChangesConflicts => self.changes_act(act),
@@ -3049,7 +3206,7 @@ impl App {
                 self.message = Some("this is a repository file, not one in HOME".into());
                 None
             }
-            Some(c) => Some(c.path.clone()),
+            Some(c) => Some(c.path),
             None => None,
         }
     }
@@ -3409,16 +3566,6 @@ fn count_of(s: State) -> usize {
         State::Staged => 1,
         State::Incoming => 2,
         State::Conflict => 3,
-    }
-}
-
-/// Where a change sorts in the Changes list: what needs a decision first.
-fn row_order(s: State) -> usize {
-    match s {
-        State::Conflict => 0,
-        State::Local | State::New => 1,
-        State::Staged => 2,
-        State::Incoming => 3,
     }
 }
 
@@ -4341,6 +4488,14 @@ mod tests {
             }
             Scope::ChangesLocal => {
                 tab(a, Panel::Changes, 0, 0, State::Local);
+                None
+            }
+            Scope::ChangesDir => {
+                tab(a, Panel::Changes, 0, 0, State::Local);
+                // The same change one folder down: row 0 is the folder.
+                if let Load::Ready(s) = &mut a.status {
+                    s.changes[0].path = "d/.x".into();
+                }
                 None
             }
             Scope::ChangesStaged => {

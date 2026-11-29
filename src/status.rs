@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::exec::CancelToken;
 use crate::machine::Machine;
+use crate::progress::Progress;
 use crate::repo;
 use crate::store::Store;
 
@@ -244,7 +245,34 @@ fn git_facts(store: &Store, cancel: Option<&CancelToken>) -> Result<GitFacts> {
     })
 }
 
+/// The steps [`collect_with`] reports, in the order a loading screen lists
+/// them; some run side by side.
+pub const STEPS: [&str; 9] = [
+    STEP_LOCAL,
+    STEP_GIT,
+    crate::changes::STEP_RENDER,
+    crate::changes::STEP_WRITTEN,
+    crate::changes::STEP_INDEX,
+    crate::changes::STEP_COMPARE,
+    crate::changes::STEP_NEW,
+    STEP_VALUES,
+    STEP_VAULT,
+];
+const STEP_LOCAL: &str = "Pending items, tracked files, hide rules";
+const STEP_GIT: &str = "Git: branch, upstream, unpushed commits";
+const STEP_VALUES: &str = "Values and variants";
+const STEP_VAULT: &str = "Files that need the vault";
+
 pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
+    collect_with(store, cancel, &Progress::default())
+}
+
+/// [`collect`], telling `progress` each step of [`STEPS`] as it runs.
+pub fn collect_with(
+    store: &Store,
+    cancel: Option<&CancelToken>,
+    progress: &Progress,
+) -> Result<Status> {
     let repo_path = store.repo().display().to_string();
     let repo_shown = crate::paths::tilde(&store.dirs.home, &store.repo());
     if !store.is_initialised() {
@@ -279,16 +307,21 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             .and_then(|r| r.into_iter().find(|m| m.name == name));
         MachineStatus { name, registered }
     });
-    let list = crate::pending::load(store)?;
+    let merging = crate::remote::merge_in_progress(store);
+    let (list, tracked, rules) = progress.step(STEP_LOCAL, || -> Result<_> {
+        let tracked = if merging {
+            Default::default()
+        } else {
+            crate::source::load(&store.repo())?
+        };
+        Ok((
+            crate::pending::load(store)?,
+            tracked,
+            crate::hide::HideRules::for_store(store)?,
+        ))
+    })?;
     let waiting = crate::pending::waiting(&list);
     let pending = list.items.len() - waiting.iter().map(|w| w.count).sum::<usize>();
-    let merging = crate::remote::merge_in_progress(store);
-    let tracked = if merging {
-        Default::default()
-    } else {
-        crate::source::load(&store.repo())?
-    };
-    let rules = crate::hide::HideRules::for_store(store)?;
     // chezmoi needs the generated config (and so a registered machine) to render targets.
     let classify = merging
         || (machine.as_ref().is_some_and(|m| m.registered.is_some())
@@ -302,11 +335,13 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             static MEMO: std::sync::OnceLock<crate::statcache::Memo<GitFacts>> =
                 std::sync::OnceLock::new();
             let repo = store.repo();
-            MEMO.get_or_init(crate::statcache::Memo::new).get_or(
-                &repo,
-                crate::changes::git_key(&repo),
-                || git_facts(store, cancel),
-            )
+            progress.step(STEP_GIT, || {
+                MEMO.get_or_init(crate::statcache::Memo::new).get_or(
+                    &repo,
+                    crate::changes::git_key(&repo),
+                    || git_facts(store, cancel),
+                )
+            })
         });
         // The classification lists new files itself; walk only without it.
         let new_files = s.spawn(|| {
@@ -317,7 +352,7 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
             }
         });
         let changes = if classify {
-            crate::changes::classify(store)
+            crate::changes::classify_with(store, progress)
         } else {
             Ok(Vec::new())
         };
@@ -347,21 +382,24 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
     } else {
         new_files?
     };
-    let value_changes = if merging || changes.is_empty() {
-        Vec::new()
-    } else {
-        crate::values::value_changes(store, &crate::track::Ctx::load(store)?, &changes)?
-    };
-    let variants = match if merging {
-        None
-    } else {
-        crate::variants::this_targets(store)?
-    } {
-        Some(mine) => {
-            crate::variants::summaries(&crate::variants::Variants::read(&store.repo())?, &mine)
-        }
-        None => Vec::new(),
-    };
+    let (value_changes, variants) = progress.step(STEP_VALUES, || -> Result<_> {
+        let value_changes = if merging || changes.is_empty() {
+            Vec::new()
+        } else {
+            crate::values::value_changes(store, &crate::track::Ctx::load(store)?, &changes)?
+        };
+        let variants = match if merging {
+            None
+        } else {
+            crate::variants::this_targets(store)?
+        } {
+            Some(mine) => {
+                crate::variants::summaries(&crate::variants::Variants::read(&store.repo())?, &mine)
+            }
+            None => Vec::new(),
+        };
+        Ok((value_changes, variants))
+    })?;
     let mut backup = crate::backup::summarise(store, &changes, unpushed);
     let nothing_tracked = !merging && tracked.files.is_empty() && tracked.folders.is_empty();
     if nothing_tracked {
@@ -376,11 +414,13 @@ pub fn collect(store: &Store, cancel: Option<&CancelToken>) -> Result<Status> {
         .filter_map(|i| i.id)
         .collect();
     // The rule sync uses: unchanged vault files need no unlock (T28).
-    let vault_locked_files: Vec<String> = crate::values::locked_files(store)
-        .map(|l| crate::fingerprints::changed(store, &l))
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    let vault_locked_files: Vec<String> = progress.step(STEP_VAULT, || {
+        crate::values::locked_files(store)
+            .map(|l| crate::fingerprints::changed(store, &l))
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    });
     let next = next_steps(
         store,
         &Facts {

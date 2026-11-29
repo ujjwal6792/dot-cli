@@ -221,6 +221,8 @@ fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
     );
 
     tui.press('2');
+    // Rows are by name: .a (staged), .b (changed), then dotwarden's own data.
+    tui.press('j');
     tui.press('m');
     let Some(Dialog::Assign(e)) = &tui.app.dialog else {
         panic!("the editor opens for the selected change");

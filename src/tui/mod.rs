@@ -10,6 +10,7 @@ pub mod files;
 pub mod jobs;
 pub mod log;
 pub mod onboarding;
+pub mod tree;
 pub mod ui;
 
 use std::sync::Arc;

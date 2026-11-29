@@ -196,6 +196,7 @@ keys come from the action table:
 | `a` | Changes | stage all; unstage all when nothing is left to stage |
 | `Space`/`Enter`, `a` | Changes, an incoming change | apply, apply all |
 | `Enter` | Changes, a conflict | resolve |
+| `Enter`, `-`, `=` | Changes, a folder | open or close it, close all, open all |
 | `]` | Git | next tab |
 | `V`, `@` | everywhere | Values screen, command log |
 | `q` | everywhere | quit |

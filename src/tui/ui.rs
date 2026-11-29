@@ -528,6 +528,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         None => (hint, Style::default().fg(Color::DarkGray)),
     };
     f.render_widget(Paragraph::new(text).style(style), footer);
+    if shows_loading(app) {
+        // Above the footer, which keeps naming the keys that work meanwhile.
+        let above = Rect {
+            height: area.height.saturating_sub(1),
+            ..area
+        };
+        draw_loading(f, app, above);
+    }
     if app.show_help {
         draw_help(f, app, area);
     }
@@ -537,6 +545,90 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(d) = &app.dialog {
         draw_dialog(f, d, area, &app.unchecked);
     }
+}
+
+/// The first status read is still running and the screen needs it: the
+/// browser and the full screens do not.
+fn shows_loading(app: &App) -> bool {
+    matches!(app.status, Load::Loading)
+        && app.focus != Panel::Files
+        && app.staging.is_none()
+        && app.conflict.is_none()
+        && app.log.is_none()
+        && app.values.is_none()
+}
+
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// `850 ms` or `2.4 s`.
+fn took(d: std::time::Duration) -> String {
+    if d.as_millis() < 1000 {
+        format!("{} ms", d.as_millis())
+    } else {
+        format!("{:.1} s", d.as_secs_f64())
+    }
+}
+
+/// The loading dialog: the screen behind it dimmed (a terminal cannot blur),
+/// then every step of the status read with a spinner while it runs and its
+/// time once it ended. Keys still work: `t` opens the browser, `q` quits.
+fn draw_loading(f: &mut Frame, app: &App, area: Rect) {
+    if area.height < 3 || area.width < 10 {
+        return;
+    }
+    f.buffer_mut().set_style(
+        area,
+        Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::DIM),
+    );
+    let steps = app.load_steps.lock().expect("load steps");
+    let elapsed = steps.started.map(|t| t.elapsed()).unwrap_or_default();
+    let spin = SPINNER[(elapsed.as_millis() / 100) as usize % SPINNER.len()];
+    let label_w = crate::status::STEPS
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut lines = vec![Line::from("")];
+    for label in crate::status::STEPS {
+        let (mark, time, style) = match steps.steps.iter().find(|s| s.0 == label) {
+            Some((_, _, Some(d))) => ('✓', took(*d), Style::default().fg(Color::Green)),
+            Some((_, at, None)) => (spin, took(at.elapsed()), Style::default().fg(Color::Yellow)),
+            None => ('·', String::new(), Style::default().fg(Color::DarkGray)),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {mark} "), style),
+            Span::raw(format!("{label:<label_w$}")),
+            Span::styled(format!(" {time:>7} "), Style::default().fg(Color::DarkGray)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        " t opens the file browser meanwhile · q quits",
+        Style::default().fg(Color::DarkGray),
+    ));
+    let width = (label_w as u16 + 15).min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(format!(
+                    " {spin} Reading your dotfiles · {} ",
+                    took(elapsed)
+                )),
+        ),
+        rect,
+    );
 }
 
 /// The backup summary when it is a warning (spec §10 "Backup banner").
@@ -964,24 +1056,56 @@ fn counts_text(n: [usize; 4], (ahead, behind): (u32, u32), width: usize) -> Stri
     short.join(" ")
 }
 
-/// The two-column code of a change, as `git status --short` shows it: the
-/// left column staged (green), the right one not yet (red); `↓` incoming,
-/// `UU` a conflict.
-fn change_code(c: &crate::changes::Change) -> (String, Color) {
-    use crate::changes::State;
-    let letter = match c.kind {
-        "deleted" | "removed" => 'D',
-        "new" => 'A',
-        "repo" => '#',
+/// The letter of a change: `M` modified, `A` added, `D` deleted, `U` a new
+/// file not tracked yet (as editors show it).
+fn change_letter(c: &crate::changes::Change) -> char {
+    match (c.state, c.kind) {
+        (crate::changes::State::New, _) => 'U',
+        (_, "deleted" | "removed") => 'D',
+        (_, "new") => 'A',
         _ => 'M',
-    };
-    match c.state {
-        State::Staged => (format!("{letter} "), Color::Green),
-        State::New => ("??".into(), Color::Red),
-        State::Local => (format!(" {letter}"), Color::Red),
-        State::Incoming => ("↓ ".into(), Color::Cyan),
-        State::Conflict => ("UU".into(), Color::Red),
     }
+}
+
+/// One colour per letter, so the kinds tell apart at a glance.
+fn letter_colour(c: char) -> Color {
+    match c {
+        'M' => Color::Yellow,
+        'A' => Color::Green,
+        'U' => Color::Cyan,
+        'D' => Color::Red,
+        '!' => Color::Magenta,
+        '↓' => Color::Blue,
+        _ => Color::Reset,
+    }
+}
+
+/// A file row's two columns, as git's short status: staged on the left (bold),
+/// not staged on the right; `↓` and its letter for an incoming change, `!!` for
+/// a conflict.
+fn file_code(changes: &[crate::changes::Change]) -> Vec<Span<'static>> {
+    use crate::changes::State;
+    let span = |c: char, bold: bool| {
+        let mut style = Style::default().fg(letter_colour(c));
+        if bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        Span::styled(c.to_string(), style)
+    };
+    if changes.iter().any(|c| c.state == State::Conflict) {
+        return vec![span('!', true), span('!', true)];
+    }
+    if let Some(c) = changes.iter().find(|c| c.state == State::Incoming) {
+        return vec![span('↓', false), span(change_letter(c), false)];
+    }
+    let staged = changes.iter().find(|c| c.state == State::Staged);
+    let local = changes
+        .iter()
+        .find(|c| matches!(c.state, State::Local | State::New));
+    vec![
+        staged.map_or(Span::raw(" "), |c| span(change_letter(c), true)),
+        local.map_or(Span::raw(" "), |c| span(change_letter(c), false)),
+    ]
 }
 
 /// `/text█  3/1500`: the filter, its last characters when it is long.
@@ -1028,13 +1152,12 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         Constraint::Min(1),
     ])
     .areas(inner);
+    let head_text = match app.status {
+        Load::Loading => String::new(),
+        _ => counts_text(counts, ahead_behind(app), usize::from(inner.width)),
+    };
     f.render_widget(
-        Paragraph::new(counts_text(
-            counts,
-            ahead_behind(app),
-            usize::from(inner.width),
-        ))
-        .style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(head_text).style(Style::default().fg(Color::DarkGray)),
         head,
     );
     if filtered {
@@ -1050,22 +1173,45 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
         f.render_widget(Paragraph::new(line), filter);
     }
     let items: Vec<ListItem> = app
-        .change_rows()
+        .change_tree()
         .iter()
-        .map(|c| {
-            let (mark, colour) = change_code(c);
-            let name = if c.kind == "repo" {
-                format!("{} (repository)", c.path)
-            } else {
-                format!("~/{}", c.path)
+        .map(|row| {
+            let indent = Span::raw("  ".repeat(row.depth()));
+            let spans = match row {
+                super::tree::Row::Dir {
+                    name, open, files, ..
+                } => {
+                    let mut spans = vec![
+                        indent,
+                        Span::styled(
+                            if *open { "▾ " } else { "▸ " },
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(
+                            format!("{name}/"),
+                            Style::default()
+                                .fg(Color::Blue)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ];
+                    if !open {
+                        spans.push(Span::styled(
+                            format!(" {files}"),
+                            Style::default().fg(Color::DarkGray),
+                        ));
+                    }
+                    spans
+                }
+                super::tree::Row::File { name, changes, .. } => {
+                    let mut spans = vec![indent];
+                    spans.extend(file_code(changes));
+                    spans.push(Span::raw(format!(" {name}")));
+                    if changes[0].kind != "repo" {
+                        spans.extend(variant_badge(app, &changes[0].path));
+                    }
+                    spans
+                }
             };
-            let mut spans = vec![
-                Span::styled(format!("{mark} "), Style::default().fg(colour)),
-                Span::raw(name),
-            ];
-            if c.kind != "repo" {
-                spans.extend(variant_badge(app, &c.path));
-            }
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -1096,7 +1242,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
 /// pushed or pulled, then how to make a change.
 fn empty_changes(app: &App) -> String {
     let Load::Ready(s) = &app.status else {
-        return "No changes".into();
+        return "loading…".into();
     };
     if s.tracked_files == 0 && s.tracked_folders == 0 {
         return "Nothing tracked yet · t opens the file browser, Space there tracks".into();
@@ -1442,7 +1588,25 @@ fn draw_scrolled(
 
 /// What the Changes panel's main view says when no row is selected.
 fn no_change_text(app: &App) -> String {
-    if !app.changes_filter.is_empty() {
+    if let Some(super::tree::Row::Dir { path, files, .. }) = app.selected_row() {
+        // A folder: what is in it, and its keys.
+        let below = format!("{path}/");
+        let mut text = format!(
+            "{path}/ holds {files} changed file(s) · Space stages them · Enter opens or closes\n\n"
+        );
+        for c in app.change_rows().iter().filter(|c| {
+            let at = if c.kind == "repo" || c.kind == "merge" {
+                format!("{}/{}", super::tree::REPOSITORY, c.path)
+            } else {
+                c.path.clone()
+            };
+            at.starts_with(&below)
+        }) {
+            text.push_str(&format!("  {}  {}\n", change_letter(c), c.path));
+        }
+        return text;
+    }
+    if !app.changes_filter.is_empty() && app.change_rows().is_empty() {
         format!("No match for /{} · Esc clears", app.changes_filter)
     } else if app.change_rows().is_empty() {
         empty_changes(app)
@@ -1514,8 +1678,12 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
                     format!(" {} {} ", c.short, c.subject)
                 })
         } else {
-            app.selected_change()
-                .map_or(" Diff ".to_string(), |c| format!(" {} ", c.path))
+            match app.selected_row() {
+                Some(super::tree::Row::Dir { path, .. }) => format!(" {path}/ "),
+                _ => app
+                    .selected_change()
+                    .map_or(" Diff ".to_string(), |c| format!(" {} ", c.path)),
+            }
         };
         let title = match app.commit_files.get(app.commit_file_selected) {
             Some(file) if app.focus == Panel::Git && app.commit_level > 0 => {

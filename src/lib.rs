@@ -31,6 +31,7 @@ pub mod paths;
 pub mod pending;
 pub mod pins;
 pub mod prefs;
+pub mod progress;
 pub mod remote;
 pub mod render;
 pub mod repo;

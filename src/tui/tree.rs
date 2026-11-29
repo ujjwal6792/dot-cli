@@ -1,0 +1,234 @@
+//! The Changes list as a folder tree, as lazygit's tree view and nvim-tree
+//! show files: a row per folder (open or closed) and per file. A file's
+//! staged and local changes share its row, git's two status columns. A
+//! folder holding only one folder is shown as one row (`a/b/`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::changes::{Change, State};
+
+/// The folder that holds repository files that are not HOME files.
+pub const REPOSITORY: &str = "(repository)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Dir {
+        /// Its path from the top (`.config/nvim`), the key it is closed by.
+        path: String,
+        /// What the row shows: the last part, or several (`a/b`).
+        name: String,
+        depth: usize,
+        open: bool,
+        /// Files below it.
+        files: usize,
+    },
+    File {
+        name: String,
+        depth: usize,
+        /// Most urgent first: conflict, local, staged, incoming. The first one
+        /// decides the keys of the row.
+        changes: Vec<Change>,
+    },
+}
+
+impl Row {
+    pub fn depth(&self) -> usize {
+        match self {
+            Row::Dir { depth, .. } | Row::File { depth, .. } => *depth,
+        }
+    }
+}
+
+/// Where a change sorts inside its row: what needs a decision first.
+pub fn urgency(s: State) -> usize {
+    match s {
+        State::Conflict => 0,
+        State::Local | State::New => 1,
+        State::Staged => 2,
+        State::Incoming => 3,
+    }
+}
+
+#[derive(Default)]
+struct Node {
+    dirs: BTreeMap<String, Node>,
+    files: BTreeMap<String, Vec<Change>>,
+}
+
+impl Node {
+    fn count(&self) -> usize {
+        self.files.len() + self.dirs.values().map(Node::count).sum::<usize>()
+    }
+}
+
+/// Where a change sits in the tree: its HOME path, or under [`REPOSITORY`].
+fn tree_path(c: &Change) -> String {
+    if c.kind == "repo" || c.kind == "merge" {
+        format!("{REPOSITORY}/{}", c.path)
+    } else {
+        c.path.clone()
+    }
+}
+
+/// The rows, folders before files and each by name; [`REPOSITORY`] last, as
+/// dotwarden's own data is what one looks at least. Folders in `closed` hide
+/// what they hold, unless `all_open` (a filter shows every match).
+pub fn build(changes: &[&Change], closed: &BTreeSet<String>, all_open: bool) -> Vec<Row> {
+    let mut root = Node::default();
+    for c in changes {
+        let path = tree_path(c);
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let file = parts.pop().unwrap_or_default().to_string();
+        let mut node = &mut root;
+        for p in parts {
+            node = node.dirs.entry(p.to_string()).or_default();
+        }
+        node.files.entry(file).or_default().push((*c).clone());
+    }
+    let repository = root.dirs.remove(REPOSITORY);
+    let mut rows = Vec::new();
+    walk(&root, "", 0, closed, all_open, &mut rows);
+    if let Some(node) = repository {
+        let mut top = Node::default();
+        top.dirs.insert(REPOSITORY.to_string(), node);
+        walk(&top, "", 0, closed, all_open, &mut rows);
+    }
+    rows
+}
+
+fn walk(
+    node: &Node,
+    prefix: &str,
+    depth: usize,
+    closed: &BTreeSet<String>,
+    all_open: bool,
+    rows: &mut Vec<Row>,
+) {
+    for (name, child) in &node.dirs {
+        let (mut name, mut child) = (name.clone(), child);
+        while child.files.is_empty() && child.dirs.len() == 1 {
+            let (next, grand) = child.dirs.iter().next().expect("one folder");
+            name = format!("{name}/{next}");
+            child = grand;
+        }
+        let path = format!("{prefix}{name}");
+        let open = all_open || !closed.contains(&path);
+        rows.push(Row::Dir {
+            path: path.clone(),
+            name,
+            depth,
+            open,
+            files: child.count(),
+        });
+        if open {
+            walk(
+                child,
+                &format!("{path}/"),
+                depth + 1,
+                closed,
+                all_open,
+                rows,
+            );
+        }
+    }
+    for (name, changes) in &node.files {
+        let mut changes = changes.clone();
+        changes.sort_by_key(|c| urgency(c.state));
+        rows.push(Row::File {
+            name: name.clone(),
+            depth,
+            changes,
+        });
+    }
+}
+
+/// Every folder path of `rows`' changes, for "close all".
+pub fn all_dirs(changes: &[&Change]) -> BTreeSet<String> {
+    build(changes, &BTreeSet::new(), true)
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::Dir { path, .. } => Some(path),
+            Row::File { .. } => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(path: &str, state: State) -> Change {
+        Change {
+            path: path.into(),
+            state,
+            kind: "modified",
+        }
+    }
+
+    fn shown(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::Dir {
+                    name, depth, open, ..
+                } => format!(
+                    "{}{}{name}/",
+                    "  ".repeat(*depth),
+                    if *open { "▾" } else { "▸" }
+                ),
+                Row::File {
+                    name,
+                    depth,
+                    changes,
+                } => format!("{}{name} {}", "  ".repeat(*depth), changes.len()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn folders_nest_compress_close_and_a_file_keeps_one_row() {
+        let all = [
+            c(".zshrc", State::Local),
+            c(".config/nvim/init.lua", State::Local),
+            c(".config/nvim/init.lua", State::Staged),
+            c(".config/nvim/lua/plugins.lua", State::New),
+            c(".config/fish/config.fish", State::Staged),
+            c(".ssh/keys/work/id", State::Incoming),
+        ];
+        let refs: Vec<&Change> = all.iter().collect();
+        let rows = build(&refs, &BTreeSet::new(), false);
+        assert_eq!(
+            shown(&rows),
+            [
+                "▾.config/",
+                "  ▾fish/",
+                "    config.fish 1",
+                "  ▾nvim/",
+                "    ▾lua/",
+                "      plugins.lua 1",
+                "    init.lua 2",
+                "▾.ssh/keys/work/",
+                "  id 1",
+                ".zshrc 1",
+            ]
+        );
+        // The local change of init.lua comes first: it decides the keys.
+        let Row::File { changes, .. } = &rows[6] else {
+            panic!()
+        };
+        assert_eq!(changes[0].state, State::Local);
+
+        let closed = BTreeSet::from([".config/nvim".to_string()]);
+        let rows = build(&refs, &closed, false);
+        assert_eq!(rows.len(), 7, "{:?}", shown(&rows));
+        assert!(matches!(
+            &rows[3],
+            Row::Dir {
+                open: false,
+                files: 2,
+                ..
+            }
+        ));
+        assert_eq!(build(&refs, &closed, true).len(), 10, "a filter opens all");
+        assert_eq!(all_dirs(&refs).len(), 5);
+    }
+}
