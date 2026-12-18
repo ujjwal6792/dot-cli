@@ -29,13 +29,11 @@ Recount (step 0), non-test source, by grep
   for T35; `vault.rs:423` (OS credential tool, own pipes and limit; not in the ticket's list).
 
 Decisions
-- The scripted adapter is thread-local, so a test names the thread it controls; TUI jobs run
-  on other threads and keep the real adapter.
+- The scripted adapter is thread-local; TUI jobs run on other threads and keep the real one.
 - The git check of a local remote runs at add time, not at request time: an agent's queued
   request (existing test uses `/tmp/x`) stays queued; a human's approval is where it fails.
 - `diffview::styled` duplicates the body of `changes::through_delta` (that file is off
   limits): the last part of T37 should make the old one call the new one.
-- `LC_ALL=C` is not set for chezmoi itself; only git's text is classified.
 
 Tests (48 binaries, 628 passed, 0 failed)
 - `exec`: a failing tool is a typed error with the message above; a slow tool times out and a
@@ -46,8 +44,7 @@ Tests (48 binaries, 628 passed, 0 failed)
 - `tests/remote.rs`: `nonsense` and a non-repository path are refused (exit 2), `~/r.git` is
   stored expanded, a real rejected push keeps `(fetch first)`.
 - `diffview`: delta gets `--width` only when a width is known.
-- No existing test changed (one unit test in `remote.rs` now asserts `Failure` instead of
-  the removed `is_auth_failure`).
+- No existing test changed, but one unit test in `remote.rs` asserts `Failure`, not `is_auth_failure`.
 
 Changed messages
 - Every failed tool: was "`git push -- origin main` failed (exit status: 1): <last line>",
