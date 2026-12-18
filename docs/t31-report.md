@@ -41,7 +41,8 @@ Tests (each failed before its fix)
   screen says why). All 7 failed before. Broken by hand (refusals off; stash `rename`
   back to `id`): tests failed as expected, then restored.
 - 5: no failing test (release only). Verified by reading and by the debug tests that use
-  the hook (`tui_onboarding`, `remote`, `onboarding`, `backup`) passing. Release not built.
+  the hook (`tui_onboarding`, `remote`, `onboarding`, `backup`) passing. The release
+  side was checked with `cargo clippy --release -- -D warnings`; no binary was built.
 
 Gaps
 - The TUI's remote add/remove, branch delete and stash drop already queue or run without

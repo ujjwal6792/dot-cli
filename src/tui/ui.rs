@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use super::actions::{self, Keymap, Scope};
-use super::app::{App, Dialog, Load, Panel, Review, ScreenMode};
+use super::app::{App, BulkEntry, Dialog, Load, Panel, Review, ScreenMode};
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
@@ -2097,6 +2097,18 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     lines
 }
 
+fn untrack_lines(entries: &[BulkEntry]) -> Vec<Line<'static>> {
+    let mut l = vec![Line::from("Stop tracking these? HOME keeps its copies.")];
+    l.extend(entries.iter().take(12).map(|e| {
+        let slash = if e.is_dir { "/" } else { "" };
+        Line::from(format!("  ~/{}{slash}", e.rel))
+    }));
+    if entries.len() > 12 {
+        l.push(Line::from(format!("  … and {} more", entries.len() - 12)));
+    }
+    l
+}
+
 fn draw_dialog(
     f: &mut Frame,
     dialog: &Dialog,
@@ -2104,399 +2116,392 @@ fn draw_dialog(
     unchecked: &BTreeSet<u64>,
     keymap: &Keymap,
 ) {
-    let (title, lines): (String, Vec<Line>) =
-        match dialog {
-            Dialog::Review(r) => (
-                " Review pending items ".to_string(),
-                review_lines(r, unchecked, area),
-            ),
-            Dialog::Result(results) => {
-                let mut l = Vec::new();
-                for r in results {
-                    let (tag, colour) = match r.status {
-                        Outcome::Applied => ("applied", pal().added),
-                        Outcome::Stale => ("stale  ", pal().warning),
-                        Outcome::Failed => ("failed ", pal().error),
-                    };
-                    l.push(Line::from(vec![
-                        Span::styled(tag, Style::default().fg(colour)),
-                        Span::raw(format!(
-                            " {} {}",
-                            r.id.map_or(String::new(), |i| format!("#{i}")),
-                            r.summary
-                        )),
-                    ]));
-                    if let Some(m) = &r.message {
-                        l.push(Line::styled(
-                            format!("    {m}"),
-                            Style::default().fg(pal().muted),
-                        ));
-                    }
-                }
-                l.push(Line::from(""));
-                l.push(Line::from(
-                    "Stale and failed items are kept in the pending list.",
-                ));
-                (" Result ".to_string(), l)
-            }
-            Dialog::Details { text, .. } => {
-                let mut l: Vec<Line> = text.lines().map(|t| Line::from(t.to_string())).collect();
-                l.push(Line::from(""));
-                (" Details ".to_string(), l)
-            }
-            Dialog::Commit(b) => {
-                let mut l: Vec<Line> = b
-                    .text
-                    .split('\n')
-                    .map(|t| Line::from(t.to_string()))
-                    .collect();
-                if let Some(last) = l.last_mut() {
-                    last.spans
-                        .push(Span::styled("█", Style::default().fg(pal().warning)));
-                }
-                l.push(Line::from(""));
-                (
-                    if b.amend {
-                        " Amend the last commit "
-                    } else {
-                        " Commit staged changes "
-                    }
-                    .to_string(),
-                    l,
-                )
-            }
-            Dialog::ConfirmApply {
-                sel,
-                files,
-                replaced,
-            } => {
-                let mut l = vec![
-                    Line::from(match sel {
-                        Some(p) if p.len() == 1 => format!("Write ~/{} to HOME?", p[0]),
-                        Some(p) => format!("Write {} files to HOME?", p.len()),
-                        None => "Write every incoming file to HOME?".to_string(),
-                    }),
-                    Line::from("A snapshot is taken first."),
-                ];
-                if !replaced.is_empty() {
-                    l.push(Line::styled(
-                        "! replaces an existing file dotwarden never wrote here",
-                        Style::default().fg(pal().warning),
-                    ));
-                }
-                // The files that replace something come first; the keys line stays visible.
-                let mut rows: Vec<(bool, &String)> = replaced.iter().map(|p| (true, p)).collect();
-                rows.extend(
-                    files
-                        .iter()
-                        .filter(|p| !replaced.contains(p))
-                        .map(|p| (false, p)),
-                );
-                let room = usize::from(area.height)
-                    .saturating_sub(4 + l.len() + 1)
-                    .max(1);
-                let hidden = rows.len().saturating_sub(room);
-                let shown = if hidden > 0 { room - 1 } else { rows.len() };
-                for (replaces, path) in rows.iter().take(shown) {
-                    l.push(if *replaces {
-                        Line::styled(format!("! ~/{path}"), Style::default().fg(pal().warning))
-                    } else {
-                        Line::from(format!("  ~/{path}"))
-                    });
-                }
-                if hidden > 0 {
-                    l.push(Line::from(format!("  … and {} more", rows.len() - shown)));
-                }
-                let what = match sel {
-                    Some(p) if p.len() == 1 => format!("~/{}", p[0]),
-                    Some(p) => format!("{} files", p.len()),
-                    None => "every incoming file".to_string(),
+    let (title, lines): (String, Vec<Line>) = match dialog {
+        Dialog::Review(r) => (
+            " Review pending items ".to_string(),
+            review_lines(r, unchecked, area),
+        ),
+        Dialog::Result(results) => {
+            let mut l = Vec::new();
+            for r in results {
+                let (tag, colour) = match r.status {
+                    Outcome::Applied => ("applied", pal().added),
+                    Outcome::Stale => ("stale  ", pal().warning),
+                    Outcome::Failed => ("failed ", pal().error),
                 };
-                (format!(" Apply {what} "), l)
-            }
-            Dialog::GitCreate(name) => (
-                " New branch ".to_string(),
-                vec![Line::from(format!("Name: {name}█"))],
-            ),
-            Dialog::RemoteAdd { name, url: None } => (
-                " New remote 1/2: name ".to_string(),
-                vec![Line::from(format!("Name: {name}█"))],
-            ),
-            Dialog::RemoteAdd {
-                name,
-                url: Some(url),
-            } => (
-                " New remote 2/2: URL ".to_string(),
-                vec![
-                    Line::from(format!("Name: {name}")),
-                    Line::from(format!("URL:  {url}█")),
-                ],
-            ),
-            Dialog::GitConfirm { op, preview, .. } => {
-                let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
-                (format!(" {} ", git_title(op)), lines)
-            }
-            Dialog::ConfirmRevert(hash) => (
-                format!(" Revert commit {hash} "),
-                vec![
-                    Line::from(format!("Create a revert commit for {hash}?")),
-                    Line::from("HOME stays unchanged."),
-                ],
-            ),
-            Dialog::Sync(plan) => {
-                // The plan's first line names the machine and branch: it is the title.
-                let mut l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
-                l.extend(plan.question().map(Line::from));
-                let title = format!(
-                    " Sync {}: {} with {} ",
-                    plan.machine,
-                    plan.branch,
-                    plan.remote.as_deref().unwrap_or("no remote")
-                );
-                (title, l)
-            }
-            Dialog::SyncUnlock { plan, text } => {
-                let mut l: Vec<Line> = plan
-                    .vault_locked
-                    .iter()
-                    .map(|f| Line::from(format!("{f} needs the vault")))
-                    .collect();
-                l.push(Line::from(format!(
-                    "Vault passphrase: {}",
-                    "•".repeat(text.chars().count())
-                )));
-                (" Sync: unlock the vault ".to_string(), l)
-            }
-            Dialog::ConfirmPush => (
-                " Push the branch ".to_string(),
-                vec![
-                    Line::from("Push the branch to its remote?"),
-                    Line::from("Public remotes are refused."),
-                ],
-            ),
-            Dialog::Assign(e) => {
-                let what = if e.paths.len() == 1 {
-                    format!("~/{}", e.paths[0])
-                } else {
-                    format!("{} paths", e.paths.len())
-                };
-                let mut body: Vec<Line> = Vec::new();
-                let mut cursor_line = 0;
-                let mut group = "";
-                for (i, r) in e.rows.iter().enumerate() {
-                    if r.group != group {
-                        group = r.group;
-                        body.push(Line::styled(group, Style::default().fg(pal().folder)));
-                    }
-                    let (mark, colour) = match r.state {
-                        _ if e.variant => ("      ", Color::Reset),
-                        crate::assign::Tri::None => ("[ ] —  ", pal().muted),
-                        crate::assign::Tri::Include => ("[+] incl", pal().added),
-                        crate::assign::Tri::Exclude => ("[x] excl", pal().removed),
-                        crate::assign::Tri::Mixed => ("[~] mixed", pal().warning),
-                    };
-                    let value = r.target.split_once(':').map_or("", |(_, v)| v);
-                    let mut style = Style::default().fg(colour);
-                    if i == e.cursor {
-                        style = style.add_modifier(Modifier::REVERSED);
-                        cursor_line = body.len();
-                    }
-                    body.push(Line::from(Span::styled(
-                        format!("  {mark:<10} {value}"),
-                        style,
-                    )));
-                }
-                // Title, blank and footer take 3 lines; the rest scrolls around the cursor.
-                let window = usize::from(area.height.saturating_sub(4 + 3)).max(1);
-                if body.len() > window {
-                    let start = cursor_line
-                        .saturating_sub(window / 2)
-                        .min(body.len() - window);
-                    body = body.into_iter().skip(start).take(window).collect();
-                }
-                if e.rows.is_empty() {
-                    body.push(Line::from(
-                        "No machines to target · dw machine add registers one",
-                    ));
-                }
-                let mut l = vec![Line::styled(
-                    if e.variant {
-                        "Which target gets a variant made from the current content?"
-                    } else {
-                        "Which targets receive it?"
-                    },
-                    Style::default().add_modifier(Modifier::BOLD),
-                )];
-                l.extend(body);
-                l.push(Line::from(""));
-                let title = if e.variant {
-                    format!(" New variant of {what} ")
-                } else {
-                    format!(" Assign {what} ")
-                };
-                (title, l)
-            }
-            Dialog::Pick(p) => {
-                use super::app::PickFor;
-                let (title, question) = match &p.what {
-                    PickFor::VariantRemove(path) => (
-                        format!(" Remove variant of ~/{path} "),
-                        format!("Remove which variant of ~/{path}?"),
-                    ),
-                    PickFor::Unset(name) => {
-                        (format!(" Unset {name} "), format!("Unset what of {name}?"))
-                    }
-                    PickFor::Wire(name) => (
-                        format!(" Wire {name} "),
-                        format!("Wire {name} into which file?"),
-                    ),
-                };
-                let mut l = vec![Line::styled(
-                    question,
-                    Style::default().add_modifier(Modifier::BOLD),
-                )];
-                let shown = p.shown();
-                if matches!(p.what, PickFor::Wire(_)) {
-                    l.push(Line::styled(
-                        if p.literal {
-                            "Replaces the stand-in text in the file, which you type next."
-                        } else {
-                            "Replaces every occurrence of the value in the file."
-                        },
-                        Style::default().fg(pal().muted),
-                    ));
-                    l.push(Line::from(format!(
-                        "/{}█ {}/{}",
-                        p.filter,
-                        shown.len(),
-                        p.rows.len()
-                    )));
-                }
-                if shown.is_empty() {
-                    l.push(Line::from("No file matches; Backspace widens the list."));
-                }
-                let window = usize::from(area.height.saturating_sub(4 + 5)).max(1);
-                let start = p
-                    .cursor
-                    .saturating_sub(window / 2)
-                    .min(shown.len().saturating_sub(window));
-                for (i, (text, _)) in shown.iter().enumerate().skip(start).take(window) {
-                    let style = if i == p.cursor {
-                        Style::default().add_modifier(Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                    };
-                    l.push(Line::styled(format!("  {text}"), style));
-                }
-                l.push(Line::from(""));
-                (title, l)
-            }
-            Dialog::SettingPick {
-                key,
-                choices,
-                cursor,
-            } => {
-                let mut l = vec![Line::from(format!("Set {key} to:"))];
-                for (i, c) in choices.iter().enumerate() {
-                    let style = if i == *cursor {
-                        Style::default().add_modifier(Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                    };
-                    l.push(Line::styled(format!("  {c}"), style));
-                }
-                l.push(Line::from(""));
-                (format!(" Set {key} "), l)
-            }
-            Dialog::SettingInput { key, text, error } => {
-                let expected = crate::prefs::def(key).map_or(String::new(), crate::prefs::expected);
-                let mut l = vec![
-                    Line::from(format!("Allowed: {expected}")),
-                    Line::from(format!("{key}: {text}█")),
-                ];
-                if let Some(e) = error {
-                    l.push(Line::styled(e.clone(), Style::default().fg(pal().error)));
-                }
-                l.push(Line::from(""));
-                (format!(" Set {key} "), l)
-            }
-            Dialog::SettingConfirm(item) => {
-                let mut l: Vec<Line> = item
-                    .preview
-                    .data
-                    .iter()
-                    .chain(&item.preview.notes)
-                    .map(|t| Line::from(t.clone()))
-                    .collect();
-                l.push(Line::from(""));
-                l.push(Line::from("Add it to the pending list?"));
-                (format!(" {} ", item.summary), l)
-            }
-            Dialog::KeyCapture {
-                scope,
-                index,
-                error,
-            } => {
-                let action = &keymap.table(*scope)[*index];
-                let now = action
-                    .keys
-                    .iter()
-                    .map(|k| k.label())
-                    .collect::<Vec<_>>()
-                    .join(" / ");
-                let mut l = vec![
-                    Line::from(format!(
-                        "Press the new key for {} in {}.",
-                        action.name,
-                        scope.title()
+                l.push(Line::from(vec![
+                    Span::styled(tag, Style::default().fg(colour)),
+                    Span::raw(format!(
+                        " {} {}",
+                        r.id.map_or(String::new(), |i| format!("#{i}")),
+                        r.summary
                     )),
-                    Line::from(format!("Now: {now}; the new key replaces it.")),
-                    Line::styled(
-                        "Esc keeps the current key, so Esc and Ctrl-C cannot be bound here.",
-                        Style::default().fg(pal().muted),
-                    ),
-                ];
-                if let Some(e) = error {
+                ]));
+                if let Some(m) = &r.message {
                     l.push(Line::styled(
-                        format!("{e}; nothing was changed"),
-                        Style::default().fg(pal().error),
+                        format!("    {m}"),
+                        Style::default().fg(pal().muted),
                     ));
                 }
-                l.push(Line::from(""));
-                (format!(" New key for {} ", action.name), l)
             }
-            Dialog::ConfirmUntrack(entries) => {
-                let mut l = vec![Line::from("Stop tracking these? HOME keeps its copies.")];
-                l.extend(entries.iter().take(12).map(|e| {
-                    Line::from(format!("  ~/{}{}", e.rel, if e.is_dir { "/" } else { "" }))
-                }));
-                if entries.len() > 12 {
-                    l.push(Line::from(format!("  … and {} more", entries.len() - 12)));
+            l.push(Line::from(""));
+            l.push(Line::from(
+                "Stale and failed items are kept in the pending list.",
+            ));
+            (" Result ".to_string(), l)
+        }
+        Dialog::Details { text, .. } => {
+            let mut l: Vec<Line> = text.lines().map(|t| Line::from(t.to_string())).collect();
+            l.push(Line::from(""));
+            (" Details ".to_string(), l)
+        }
+        Dialog::Commit(b) => {
+            let mut l: Vec<Line> = b
+                .text
+                .split('\n')
+                .map(|t| Line::from(t.to_string()))
+                .collect();
+            if let Some(last) = l.last_mut() {
+                last.spans
+                    .push(Span::styled("█", Style::default().fg(pal().warning)));
+            }
+            l.push(Line::from(""));
+            (
+                if b.amend {
+                    " Amend the last commit "
+                } else {
+                    " Commit staged changes "
                 }
-                (format!(" Untrack {} entries ", entries.len()), l)
+                .to_string(),
+                l,
+            )
+        }
+        Dialog::ConfirmApply {
+            sel,
+            files,
+            replaced,
+        } => {
+            let mut l = vec![
+                Line::from(match sel {
+                    Some(p) if p.len() == 1 => format!("Write ~/{} to HOME?", p[0]),
+                    Some(p) => format!("Write {} files to HOME?", p.len()),
+                    None => "Write every incoming file to HOME?".to_string(),
+                }),
+                Line::from("A snapshot is taken first."),
+            ];
+            if !replaced.is_empty() {
+                l.push(Line::styled(
+                    "! replaces an existing file dotwarden never wrote here",
+                    Style::default().fg(pal().warning),
+                ));
             }
-            Dialog::ConfirmDiscard(paths) => (
-                format!(
-                    " Discard {} ",
+            // The files that replace something come first; the keys line stays visible.
+            let mut rows: Vec<(bool, &String)> = replaced.iter().map(|p| (true, p)).collect();
+            rows.extend(
+                files
+                    .iter()
+                    .filter(|p| !replaced.contains(p))
+                    .map(|p| (false, p)),
+            );
+            let room = usize::from(area.height)
+                .saturating_sub(4 + l.len() + 1)
+                .max(1);
+            let hidden = rows.len().saturating_sub(room);
+            let shown = if hidden > 0 { room - 1 } else { rows.len() };
+            for (replaces, path) in rows.iter().take(shown) {
+                l.push(if *replaces {
+                    Line::styled(format!("! ~/{path}"), Style::default().fg(pal().warning))
+                } else {
+                    Line::from(format!("  ~/{path}"))
+                });
+            }
+            if hidden > 0 {
+                l.push(Line::from(format!("  … and {} more", rows.len() - shown)));
+            }
+            let what = match sel {
+                Some(p) if p.len() == 1 => format!("~/{}", p[0]),
+                Some(p) => format!("{} files", p.len()),
+                None => "every incoming file".to_string(),
+            };
+            (format!(" Apply {what} "), l)
+        }
+        Dialog::GitCreate(name) => (
+            " New branch ".to_string(),
+            vec![Line::from(format!("Name: {name}█"))],
+        ),
+        Dialog::RemoteAdd { name, url: None } => (
+            " New remote 1/2: name ".to_string(),
+            vec![Line::from(format!("Name: {name}█"))],
+        ),
+        Dialog::RemoteAdd {
+            name,
+            url: Some(url),
+        } => (
+            " New remote 2/2: URL ".to_string(),
+            vec![
+                Line::from(format!("Name: {name}")),
+                Line::from(format!("URL:  {url}█")),
+            ],
+        ),
+        Dialog::GitConfirm { op, preview, .. } => {
+            let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
+            (format!(" {} ", git_title(op)), lines)
+        }
+        Dialog::ConfirmRevert(hash) => (
+            format!(" Revert commit {hash} "),
+            vec![
+                Line::from(format!("Create a revert commit for {hash}?")),
+                Line::from("HOME stays unchanged."),
+            ],
+        ),
+        Dialog::Sync(plan) => {
+            // The plan's first line names the machine and branch: it is the title.
+            let mut l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
+            l.extend(plan.question().map(Line::from));
+            let title = format!(
+                " Sync {}: {} with {} ",
+                plan.machine,
+                plan.branch,
+                plan.remote.as_deref().unwrap_or("no remote")
+            );
+            (title, l)
+        }
+        Dialog::SyncUnlock { plan, text } => {
+            let mut l: Vec<Line> = plan
+                .vault_locked
+                .iter()
+                .map(|f| Line::from(format!("{f} needs the vault")))
+                .collect();
+            l.push(Line::from(format!(
+                "Vault passphrase: {}",
+                "•".repeat(text.chars().count())
+            )));
+            (" Sync: unlock the vault ".to_string(), l)
+        }
+        Dialog::ConfirmPush => (
+            " Push the branch ".to_string(),
+            vec![
+                Line::from("Push the branch to its remote?"),
+                Line::from("Public remotes are refused."),
+            ],
+        ),
+        Dialog::Assign(e) => {
+            let what = if e.paths.len() == 1 {
+                format!("~/{}", e.paths[0])
+            } else {
+                format!("{} paths", e.paths.len())
+            };
+            let mut body: Vec<Line> = Vec::new();
+            let mut cursor_line = 0;
+            let mut group = "";
+            for (i, r) in e.rows.iter().enumerate() {
+                if r.group != group {
+                    group = r.group;
+                    body.push(Line::styled(group, Style::default().fg(pal().folder)));
+                }
+                let (mark, colour) = match r.state {
+                    _ if e.variant => ("      ", Color::Reset),
+                    crate::assign::Tri::None => ("[ ] —  ", pal().muted),
+                    crate::assign::Tri::Include => ("[+] incl", pal().added),
+                    crate::assign::Tri::Exclude => ("[x] excl", pal().removed),
+                    crate::assign::Tri::Mixed => ("[~] mixed", pal().warning),
+                };
+                let value = r.target.split_once(':').map_or("", |(_, v)| v);
+                let mut style = Style::default().fg(colour);
+                if i == e.cursor {
+                    style = style.add_modifier(Modifier::REVERSED);
+                    cursor_line = body.len();
+                }
+                body.push(Line::from(Span::styled(
+                    format!("  {mark:<10} {value}"),
+                    style,
+                )));
+            }
+            // Title, blank and footer take 3 lines; the rest scrolls around the cursor.
+            let window = usize::from(area.height.saturating_sub(4 + 3)).max(1);
+            if body.len() > window {
+                let start = cursor_line
+                    .saturating_sub(window / 2)
+                    .min(body.len() - window);
+                body = body.into_iter().skip(start).take(window).collect();
+            }
+            if e.rows.is_empty() {
+                body.push(Line::from(
+                    "No machines to target · dw machine add registers one",
+                ));
+            }
+            let mut l = vec![Line::styled(
+                if e.variant {
+                    "Which target gets a variant made from the current content?"
+                } else {
+                    "Which targets receive it?"
+                },
+                Style::default().add_modifier(Modifier::BOLD),
+            )];
+            l.extend(body);
+            l.push(Line::from(""));
+            let title = if e.variant {
+                format!(" New variant of {what} ")
+            } else {
+                format!(" Assign {what} ")
+            };
+            (title, l)
+        }
+        Dialog::Pick(p) => {
+            use super::app::PickFor;
+            let (title, question) = match &p.what {
+                PickFor::VariantRemove(path) => (
+                    format!(" Remove variant of ~/{path} "),
+                    format!("Remove which variant of ~/{path}?"),
+                ),
+                PickFor::Unset(name) => {
+                    (format!(" Unset {name} "), format!("Unset what of {name}?"))
+                }
+                PickFor::Wire(name) => (
+                    format!(" Wire {name} "),
+                    format!("Wire {name} into which file?"),
+                ),
+            };
+            let mut l = vec![Line::styled(
+                question,
+                Style::default().add_modifier(Modifier::BOLD),
+            )];
+            let shown = p.shown();
+            if matches!(p.what, PickFor::Wire(_)) {
+                l.push(Line::styled(
+                    if p.literal {
+                        "Replaces the stand-in text in the file, which you type next."
+                    } else {
+                        "Replaces every occurrence of the value in the file."
+                    },
+                    Style::default().fg(pal().muted),
+                ));
+                l.push(Line::from(format!(
+                    "/{}█ {}/{}",
+                    p.filter,
+                    shown.len(),
+                    p.rows.len()
+                )));
+            }
+            if shown.is_empty() {
+                l.push(Line::from("No file matches; Backspace widens the list."));
+            }
+            let window = usize::from(area.height.saturating_sub(4 + 5)).max(1);
+            let start = p
+                .cursor
+                .saturating_sub(window / 2)
+                .min(shown.len().saturating_sub(window));
+            for (i, (text, _)) in shown.iter().enumerate().skip(start).take(window) {
+                let style = if i == p.cursor {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default()
+                };
+                l.push(Line::styled(format!("  {text}"), style));
+            }
+            l.push(Line::from(""));
+            (title, l)
+        }
+        Dialog::SettingPick {
+            key,
+            choices,
+            cursor,
+        } => {
+            let mut l = vec![Line::from(format!("Set {key} to:"))];
+            for (i, c) in choices.iter().enumerate() {
+                let style = if i == *cursor {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default()
+                };
+                l.push(Line::styled(format!("  {c}"), style));
+            }
+            l.push(Line::from(""));
+            (format!(" Set {key} "), l)
+        }
+        Dialog::SettingInput { key, text, error } => {
+            let expected = crate::prefs::def(key).map_or(String::new(), crate::prefs::expected);
+            let mut l = vec![
+                Line::from(format!("Allowed: {expected}")),
+                Line::from(format!("{key}: {text}█")),
+            ];
+            if let Some(e) = error {
+                l.push(Line::styled(e.clone(), Style::default().fg(pal().error)));
+            }
+            l.push(Line::from(""));
+            (format!(" Set {key} "), l)
+        }
+        Dialog::SettingConfirm(item) => {
+            let mut l: Vec<Line> = item
+                .preview
+                .data
+                .iter()
+                .chain(&item.preview.notes)
+                .map(|t| Line::from(t.clone()))
+                .collect();
+            l.push(Line::from(""));
+            l.push(Line::from("Add it to the pending list?"));
+            (format!(" {} ", item.summary), l)
+        }
+        Dialog::KeyCapture {
+            scope,
+            index,
+            error,
+        } => {
+            let action = &keymap.table(*scope)[*index];
+            let now = action
+                .keys
+                .iter()
+                .map(|k| k.label())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let mut l = vec![
+                Line::from(format!(
+                    "Press the new key for {} in {}.",
+                    action.name,
+                    scope.title()
+                )),
+                Line::from(format!("Now: {now}; the new key replaces it.")),
+                Line::styled(
+                    "Esc keeps the current key, so Esc and Ctrl-C cannot be bound here.",
+                    Style::default().fg(pal().muted),
+                ),
+            ];
+            if let Some(e) = error {
+                l.push(Line::styled(
+                    format!("{e}; nothing was changed"),
+                    Style::default().fg(pal().error),
+                ));
+            }
+            l.push(Line::from(""));
+            (format!(" New key for {} ", action.name), l)
+        }
+        Dialog::ConfirmUntrack(entries) => (
+            format!(" Untrack {} entries ", entries.len()),
+            untrack_lines(entries),
+        ),
+        Dialog::ConfirmDiscard(paths) => (
+            format!(
+                " Discard {} ",
+                if paths.len() == 1 {
+                    format!("~/{}", paths[0])
+                } else {
+                    format!("{} files", paths.len())
+                }
+            ),
+            vec![
+                Line::from(format!(
+                    "Overwrite {} with the committed version?",
                     if paths.len() == 1 {
                         format!("~/{}", paths[0])
                     } else {
                         format!("{} files", paths.len())
                     }
-                ),
-                vec![
-                    Line::from(format!(
-                        "Overwrite {} with the committed version?",
-                        if paths.len() == 1 {
-                            format!("~/{}", paths[0])
-                        } else {
-                            format!("{} files", paths.len())
-                        }
-                    )),
-                    Line::from("A snapshot is taken first."),
-                ],
-            ),
-        };
+                )),
+                Line::from("A snapshot is taken first."),
+            ],
+        ),
+    };
     let w = area.width.saturating_sub(4).min(90);
     let mut lines = lines;
     lines.push(Line::styled(

@@ -3955,7 +3955,6 @@ fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionR
     }
     let all = applied.len() == results.len();
     Ok(Some(ActionReport {
-        confirm_untrack: Vec::new(),
         results: (!all).then_some(results),
         ..report(message)
     }))
@@ -4461,7 +4460,6 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 return Ok(report("Nothing to sync: everything is backed up".into()));
             }
             Ok(ActionReport {
-                confirm_untrack: Vec::new(),
                 sync_plan: Some(Box::new(plan)),
                 ..report("Sync plan ready: y runs it".into())
             })
@@ -4469,7 +4467,6 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
         ActionReq::SyncUnlock(plan, pass) => {
             if let Err(e) = crate::vault::unlock(store, &pass.0) {
                 return Ok(ActionReport {
-                    confirm_untrack: Vec::new(),
                     sync_plan: Some(plan),
                     ..report(format!("Vault not unlocked: {e:#}"))
                 });
@@ -4482,7 +4479,6 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 crate::sync::PushMode::Run,
             )?;
             Ok(ActionReport {
-                confirm_untrack: Vec::new(),
                 sync_plan: Some(Box::new(now)),
                 ..report("Vault unlocked: the plan is made again; y runs it".into())
             })
@@ -4493,7 +4489,6 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 crate::sync::changed_since(store, &opts, &plan, crate::sync::PushMode::Run)?
             {
                 return Ok(ActionReport {
-                    confirm_untrack: Vec::new(),
                     sync_plan: Some(Box::new(now)),
                     ..report("HOME changed since the plan was shown: review the new plan".into())
                 });
