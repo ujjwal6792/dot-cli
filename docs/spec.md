@@ -221,7 +221,11 @@ Verified in ticket 1 against the pinned chezmoi v2.73.3 and proven by
    anonymous public-remote probe is the exception: it gets none of them. Hooks, `core.fsmonitor`, URL rewrites, aliases
    and every other global setting are not applied. Other `GIT_*` variables are
    dropped; `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT` and
-   `SSH_AUTH_SOCK` pass through so SSH remotes work.
+   `SSH_AUTH_SOCK` pass through so SSH remotes work. Every bundled git runs with
+   `LC_ALL=C`, so the failure classifier (offline, authentication, rejected push,
+   not a repository, invalid name, timed out) reads English; an error names the
+   tool and subcommand that failed (`git push failed: ...`) and git's relevant
+   lines, never the whole command line (T37).
 8. **Isolation.** With explicit `--config/--source/--persistent-state/--cache/
    --destination` and `CHEZMOI_*` stripped, a pre-existing `~/.config/chezmoi`
    and `~/.local/share/chezmoi` are neither read (their data and source never
@@ -560,6 +564,12 @@ public; offline skips the check with a warning. Unverifiable hosts require a
 one-time human confirmation that the remote is private, stored per remote in
 `machine.toml`; agents cannot give it.
 
+**Local remotes are strict** (T37). A remote that is not a URL (`https://`,
+`ssh://`, `git://`, or `host:path`) must be an absolute path, start with `~` or
+`./`, or be a `file://` URL: `dw remote add origin nonsense` is refused (exit 2).
+A leading `~` is stored as the home directory. When the remote is added, a local
+path must pass `git ls-remote`, or it is refused (exit 2) with git's reason.
+
 **Clone pushes the registration.** `dw clone` by a human pushes the "Register
 machine" commit to the cloned remote right away (metadata only; the privacy check
 runs first), so two new machines never diverge on their registrations. Offline,
@@ -831,7 +841,7 @@ Layout (numbered as lazygit's): left column 1 Status (branch, ahead/behind, the
 vault state when there is a vault, the backup state; the machine name only when
 it is not registered or when there are several), 2 Changes, 3 Git (Commits /
 Branches / Remotes / Stash), and 4 Machines (registry, assignments, preview-as)
-only once a second machine is registered. Right: main view (diff via delta,
+only once a second machine is registered. Right: main view (diff via delta, laid out for the width of the pane,
 preview, assignment editor); the Pending list below it only while it holds
 items. `V` opens Values full screen. Narrow terminals show the focused panel
 with the main view below it. The TUI always opens on Changes; the browser is
