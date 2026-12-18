@@ -195,8 +195,13 @@ Agreed order after T13. Each milestone ends with the full suite green.
 2. **Approvals and messages**: T26, T27, T28.
 3. **TUI**: T19, T20a, T21.
 4. **Settings**: T14.
-5. **Release**: T22, T29, T15 (tags `v1.0.0-rc.1`).
-6. **After rc.1**: T20b.
+5. **Release preparation**: T22, T29.
+6. **Audit work** (owner, 2026-12-18): T31, T32, T33, T34, T35, T36, T38 in the
+   checkout, in that order; T37 beside them in the second worktree from T32 on.
+   The owner merges each after its report. The counts in these tickets come from
+   the audit; a ticket's first step recounts its own and reports any difference.
+7. **Release**: T15 (tags `v1.0.0-rc.1`).
+8. **After rc.1**: T20b. After v1.0.0: the desktop app (ADR 0010).
 
 Two lanes run in parallel from T27 on (owner, 2026-11-18): T27 → T19 → T28 → T22 in
 the checkout, and T20a → T21 → T14 in a second worktree; each ticket is merged into
@@ -557,7 +562,7 @@ needed a review before it became a change, and an accidental key had no undo.
   and every 10 s, and keeps the old rows meanwhile. Its git queries, chezmoi's
   classification and the folder walk run side by side.
 - A human's TUI items apply at once and `z` undoes them; agents' items and
-  folders of more than 100 files stay pending.
+  folders of more than 100 files stay pending (agents: the CLI's rule from T35).
 - Changes is one list (no tabs) with git's status codes; `a` toggles stage all.
   The TUI opens on Changes once something is tracked.
 - Decluttered: Machines shows from two machines on, Pending only with items,
@@ -569,6 +574,276 @@ needed a review before it became a change, and an accidental key had no undo.
   v2 call for branch facts.
 
 Acceptance: the TUI tests drive each of these; the full suite stays green.
+
+## T31: Five fixes: work lost or scrambled, rules skipped (audit, 2026-12-18)
+
+Spec §8 (pending list, agents), §9 (one JSON field), §10 (file browser, text
+entry). Found by running the tool and by reading; the suite was green over all
+five. One branch for the five.
+
+- **A stash drop no longer makes the pending list unreadable.** A queued
+  `dw stash drop` (no `--yes` without a terminal, or an agent) wrote an item in
+  which the stash's `id` collided with the item's own, and `pending`, `track` and
+  `approve` then failed with "duplicate field `id`". The stash is stored and
+  printed as `stash`: the one `--json` change of the audit work, and spec §9
+  follows (owner, 2026-12-18). Every kind of pending item is written and read
+  back unchanged. `pending.json` may change shape with no migration.
+- **`a` in the file browser does not untrack by mistake.** A folder that only
+  holds tracked files counted as tracked, so `a` at `~` untracked everything
+  shown. Only a tracked file or a tracked folder counts. When every row is
+  tracked, `a` asks before untracking them (dialog pattern R4, the paths listed,
+  `y` only); tracking stays immediate and `z` undoes both. Spec §10 follows.
+- **A paste is text, never keys.** Bracketed paste is switched on with the screen
+  and off at every handoff and at exit. Pasted text goes into the focused text
+  input: the commit box keeps its line breaks, a one-line input takes the first
+  line. With no text input focused a paste does nothing. Editing inside an input
+  (cursor, word delete, scrolling) is T36.
+- **An agent in the TUI is refused what the CLI refuses it.** The TUI wrote
+  "human" as the requester and ran the action. Until T35 gives it pending items,
+  it is refused with a message for: unlocking the vault and storing a secret
+  (the check moves from the CLI handler into the vault itself), applying a
+  pending item that needs a human, push, the push of a sync, discard, and
+  resolving a conflict.
+- **The public-remote check cannot be switched off in a release build.**
+  `DOTWARDEN_VISIBILITY_PROBE` is honoured in debug builds only, as the vault's
+  test hooks are.
+
+Not a defect after all: "committing part of a file turns the rest into a
+conflict" did not reproduce in 16 runs through the CLI and the TUI; its
+regression test is in T33.
+
+Acceptance: one test per bullet that fails before the fix. A round trip of every
+kind of pending item through `pending.json`, and `dw stash drop` followed by
+`dw pending`. `a` where rows are tracked files and folders holding tracked files
+untracks nothing; where every row is tracked it asks, and `Esc` changes nothing.
+A pasted two-paragraph message becomes one commit with that message and no panel
+key runs. With an agent's name set, each listed TUI action changes nothing and
+says why. The full suite stays green.
+
+Blocked by nothing; the first of the audit work, all of which lands before T15.
+
+## T32: The repository transaction (audit candidate 3)
+
+No spec change. "Change the repository and chezmoi's state, or leave both as they
+were" is written by hand at eleven sites (`changes`, `hunks`, `stashes`, `track`,
+`undo`, `conflicts`, `restores`); at most of them a failed put-back hides the
+first error and skips the rest of the put-back.
+
+- One module (`src/txn.rs`) owns the clean check, the saved index tree, the copy
+  of chezmoi's state, the put-back and one wording. A caller supplies only the
+  change, and says what it covers: the repository, the repository and the state,
+  or the state alone.
+- On failure every put-back step is attempted and the first error is kept. The
+  caller learns one of two things: everything was put back, or it was not, with
+  each step's error and how to recover.
+- A site that also writes HOME (stash push and pop, restore) names what to put
+  back there; the module decides when. A transaction may run inside another.
+- Undo's saved point is the same saved point.
+- When several pending items are applied and the repository cannot be put back
+  after one of them, the run stops and the rest are reported as not applied
+  (owner, 2026-12-18); today they run on.
+
+Acceptance: tests at the module with a real repository and no fake tool: a
+failing change puts the tree and the state back exactly; a failing put-back
+(`.git/index.lock` made by the change) still restores the state and keeps the
+first error; a failing state restore still restores the repository; inner and
+outer transactions; the order of the HOME put-back. The loose helpers are gone
+from `src/track.rs`. Existing tests pass unchanged.
+
+Blocked by T31.
+
+## T33: The change as a typed classification result (audit candidate 5)
+
+Spec §5, §9 (shapes unchanged), §10. The change's kind is a string with two
+undocumented values, and its path means HOME or the repository depending on that
+string; about 39 comparisons in 11 files guess.
+
+- **A merge in progress and a restore under review are facts about the
+  repository**, not kinds of change (owner, 2026-12-18; GLOSSARY.md). Status
+  carries them. During a merge with no conflict left, Changes no longer says
+  "Nothing tracked yet" and the next step is to continue the merge, in
+  `dw status` and in the TUI.
+- **A change says where it is**: a HOME path or a repository file. Its kind is a
+  closed set. A diff is found by that place, not by its label, so a staged
+  repository file shows its diff in the TUI as `dw diff` does.
+- `--json` keeps its strings (`modified`, `deleted`, `new`, `removed`, `repo`,
+  `merge`, `restore`), written in one place. Text for people names a repository
+  file by what it is (hide rules, machine list), never by its storage path.
+- `src/changes.rs` is divided: classification with a core that takes facts and
+  spawns nothing, staging, discard, apply, commit, and diff with its colouring.
+
+Acceptance: a table test of classification from facts alone, with at least:
+local, new, deleted, mode-only, staged, a variant, incoming, conflict, a staged
+repository file, a file assigned elsewhere, and a merge in progress with nothing
+unresolved. One test that serialises each kind and compares it with spec §9. End
+to end: stage one line, commit, and the rest of the file is a Local change while
+a two-machine conflict is still a Conflict. No comparison of a kind as a string
+remains outside the JSON rendering.
+
+Blocked by T32.
+
+## T34: A kind of pending item in one place (audit candidate 2)
+
+Spec §8, §9 (shapes unchanged). Adding one kind touches up to 50 match sites in
+14 files; two dispatchers apply items and one has `unreachable!` arms for seven
+kinds; three lists say which kinds need a human.
+
+- The kinds are a closed set (owner, 2026-12-18). Each kind is one file with one
+  function that turns a request into a plan: the typed change to the repository,
+  effects outside it (a push, a remote, a branch, a stash, HOME files), the
+  stale guard and the preview.
+- One engine carries out any plan and knows no kind by name. Items that can
+  share a commit have their plans merged; plans that touch the same thing are
+  applied one by one instead. The plan shown in a preview is the plan carried
+  out.
+- What a kind needs from a human, its words for the journal and whether it runs
+  alone are stated once per kind. Labels and previews hold no key or command
+  names (ADR 0010).
+- `pending.json` stores the request, the guard and the preview, never the plan,
+  so no secret's bytes reach it. `--json` keeps its flat shape. The code for
+  pushes stored before T26 is deleted.
+- `src/track.rs` is dissolved: HOME paths, fingerprints, `ls`, the toggle and the
+  engine each get a home, behind a re-export until the last part.
+
+Parts, each merged green: split `track.rs`; the request type and its stored
+form; the per-kind facts and one approval list; the engine with track, untrack
+and hide; the repository-only kinds; the kinds with outside effects; delete the
+re-export.
+
+Acceptance: the engine tested with a fake kind (one commit for a run, a failed
+plan put back and retried one by one, a stale item skipped while others apply,
+a clash, the journal entry). A round trip per kind. Per-kind tests of the plan
+with no apply. `tests/approvals.rs` passes unchanged. Reviewing a folder of more
+than 100 files with a detected secret is not slower than before by more than a
+tenth. Adding a kind means one file and three match arms, and the report shows
+it.
+
+Blocked by T33.
+
+## T35: One operation behind each command and key (audit candidates 1 and 7)
+
+Spec §8, §9 (text and JSON byte-identical), §10; ADR 0007, ADR 0010. The steps
+of an action (lock, recheck, approval, apply, wording) are written once in a CLI
+handler and again in the TUI, and have drifted: the TUI skips the approval rule,
+push takes no lock, and errors reach the TUI as strings.
+
+- An operation is planned, then run. The plan is what `--dry-run` prints, what a
+  confirmation shows and what a pending item previews. If the state moved in
+  between, the run is refused as stale (exit 7) with a fresh plan.
+- The operation reads who is asking; no caller can claim to be human. A caller
+  says only whether a human saw the plan and said yes. The approval rule of ADR
+  0007 exists in this one place, so an agent in the TUI gets a pending item as in
+  the CLI, and T31's refusals are removed.
+- The outcome is typed: what was done, typed advice for the next step, and what
+  it touched. One module writes the sentence; the CLI adds its command, the TUI
+  its key. The TUI reloads what was touched, not six things every time.
+- Errors are typed, with the spec §9 exit code and "busy" among them.
+- The `--json` shapes are written by the CLI (owner, 2026-12-18). CLI output does
+  not change by a byte; TUI messages may, and each part lists those that did.
+- Diverged history is no longer a dead end in the TUI: the advice offers taking
+  in the remote's commits by a merge.
+
+Parts, each merged green (owner, 2026-12-18): one shared TUI test driver in
+`tests/common/mod.rs` in place of 13 private copies, and golden files of every
+`--json` output; typed errors and push; discard; remotes, branch delete, stash
+drop and apply; the track family (track, untrack, hide, assign, variant, values,
+encrypt, settings, the pending list); pull, fetch, undo, revert and merges;
+sync; then delete `run_action`, the TUI's action report, the exit-number probe
+and the `json` flags.
+
+Acceptance: per operation, one table over who asks (a human who agreed, a human
+who did not, an agent) and the state (ready, stale, nothing to do), giving the
+outcome and the exit code. An agent pressing `P` in the TUI leaves one pending
+push and the remote unmoved. The golden `--json` files are unchanged. No
+sentence from the shared module holds a key or a command name.
+
+The CLI's rule holds everywhere (owner, 2026-12-18): what needs no human applies
+when an agent asks for it, in the TUI as with `dw track --apply`; what needs a
+human becomes a pending item. T30 kept every agent's item pending in the TUI;
+this replaces that, and a folder of more than 100 files still stays pending.
+
+Blocked by T34.
+
+## T36: A TUI screen or dialog as one module (audit candidate 4)
+
+Spec §10, §12. One dialog's knowledge sits in eight places in three files; key
+handling and drawing disagree on which screen is on top; text entry is written
+separately for 13 fields and only appends.
+
+- Each screen, dialog and panel is one module with its state, its keys, its
+  footer and its drawing; drawing changes nothing. They stay terminal-specific
+  (ADR 0010).
+- One stack of layers replaces the five optional full screens. Keys go to the
+  top layer and drawing walks the same stack.
+- **One text input** for all 13 fields: cursor by character and word, delete by
+  word and to either end, horizontal scroll, masking, paste, several lines for
+  the commit box. Text refused by an operation is kept. Its editing keys are
+  fixed and listed in `?`.
+- **One list cursor** for Changes, the file browser, Review, Settings and the
+  pickers; Review moves in the order its rows are drawn.
+- **One declaration per action.** Down, Cancel and Submit are 26, 30 and 22
+  table rows today. Every `[keys]` name keeps the keys it reaches now. Settings
+  shows one row per name and writes the flat `[keys]` entry, so push is one edit;
+  a row says what else its name reaches. No name is split before v1.0.0.
+
+Parts, each merged green: tests read the top layer through two accessors, and a
+layout function replaces the size written while drawing; the text input and the
+list cursor; the stack with overlays and confirmations; the other dialogs; the
+full screens; the panels and the driver; the key table.
+
+Acceptance: a dialog is tested with key events and a small buffer and no `App`.
+The 116 TUI tests that only send keys and read the screen pass unchanged. A
+golden test holds the effective keymap for each of the 136 names, flat and
+scoped, before and after. Every key a footer or `?` offers is handled. A long
+commit subject can be edited in the middle.
+
+Blocked by T35. T20b follows it.
+
+## T37: The bundled-tool seam (audit candidate 6)
+
+ADR 0002 holds. Runs in the second worktree beside T32–T36 and stays out of
+`src/changes.rs`, `src/track.rs`, `src/pending.rs` and `src/cmds.rs` until its
+last part.
+
+- Running a tool goes through one seam with two adapters: the real process, and
+  a scripted one for tests that answers by arguments, delays or fails. The 101
+  call sites keep their signatures.
+- Tool failures are typed (offline, authentication, rejected push, not a
+  repository, invalid name, timed out), replacing matches on git's text. Bundled
+  git always speaks English (`LC_ALL=C`; owner, 2026-12-18).
+- An error names what failed and git's relevant lines, not the whole command
+  line; a rejected push keeps its "fetch first" line.
+- A local-path remote is absolute, starts with `~` or `./`, or is `file://`, and
+  must pass a git check when added (owner, 2026-12-18). Spec follows.
+- Diffs are sized to the pane they are drawn in.
+- Opener, clipboard, `gh` and version probes go through the seam; handing the
+  terminal to an editor or lazygit stays direct, built in one function.
+- Last, after T35 merges: the direct spawns left in `changes.rs` and `cmds.rs`.
+
+Acceptance: a failing and a slow tool are tested in-process with the scripted
+adapter; a table test classifies captured git output with nothing spawned; the
+remote check's three answers need no network; `dw remote add origin nonsense`
+is refused. Tests using the real tools and the fake `libexec` pass unchanged.
+
+Blocked by T31; its last part by T35.
+
+## T38: The TUI reaches what the CLI reaches
+
+Spec §10 follows. Nine operations have no place in the TUI: machine add,
+rename, retire and use; snapshot restore; archive export and import; changing
+the vault passphrase and using the recovery code; removing a value; unsetting a
+secret; upgrading templates.
+
+- Each is an operation from T35, so this ticket adds only keys, dialogs and
+  wording: machines on the Machines panel, values on the Values screen, the
+  vault and recovery where their state is shown.
+- The first commit proposes the keys and dialogs in spec §10 for the owner's
+  review before any code.
+
+Acceptance: a TUI test per operation that ends in the same state as its CLI
+command; each appears in its footer and in `?`.
+
+Blocked by T36.
 
 ## T15: Distribution and multi-machine acceptance
 

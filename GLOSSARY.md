@@ -82,6 +82,17 @@ A tracked file changed both locally and by an incoming change, resolved hunk by 
 A committed change from another machine that has been pulled but not yet written to
 HOME.
 
+**Merge in progress**:
+Taking in another machine's commits has stopped at conflicts and waits to be
+finished or abandoned; until then nothing else changes the repository. It can
+outlast its last conflict.
+_Avoid_: mid-merge, merge state
+
+**Repository file**:
+A file the repository keeps for itself rather than for HOME, such as the hide
+rules or the machine list.
+_Avoid_: repo file, source file
+
 **Apply**:
 Write incoming changes into HOME.
 
@@ -110,6 +121,16 @@ A requested but not yet reviewed operation, such as tracking, assigning or
 encrypting, waiting in the pending list for one combined review; or an agent's
 request, such as a push, waiting there for a human's approval.
 _Avoid_: pending action, plan, draft
+
+**Operation**:
+One thing a person or an agent asks dotwarden to do, such as track, discard or
+push. It follows the same rules wherever it is asked for: the CLI, the terminal UI
+or, later, the desktop app.
+
+**Outcome**:
+What an operation did: it ran, it became a pending item, or it was refused,
+together with the next step when there is one.
+_Avoid_: result message, report
 
 ## Secrets
 
