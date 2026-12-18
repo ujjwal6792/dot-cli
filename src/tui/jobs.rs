@@ -92,6 +92,8 @@ pub struct ActionReport {
     pub refused: Vec<std::path::PathBuf>,
     /// The sync plan to open the dialog with.
     pub sync_plan: Option<Box<crate::sync::Plan>>,
+    /// Tracked entries `a` asks to untrack, for the confirmation dialog.
+    pub confirm_untrack: Vec<crate::tui::app::BulkEntry>,
 }
 
 /// Branches, stashes and remotes for the Git panel tabs.

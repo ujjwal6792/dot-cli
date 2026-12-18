@@ -134,6 +134,26 @@ fn stash_round_trips_staged_tracking_additions_and_removals() {
 }
 
 #[test]
+fn a_queued_stash_drop_leaves_the_pending_list_readable() {
+    let t = setup();
+    edit(&t, ".a", "saved\n");
+    t.dw_ok(&["stash", "push", "--yes"]);
+    let id = t.dw_json(&["stash", "list"])[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fails(&t, &["stash", "drop"], 3);
+    let list = t.dw_json(&["pending", "list"]);
+    let item = &list["items"][0];
+    assert_eq!(item["kind"], "stash_drop");
+    assert_eq!(item["stash"], id.as_str());
+    assert!(item["id"].is_number(), "the item keeps its own id");
+    let (code, out) = t.dw_tty(&["approve"], "y\n");
+    assert_eq!(code, 0, "{out}");
+    assert!(t.dw_json(&["stash", "list"]).as_array().unwrap().is_empty());
+}
+
+#[test]
 fn stash_pop_conflicts_retain_payload_and_drop_is_explicit() {
     let t = setup();
     edit(&t, ".a", "saved\n");

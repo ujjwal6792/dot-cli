@@ -517,10 +517,10 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
                 .insert(path.clone(), home_fingerprint(&home.join(path)));
             g.repo.extend(crate::detect::guard(store, ctx, action));
         }
-        Action::StashDrop { id } => {
+        Action::StashDrop { stash } => {
             g.repo.insert(
-                format!("stash:{id}"),
-                crate::stashes::get(store, Some(id)).map_or("-".into(), |s| s.index_commit),
+                format!("stash:{stash}"),
+                crate::stashes::get(store, Some(stash)).map_or("-".into(), |s| s.index_commit),
             );
         }
         Action::BranchDelete { name, .. } => {
@@ -2283,8 +2283,8 @@ pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<Ite
                     (Vec::new(), Some(note))
                 })
             }
-            Action::StashDrop { id } => crate::stashes::drop_locked(store, id)
-                .map(|()| (Vec::new(), Some(format!("dropped stash {id}")))),
+            Action::StashDrop { stash } => crate::stashes::drop_locked(store, stash)
+                .map(|()| (Vec::new(), Some(format!("dropped stash {stash}")))),
             Action::BranchDelete { name, force } => {
                 crate::branches::delete_locked(store, name, *force)
                     .map(|()| (Vec::new(), Some(format!("deleted branch {name}"))))

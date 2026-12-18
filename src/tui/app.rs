@@ -621,6 +621,8 @@ pub enum Dialog {
     Commit(CommitBox),
     /// `d` in Changes: y/n before overwriting these HOME paths.
     ConfirmDiscard(Vec<String>),
+    /// `a` in Files when every entry is tracked: y/n before untracking them.
+    ConfirmUntrack(Vec<BulkEntry>),
     /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
     /// listing the files it writes and which of them replace an existing file
     /// that dotwarden never wrote here.
@@ -683,6 +685,7 @@ impl Dialog {
             Dialog::Result(_) => Scope::Result,
             Dialog::Commit(_) => Scope::Commit,
             Dialog::ConfirmDiscard(_) => Scope::ConfirmDiscard,
+            Dialog::ConfirmUntrack(_) => Scope::ConfirmUntrack,
             Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
             Dialog::ConfirmPush => Scope::ConfirmPush,
             Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
@@ -1496,6 +1499,9 @@ impl App {
                         if let Some(plan) = report.sync_plan {
                             self.dialog = Some(Dialog::Sync(plan));
                         }
+                        if !report.confirm_untrack.is_empty() {
+                            self.dialog = Some(Dialog::ConfirmUntrack(report.confirm_untrack));
+                        }
                     }
                     Err(e) => {
                         if e.starts_with("Busy:") {
@@ -1651,6 +1657,16 @@ impl App {
                 _ => {
                     handled = false;
                     self.dialog = Some(Dialog::ConfirmDiscard(paths))
+                }
+            },
+            Dialog::ConfirmUntrack(entries) => match act {
+                Act::Yes => self.request_action(ActionReq::Toggle(
+                    entries.into_iter().map(|e| e.path).collect(),
+                )),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmUntrack(entries))
                 }
             },
             Dialog::ConfirmApply {
@@ -3740,6 +3756,7 @@ impl App {
 
 fn report(message: String) -> ActionReport {
     ActionReport {
+        confirm_untrack: Vec::new(),
         merge_conflicts: false,
         message,
         results: None,
@@ -3910,6 +3927,7 @@ fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionR
     }
     let all = applied.len() == results.len();
     Ok(Some(ActionReport {
+        confirm_untrack: Vec::new(),
         results: (!all).then_some(results),
         ..report(message)
     }))
@@ -4068,12 +4086,26 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 )
             } else {
                 let rest = pick(&|e| !settled(e));
-                let all = if rest.is_empty() {
-                    pick(&|e| !skip.contains(&e.path))
-                } else {
-                    rest
-                };
-                (all, "nothing to track here")
+                if rest.is_empty() {
+                    // Only a tracked file or a tracked folder counts as tracked;
+                    // a folder that merely holds tracked files does not.
+                    let live: Vec<&BulkEntry> =
+                        entries.iter().filter(|e| !skip.contains(&e.path)).collect();
+                    let all_tracked = !live.is_empty()
+                        && live.iter().all(|e| {
+                            !marks.contains_key(&e.rel)
+                                && matches!(
+                                    tracked.state_of(&e.rel, e.is_dir),
+                                    source::TrackState::Tracked | source::TrackState::TrackedFolder
+                                )
+                        });
+                    if all_tracked {
+                        let mut r = report(format!("Untrack {} entries?", live.len()));
+                        r.confirm_untrack = live.into_iter().cloned().collect();
+                        return Ok(r);
+                    }
+                }
+                (rest, "nothing to track here")
             };
             if paths.is_empty() {
                 return Ok(report(none.into()));
@@ -4169,6 +4201,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             });
             let refused: Vec<_> = refused.into_iter().map(|(p, _)| p).collect();
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message,
                 results,
@@ -4185,6 +4218,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 return Ok(r);
             }
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message: t.message,
                 results: None,
@@ -4198,6 +4232,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let lock = store.lock()?;
             let gone = pending::drop_items(store, &lock, &[id])?;
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message: format!("Dropped {}: {}", gone[0].label(), gone[0].summary),
                 results: None,
@@ -4363,6 +4398,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 return Ok(report("Nothing to sync: everything is backed up".into()));
             }
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 sync_plan: Some(Box::new(plan)),
                 ..report("Sync plan ready: y runs it".into())
             })
@@ -4370,6 +4406,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
         ActionReq::SyncUnlock(plan, pass) => {
             if let Err(e) = crate::vault::unlock(store, &pass.0) {
                 return Ok(ActionReport {
+                    confirm_untrack: Vec::new(),
                     sync_plan: Some(plan),
                     ..report(format!("Vault not unlocked: {e:#}"))
                 });
@@ -4382,6 +4419,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 crate::sync::PushMode::Run,
             )?;
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 sync_plan: Some(Box::new(now)),
                 ..report("Vault unlocked: the plan is made again; y runs it".into())
             })
@@ -4392,6 +4430,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 crate::sync::changed_since(store, &opts, &plan, crate::sync::PushMode::Run)?
             {
                 return Ok(ActionReport {
+                    confirm_untrack: Vec::new(),
                     sync_plan: Some(Box::new(now)),
                     ..report("HOME changed since the plan was shown: review the new plan".into())
                 });
@@ -4516,6 +4555,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 .filter(|r| r.status == track::Outcome::Applied)
                 .count();
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message: format!("Applied {applied} of {} item(s)", results.len()),
                 results: Some(results),
@@ -4827,6 +4867,11 @@ mod tests {
                 amend: false,
             })),
             Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(vec![".zshrc".into()])),
+            Scope::ConfirmUntrack => Some(Dialog::ConfirmUntrack(vec![BulkEntry {
+                path: "/home/.zshrc".into(),
+                rel: ".zshrc".into(),
+                is_dir: false,
+            }])),
             Scope::ConfirmApply => Some(Dialog::ConfirmApply {
                 sel: None,
                 files: Vec::new(),

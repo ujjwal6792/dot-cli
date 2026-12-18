@@ -290,6 +290,7 @@ pub enum Scope {
     Details,
     Commit,
     ConfirmDiscard,
+    ConfirmUntrack,
     ConfirmApply,
     ConfirmPush,
     ConfirmRevert,
@@ -364,7 +365,7 @@ impl Scope {
         )
     }
 
-    pub const ALL: [Scope; 62] = [
+    pub const ALL: [Scope; 63] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -395,6 +396,7 @@ impl Scope {
         Scope::Details,
         Scope::Commit,
         Scope::ConfirmDiscard,
+        Scope::ConfirmUntrack,
         Scope::ConfirmApply,
         Scope::ConfirmPush,
         Scope::ConfirmRevert,
@@ -497,6 +499,7 @@ impl Scope {
             Scope::Details => "Details",
             Scope::Commit => "Commit",
             Scope::ConfirmDiscard => "Discard",
+            Scope::ConfirmUntrack => "Untrack",
             Scope::ConfirmApply => "Apply",
             Scope::ConfirmPush => "Push",
             Scope::ConfirmRevert => "Revert",
@@ -933,7 +936,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::TrackAll,
                         &[ch('a')],
                         "track all",
-                        "Track every visible entry of the folder, or untrack them when all are; z undoes",
+                        "Track every visible entry of the folder, or ask to untrack them when all are tracked; z undoes",
                         F,
                     ),
                     a!(
@@ -1921,6 +1924,20 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         &[ch('y')],
                         "discard",
                         "Overwrite the file (snapshot first)",
+                        F,
+                    ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::ConfirmUntrack => {
+            const {
+                &[
+                    a!(
+                        Act::Yes,
+                        &[ch('y')],
+                        "untrack",
+                        "Stop tracking these entries (z undoes)",
                         F,
                     ),
                     CANCEL,

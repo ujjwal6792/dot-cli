@@ -343,11 +343,61 @@ fn a_tracks_the_rest_of_the_folder_and_a_second_a_untracks_all() {
     );
 
     tui.press('a');
+    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmUntrack(_))));
+    assert_eq!(tracked(&tui).len(), 3, "a only asks");
+    tui.press('y');
     assert!(
         tracked(&tui).is_empty(),
-        "all were tracked: a untracks them"
+        "all were tracked: a untracks them once confirmed"
     );
     assert!(pending(&tui.t).is_empty());
+}
+
+#[test]
+fn a_does_not_count_a_folder_holding_tracked_files_as_tracked() {
+    let t = initialised();
+    write(&t, "d/one", "1");
+    write(&t, "d/sub/inner", "2");
+    t.dw_ok(&["track", "d/one", "d/sub/inner", "--apply"]);
+    let mut tui = open(t);
+    tui.enter("d");
+    let before = tracked(&tui);
+    assert_eq!(before.len(), 2, "{before:?}");
+
+    tui.press('a');
+    assert!(tui.app.dialog.is_none(), "{}", tui.screen());
+    assert_eq!(tracked(&tui), before, "nothing was untracked");
+    assert!(tui.screen().contains("nothing to track here"));
+}
+
+#[test]
+fn a_asks_before_untracking_everything_esc_changes_nothing_and_z_undoes_the_untrack() {
+    let t = initialised();
+    write(&t, "d/one", "1");
+    write(&t, "d/two", "2");
+    t.dw_ok(&["track", "d/one", "d/two", "--apply"]);
+    let mut tui = open(t);
+    tui.enter("d");
+
+    tui.press('a');
+    let screen = tui.screen();
+    assert!(
+        screen.contains("~/d/one") && screen.contains("~/d/two"),
+        "the paths are listed:\n{screen}"
+    );
+    tui.press_key(KeyCode::Esc);
+    assert!(tui.app.dialog.is_none());
+    assert_eq!(tracked(&tui).len(), 2, "Esc changes nothing");
+
+    tui.press('a');
+    tui.press('n');
+    assert_eq!(tracked(&tui).len(), 2, "only y confirms");
+    tui.press_key(KeyCode::Esc);
+    tui.press('a');
+    tui.press('y');
+    assert!(tracked(&tui).is_empty());
+    tui.press('z');
+    assert_eq!(tracked(&tui), ["d/one", "d/two"], "z restores");
 }
 
 #[test]
@@ -426,6 +476,7 @@ fn a_flagged_file_is_refused_with_details_and_a_second_a_still_deselects_all() {
     tui.press_key(KeyCode::Esc);
     assert!(tui.app.dialog.is_none());
     tui.press('a');
+    tui.press('y');
     assert!(
         tracked(&tui).is_empty(),
         "the refused entry does not block untracking the rest: {:?}",
@@ -477,6 +528,9 @@ fn a_and_shift_a_keep_working_in_any_order() {
     // (key, tracked count after the press)
     for (k, n) in [('a', 3), ('A', 3), ('a', 0), ('a', 3), ('A', 3), ('a', 0)] {
         tui.press(k);
+        if tui.app.dialog.is_some() {
+            tui.press('y');
+        }
         assert_eq!(tracked(&tui).len(), n, "after {k}: {}", tui.screen());
         assert!(pending(&tui.t).is_empty());
     }
@@ -492,11 +546,14 @@ fn a_and_shift_a_pressed_back_to_back_each_see_the_result_of_the_one_before() {
     let mut tui = open(t);
     tui.enter("d");
     // No waiting in between: later presses arrive while earlier actions run.
-    // a tracks the rest, A finds nothing pending, a untracks all, a tracks all.
-    for k in ['a', 'A', 'a', 'a'] {
+    // a tracks the rest, A finds nothing pending, a asks to untrack all (y),
+    // a tracks all.
+    for k in ['a', 'A', 'a'] {
         tui.app.handle_event(ch(k));
     }
     tui.settle();
+    tui.press('y');
+    tui.press('a');
     assert_eq!(tracked(&tui).len(), 3, "{}", tui.screen());
     assert!(tui.screen().contains("✓  one"), "{}", tui.screen());
 }

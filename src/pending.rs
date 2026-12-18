@@ -31,7 +31,8 @@ pub struct TrackFile {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     StashDrop {
-        id: String,
+        /// The dropped stash; `id` is the item's own.
+        stash: String,
     },
     BranchDelete {
         name: String,
@@ -255,7 +256,7 @@ impl Action {
     /// Two items with the same key request the same thing.
     pub fn key(&self) -> (&'static str, &str) {
         let what = match self {
-            Action::StashDrop { id } => id,
+            Action::StashDrop { stash } => stash,
             Action::BranchDelete { name, .. } => name,
             Action::Track { path, .. }
             | Action::Untrack { path, .. }
@@ -729,6 +730,183 @@ mod tests {
         assert_eq!(v["pattern"], "x/");
         let back: Item = serde_json::from_value(v).unwrap();
         assert_eq!(back, item);
+    }
+
+    /// One of every kind. The match has no wildcard: a new `Action` does not
+    /// compile until it is listed here, and so is round-tripped.
+    fn one_of_each() -> Vec<Action> {
+        let s = |x: &str| x.to_string();
+        let all = vec![
+            Action::StashDrop { stash: s("s1") },
+            Action::BranchDelete {
+                name: s("b"),
+                force: true,
+            },
+            Action::Track {
+                path: s(".d"),
+                folder: true,
+                record_folder: true,
+                files: vec![TrackFile {
+                    path: s(".d/f"),
+                    symlink: false,
+                }],
+            },
+            Action::Untrack {
+                path: s(".d"),
+                files: vec![s(".d/f")],
+                forget_folders: vec![s(".d")],
+                assignments: vec![s(".d/f")],
+                variants: vec![s(".d/f")],
+            },
+            Action::Discard {
+                path: s(".a"),
+                files: vec![s(".a")],
+            },
+            Action::Resolve {
+                path: s(".a"),
+                merge: true,
+            },
+            Action::HideAdd { pattern: s("x/") },
+            Action::HideRemove { pattern: s("x/") },
+            Action::RemoteAdd {
+                name: s("origin"),
+                url: s("u"),
+            },
+            Action::RemoteRemove { name: s("origin") },
+            Action::Push {
+                remotes: vec![s("origin")],
+                branch: s("main"),
+            },
+            Action::Assign {
+                key: s("k"),
+                changes: vec![AssignChange {
+                    path: s(".a"),
+                    include: vec![s("m")],
+                    exclude: vec![],
+                }],
+            },
+            Action::MachineAdd {
+                machine: Machine {
+                    name: s("m"),
+                    platform: s("linux"),
+                    distribution: s("arch"),
+                    families: vec![s("arch-like")],
+                    retired: false,
+                },
+            },
+            Action::MachineRename {
+                old: s("a"),
+                new: s("b"),
+            },
+            Action::MachineRetire { name: s("a") },
+            Action::VariantAdd {
+                path: s(".a"),
+                target: s("t"),
+                file: s("f"),
+                first: true,
+                source: s("home/dot_a"),
+            },
+            Action::VariantRemove {
+                path: s(".a"),
+                target: s("t"),
+                file: s("f"),
+                last: true,
+                source: s("home/dot_a"),
+            },
+            Action::ValueSet {
+                key: s("k"),
+                name: s("n"),
+                target: Some(s("t")),
+                value: s("v"),
+            },
+            Action::ValueUnset {
+                key: s("k"),
+                name: s("n"),
+                target: None,
+            },
+            Action::ValueWire {
+                key: s("k"),
+                path: s(".a"),
+                name: s("n"),
+                literal: Some(s("l")),
+            },
+            Action::ValueRemove {
+                key: s("k"),
+                name: s("n"),
+                force: false,
+                secret: true,
+            },
+            Action::UpgradeTemplates { key: s("k") },
+            Action::Encrypt {
+                key: s("k"),
+                path: s(".a"),
+                file_id: s("id"),
+                source: s("home/dot_a"),
+            },
+            Action::SettingSet {
+                key: s("k"),
+                name: s("n"),
+                value: None,
+            },
+            Action::SecretMove {
+                key: s("k"),
+                path: s(".a"),
+                name: s("n"),
+                line: 1,
+                start: 2,
+                end: 3,
+            },
+        ];
+        for a in &all {
+            match a {
+                Action::StashDrop { .. }
+                | Action::BranchDelete { .. }
+                | Action::Track { .. }
+                | Action::Untrack { .. }
+                | Action::Discard { .. }
+                | Action::Resolve { .. }
+                | Action::HideAdd { .. }
+                | Action::HideRemove { .. }
+                | Action::RemoteAdd { .. }
+                | Action::RemoteRemove { .. }
+                | Action::Push { .. }
+                | Action::Assign { .. }
+                | Action::MachineAdd { .. }
+                | Action::MachineRename { .. }
+                | Action::MachineRetire { .. }
+                | Action::VariantAdd { .. }
+                | Action::VariantRemove { .. }
+                | Action::ValueSet { .. }
+                | Action::ValueUnset { .. }
+                | Action::ValueWire { .. }
+                | Action::ValueRemove { .. }
+                | Action::UpgradeTemplates { .. }
+                | Action::Encrypt { .. }
+                | Action::SettingSet { .. }
+                | Action::SecretMove { .. } => {}
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn every_kind_of_item_survives_pending_json() {
+        for (n, action) in one_of_each().into_iter().enumerate() {
+            let kind = action.kind_name();
+            let item = Item {
+                id: Some(n as u64 + 1),
+                action,
+                requester: "human".into(),
+                created: rfc3339(0),
+                summary: "s".into(),
+                preview: Preview::default(),
+                guard: Guard::default(),
+                import: None,
+            };
+            let text = serde_json::to_string(&item).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let back: Item = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(back, item, "{kind}");
+        }
     }
 
     #[test]
