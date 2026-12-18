@@ -40,6 +40,7 @@ pub fn run_loop<B: Backend>(
         terminal
             .draw(|f| ui::draw(f, app))
             .map_err(|e| anyhow!("{e}"))?;
+        app.fit_diff();
         if app.quit {
             return Ok(());
         }
