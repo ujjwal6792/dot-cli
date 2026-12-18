@@ -3977,7 +3977,42 @@ fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
     Ok(report(format!("Added {}: {}", item.label(), item.summary)))
 }
 
+/// Until an agent's requests in the TUI become pending items (T35): what the CLI
+/// makes a pending item for a human to approve, an agent is refused here and
+/// nothing changes. Unlocking and storing a secret are refused by the vault.
+fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
+    changes::agent(store)?;
+    let (what, way) = match req {
+        ActionReq::Push => ("pushing", "`dw push` asks a human to approve it"),
+        ActionReq::Sync(plan) if plan.push_commits > 0 => (
+            "pushing in a sync",
+            "`dw sync` asks a human to approve the push",
+        ),
+        ActionReq::Discard(_) => ("discarding", "`dw discard PATH` asks a human to approve it"),
+        ActionReq::Resolve(..) => (
+            "resolving a conflict",
+            "`dw resolve PATH` asks a human to approve it",
+        ),
+        ActionReq::Apply(ids) => {
+            let list = pending::load(store).ok()?;
+            let item = ids
+                .iter()
+                .filter_map(|id| list.get(*id))
+                .find(|i| i.action.needs_approval())?;
+            return Some(format!(
+                "applying {} needs a human's approval; ask the human to run `dw approve`",
+                item.summary
+            ));
+        }
+        _ => return None,
+    };
+    Some(format!("{what} is for humans; agents cannot do it: {way}"))
+}
+
 fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
+    if let Some(message) = agent_refusal(store, &req) {
+        anyhow::bail!(message);
+    }
     match req {
         ActionReq::Git(op, guard) => {
             if crate::git_state::preview_guard(store)? != guard {

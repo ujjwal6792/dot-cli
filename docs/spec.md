@@ -788,6 +788,10 @@ need the vault; `u` unlocks and makes the plan again.
   walks only the items that need human approval, one at a time, each with its
   preview and `y`/`n`/`q`; the human's own pending items stay with the review.
   Without a terminal it lists those items and exits 3 (T26).
+  Until the TUI makes pending items for an agent (T35), an agent running the TUI is
+  refused, with a message and no change: unlocking the vault, storing a secret,
+  applying an item that needs a human, push (also in a sync), discard and resolving
+  a conflict (T31). The vault itself refuses unlock and secret storage to an agent.
 - This is a guard against agent mistakes, not a security boundary against a
   hostile process running as the same user.
 - Agent identity: `DOTWARDEN_AGENT=<name>` (and known agent environments) label the

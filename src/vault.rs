@@ -270,7 +270,17 @@ pub fn prepare(store: &Store, pass: &str) -> Result<NewVault> {
     Ok(NewVault { code, id, files })
 }
 
+/// Refuse an agent (`DOTWARDEN_AGENT`): `what` is for humans. The CLI and the
+/// TUI both get this from the vault operations themselves.
+pub fn require_human(store: &Store, what: &str) -> Result<()> {
+    if crate::changes::agent(store).is_some() {
+        return Err(DwError::usage(format!("{what} is for humans; agents cannot do it")).into());
+    }
+    Ok(())
+}
+
 pub fn unlock(store: &Store, pass: &str) -> Result<()> {
+    require_human(store, "unlocking the vault")?;
     let id = parse_identity(&unwrap(
         pass,
         &read_wrapped(store, "identity.age")?,
