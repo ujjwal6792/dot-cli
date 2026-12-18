@@ -1,0 +1,248 @@
+//! The repository transaction with real git and chezmoi in an isolated HOME:
+//! put-back of index, HEAD and chezmoi's state, failing put-back steps, nesting,
+//! the order of the HOME put-back.
+
+mod common;
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::anyhow;
+use common::TestEnv;
+use dotwarden::txn::{Scope, Step, Txn, TxnError, transact};
+
+/// A repository with one commit and chezmoi's state recording `.a`.
+fn base() -> TestEnv {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    fs::write(t.home.join(".a"), "a\n").unwrap();
+    t.dw_ok(&["track", ".a", "--apply"]);
+    t.dw_ok(&["commit", "-m", "base"]);
+    t
+}
+
+fn repo(t: &TestEnv) -> PathBuf {
+    t.dirs().repo()
+}
+
+fn state_path(t: &TestEnv) -> PathBuf {
+    t.dirs().chezmoi_state()
+}
+
+/// `(index tree, HEAD, chezmoi's state)`.
+fn point(t: &TestEnv) -> (String, String, Vec<u8>) {
+    (
+        t.git(&repo(t), &["write-tree"]),
+        t.git(&repo(t), &["rev-parse", "HEAD"]),
+        fs::read(state_path(t)).unwrap(),
+    )
+}
+
+/// Write and stage a new repository file.
+fn stage_new(t: &TestEnv, name: &str) {
+    fs::write(repo(t).join(name), "new\n").unwrap();
+    t.git(&repo(t), &["add", "-A"]);
+}
+
+#[test]
+fn a_failing_change_puts_index_head_and_state_back_exactly() {
+    let t = base();
+    let store = t.store();
+    let lock = store.lock().unwrap();
+    let before = point(&t);
+    assert!(!before.2.is_empty());
+    let r = transact(
+        &store,
+        &lock,
+        Scope::RepoAndState,
+        || -> anyhow::Result<()> {
+            stage_new(&t, "extra");
+            t.git(&repo(&t), &["commit", "-q", "-m", "moved"]);
+            stage_new(&t, "extra2");
+            fs::write(state_path(&t), b"changed").unwrap();
+            Err(anyhow!("boom"))
+        },
+    )
+    .unwrap();
+    match r {
+        Err(TxnError::Restored { source }) => assert_eq!(source.to_string(), "boom"),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(point(&t), before);
+    assert!(!repo(&t).join("extra").exists());
+    assert!(!repo(&t).join("extra2").exists());
+}
+
+#[test]
+fn a_failing_index_put_back_still_restores_the_state_and_keeps_the_first_error() {
+    let t = base();
+    let store = t.store();
+    let lock = store.lock().unwrap();
+    let before = point(&t);
+    let r = transact(
+        &store,
+        &lock,
+        Scope::RepoAndState,
+        || -> anyhow::Result<()> {
+            stage_new(&t, "extra");
+            fs::write(repo(&t).join(".git/index.lock"), "").unwrap();
+            fs::write(state_path(&t), b"changed").unwrap();
+            Err(anyhow!("boom"))
+        },
+    )
+    .unwrap();
+    let Err(e @ TxnError::Unrestored { .. }) = r else {
+        panic!("expected Unrestored, got {r:?}");
+    };
+    let shown = e.to_string();
+    let TxnError::Unrestored {
+        source, failures, ..
+    } = e
+    else {
+        unreachable!()
+    };
+    assert_eq!(source.to_string(), "boom");
+    let steps: Vec<Step> = failures.into_iter().map(|f| f.step).collect();
+    assert_eq!(steps, vec![Step::Index]);
+    assert!(shown.starts_with("boom; NOT PUT BACK: the index and working tree ("));
+    assert!(shown.contains("git read-tree --reset -u"), "{shown}");
+    assert_eq!(fs::read(state_path(&t)).unwrap(), before.2);
+}
+
+#[test]
+fn a_failing_state_put_back_still_restores_the_repository() {
+    let t = base();
+    let store = t.store();
+    let lock = store.lock().unwrap();
+    let before = point(&t);
+    let r = transact(
+        &store,
+        &lock,
+        Scope::RepoAndState,
+        || -> anyhow::Result<()> {
+            stage_new(&t, "extra");
+            fs::remove_file(state_path(&t)).unwrap();
+            fs::create_dir_all(state_path(&t).join("in-the-way")).unwrap();
+            Err(anyhow!("boom"))
+        },
+    )
+    .unwrap();
+    let Err(TxnError::Unrestored {
+        source,
+        failures,
+        recovery,
+    }) = r
+    else {
+        panic!("expected Unrestored, got {r:?}");
+    };
+    assert_eq!(source.to_string(), "boom");
+    assert_eq!(
+        failures.iter().map(|f| f.step.clone()).collect::<Vec<_>>(),
+        vec![Step::State]
+    );
+    assert_eq!(t.git(&repo(&t), &["write-tree"]), before.0);
+    assert_eq!(t.git(&repo(&t), &["rev-parse", "HEAD"]), before.1);
+    assert!(!repo(&t).join("extra").exists());
+    // The saved copy is kept where the recovery line says.
+    let copy = format!("{}.saved", state_path(&t).display());
+    assert_eq!(fs::read(&copy).unwrap(), before.2);
+    assert!(recovery.iter().any(|l| l.contains(&copy)), "{recovery:?}");
+}
+
+#[test]
+fn an_inner_transaction_puts_back_to_its_own_point_and_the_outer_one_to_its_own() {
+    let t = base();
+    let store = t.store();
+    let lock = store.lock().unwrap();
+    let start = point(&t);
+
+    // The inner one fails: back to after A; the outer goes on and keeps A.
+    let after_a = transact(&store, &lock, Scope::RepoAndState, || {
+        stage_new(&t, "a-file");
+        let after_a = point(&t);
+        let inner = transact(
+            &store,
+            &lock,
+            Scope::RepoAndState,
+            || -> anyhow::Result<()> {
+                stage_new(&t, "b-file");
+                fs::write(state_path(&t), b"inner").unwrap();
+                Err(anyhow!("inner"))
+            },
+        )?;
+        assert!(matches!(inner, Err(TxnError::Restored { .. })));
+        assert_eq!(point(&t), after_a);
+        Ok(after_a)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(point(&t), after_a);
+    assert_ne!(after_a.0, start.0);
+    assert!(repo(&t).join("a-file").exists());
+    assert!(!repo(&t).join("b-file").exists());
+
+    // The inner one succeeds and the outer fails: back to the outer point.
+    let r = transact(
+        &store,
+        &lock,
+        Scope::RepoAndState,
+        || -> anyhow::Result<()> {
+            transact(&store, &lock, Scope::RepoAndState, || {
+                stage_new(&t, "c-file");
+                fs::write(state_path(&t), b"inner").unwrap();
+                Ok(())
+            })?
+            .map_err(TxnError::into_error)?;
+            Err(anyhow!("outer"))
+        },
+    )
+    .unwrap();
+    assert!(matches!(r, Err(TxnError::Restored { .. })));
+    assert_eq!(point(&t), after_a);
+    assert!(!repo(&t).join("c-file").exists());
+}
+
+#[test]
+fn home_is_put_back_after_the_repository_and_before_the_state_and_only_on_failure() {
+    let t = base();
+    let store = t.store();
+    let lock = store.lock().unwrap();
+    let before = point(&t);
+    let log = RefCell::new(Vec::new());
+    let mut txn = Txn::begin(&store, &lock, Scope::RepoAndState).unwrap();
+    txn.also_undo("HOME's files", || {
+        let now = point(&t);
+        log.borrow_mut().push(format!(
+            "home: repo back {}, state back {}",
+            now.0 == before.0,
+            now.2 == before.2
+        ));
+        Ok(())
+    });
+    let r = txn.run(|| -> anyhow::Result<()> {
+        stage_new(&t, "extra");
+        fs::write(state_path(&t), b"changed").unwrap();
+        Err(anyhow!("boom"))
+    });
+    assert!(matches!(r, Err(TxnError::Restored { .. })));
+    assert_eq!(
+        *log.borrow(),
+        vec!["home: repo back true, state back false".to_string()]
+    );
+    assert_eq!(point(&t), before);
+
+    log.borrow_mut().clear();
+    let mut txn = Txn::begin(&store, &lock, Scope::RepoAndState).unwrap();
+    txn.also_undo("HOME's files", || {
+        log.borrow_mut().push("home".to_string());
+        Ok(())
+    });
+    txn.run(|| {
+        stage_new(&t, "kept");
+        Ok(())
+    })
+    .unwrap();
+    assert!(log.borrow().is_empty());
+    assert!(repo(&t).join("kept").exists());
+}
