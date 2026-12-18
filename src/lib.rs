@@ -36,6 +36,8 @@ pub mod remote;
 pub mod render;
 pub mod repo;
 pub mod restores;
+#[cfg(test)]
+pub mod scripted;
 pub mod secrets;
 pub mod settings;
 pub mod settings_cmds;
@@ -48,6 +50,7 @@ pub mod status;
 pub mod store;
 pub mod sync;
 pub mod templates;
+pub mod tool;
 pub mod toolchain;
 pub mod track;
 pub mod tui;

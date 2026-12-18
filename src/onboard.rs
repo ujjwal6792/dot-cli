@@ -32,14 +32,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::changes::Applied;
 use crate::error::DwError;
-use crate::exec::{self, CancelToken};
+use crate::exec;
 use crate::import::{From, ImportPlan};
 use crate::machine::{self, Machine};
 use crate::pending::{self, Item};
@@ -98,10 +97,9 @@ pub fn suggest_machine_name(store: &Store) -> String {
         .get(std::ffi::OsStr::new("HOSTNAME"))
         .map(|h| h.to_string_lossy().into_owned())
         .or_else(|| {
-            Command::new("hostname")
-                .output()
+            exec::run(Command::new("hostname"), None)
                 .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .map(|o| o.stdout.trim().to_string())
         })
         .unwrap_or_default();
     machine::suggest_name(&host)
@@ -248,18 +246,8 @@ fn gh(store: &Store, args: &[&str], limit: Duration) -> Result<exec::Output> {
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_SPINNER_DISABLED", "1")
         .env("NO_COLOR", "1");
-    let cancel = CancelToken::new();
-    let (done, wait) = mpsc::channel::<()>();
-    let timer = cancel.clone();
-    std::thread::spawn(move || {
-        if wait.recv_timeout(limit).is_err() {
-            timer.cancel();
-        }
-    });
-    let out = exec::run(cmd, Some(&cancel));
-    let _ = done.send(());
-    out.map_err(|e| {
-        if cancel.is_cancelled() {
+    exec::run_within(cmd, limit, None).map_err(|e| {
+        if crate::tool::failure_of(&e) == Some(crate::tool::Failure::TimedOut) {
             anyhow!(
                 "`gh {}` did not finish within {} s",
                 args.join(" "),

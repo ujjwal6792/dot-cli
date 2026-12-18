@@ -224,6 +224,7 @@ impl Store {
             }
         }
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("LC_ALL", "C")
             .env("GIT_EXEC_PATH", self.tools.git_exec_path())
             .current_dir(&self.dirs.home)
             .args(["config", "--global", "--null", "--get-regexp", "."]);
@@ -306,6 +307,8 @@ impl Store {
             }
         }
         self.apply_git_env(&mut cmd, credentials);
+        // The classifier of failures (`tool::Failure`) reads git's English.
+        cmd.env("LC_ALL", "C");
         cmd.current_dir(cwd);
         cmd
     }

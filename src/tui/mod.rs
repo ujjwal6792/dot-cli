@@ -56,11 +56,7 @@ pub fn run_loop<B: Backend>(
 }
 
 /// Give the terminal to the editor and take it back afterwards.
-fn hand_off<B: Backend>(
-    terminal: &mut Terminal<B>,
-    app: &mut App,
-    mut h: app::Handoff,
-) -> Result<()> {
+fn hand_off<B: Backend>(terminal: &mut Terminal<B>, app: &mut App, h: app::Handoff) -> Result<()> {
     event::pause_input(true);
     let _ = crossterm::execute!(
         std::io::stdout(),
@@ -69,7 +65,7 @@ fn hand_off<B: Backend>(
         crossterm::event::DisableBracketedPaste
     );
     ratatui::restore();
-    let status = h.command.status();
+    let status = crate::exec::hand_off(h.command);
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(
         std::io::stdout(),
