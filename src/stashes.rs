@@ -298,7 +298,7 @@ pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item
         store,
         &crate::pending::requester(store),
         crate::pending::Action::StashDrop {
-            id: stash.id.clone(),
+            stash: stash.id.clone(),
         },
         format!(
             "Drop stash {} (HOME: {}; index: {})",

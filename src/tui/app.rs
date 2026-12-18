@@ -621,6 +621,8 @@ pub enum Dialog {
     Commit(CommitBox),
     /// `d` in Changes: y/n before overwriting these HOME paths.
     ConfirmDiscard(Vec<String>),
+    /// `a` in Files when every entry is tracked: y/n before untracking them.
+    ConfirmUntrack(Vec<BulkEntry>),
     /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
     /// listing the files it writes and which of them replace an existing file
     /// that dotwarden never wrote here.
@@ -683,6 +685,7 @@ impl Dialog {
             Dialog::Result(_) => Scope::Result,
             Dialog::Commit(_) => Scope::Commit,
             Dialog::ConfirmDiscard(_) => Scope::ConfirmDiscard,
+            Dialog::ConfirmUntrack(_) => Scope::ConfirmUntrack,
             Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
             Dialog::ConfirmPush => Scope::ConfirmPush,
             Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
@@ -1229,6 +1232,7 @@ impl App {
             Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
                 self.handle_key(key)
             }
+            Event::Input(TermEvent::Paste(text)) => self.paste(&text),
             Event::Input(TermEvent::Resize(w, h)) => self.size = (w, h),
             Event::Input(TermEvent::Mouse(m)) => match m.kind {
                 MouseEventKind::ScrollDown => self.scroll_main(3),
@@ -1496,6 +1500,9 @@ impl App {
                         if let Some(plan) = report.sync_plan {
                             self.dialog = Some(Dialog::Sync(plan));
                         }
+                        if !report.confirm_untrack.is_empty() {
+                            self.dialog = Some(Dialog::ConfirmUntrack(report.confirm_untrack));
+                        }
                     }
                     Err(e) => {
                         if e.starts_with("Busy:") {
@@ -1651,6 +1658,16 @@ impl App {
                 _ => {
                     handled = false;
                     self.dialog = Some(Dialog::ConfirmDiscard(paths))
+                }
+            },
+            Dialog::ConfirmUntrack(entries) => match act {
+                Act::Yes => self.request_action(ActionReq::Toggle(
+                    entries.into_iter().map(|e| e.path).collect(),
+                )),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmUntrack(entries))
                 }
             },
             Dialog::ConfirmApply {
@@ -1919,6 +1936,33 @@ impl App {
         {
             return;
         }
+        self.insert_char(c)
+    }
+
+    /// Pasted text goes into the open text field and is never a key: the commit
+    /// box keeps its line breaks, a one-line field takes the first line, and
+    /// with no field open nothing happens.
+    fn paste(&mut self, text: &str) {
+        self.message = None;
+        if let Some(o) = self.onboarding.as_mut() {
+            let first = text.lines().next().unwrap_or("");
+            return first.chars().for_each(|c| o.type_char(c));
+        }
+        if let Some(Dialog::Commit(b)) = &mut self.dialog {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            b.text
+                .extend(text.chars().filter(|c| *c == '\n' || !c.is_control()));
+            return;
+        }
+        let first = text.lines().next().unwrap_or("");
+        first
+            .chars()
+            .filter(|c| !c.is_control())
+            .for_each(|c| self.insert_char(c));
+    }
+
+    /// One character into the open text field, if any.
+    fn insert_char(&mut self, c: char) {
         if self.dialog.is_none() && self.settings_type(c) {
             return;
         }
@@ -3740,6 +3784,7 @@ impl App {
 
 fn report(message: String) -> ActionReport {
     ActionReport {
+        confirm_untrack: Vec::new(),
         merge_conflicts: false,
         message,
         results: None,
@@ -3931,7 +3976,42 @@ fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
     Ok(report(format!("Added {}: {}", item.label(), item.summary)))
 }
 
+/// Until an agent's requests in the TUI become pending items (T35): what the CLI
+/// makes a pending item for a human to approve, an agent is refused here and
+/// nothing changes. Unlocking and storing a secret are refused by the vault.
+fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
+    changes::agent(store)?;
+    let (what, way) = match req {
+        ActionReq::Push => ("pushing", "`dw push` asks a human to approve it"),
+        ActionReq::Sync(plan) if plan.push_commits > 0 => (
+            "pushing in a sync",
+            "`dw sync` asks a human to approve the push",
+        ),
+        ActionReq::Discard(_) => ("discarding", "`dw discard PATH` asks a human to approve it"),
+        ActionReq::Resolve(..) => (
+            "resolving a conflict",
+            "`dw resolve PATH` asks a human to approve it",
+        ),
+        ActionReq::Apply(ids) => {
+            let list = pending::load(store).ok()?;
+            let item = ids
+                .iter()
+                .filter_map(|id| list.get(*id))
+                .find(|i| i.action.needs_approval())?;
+            return Some(format!(
+                "applying {} needs a human's approval; ask the human to run `dw approve`",
+                item.summary
+            ));
+        }
+        _ => return None,
+    };
+    Some(format!("{what} is for humans; agents cannot do it: {way}"))
+}
+
 fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
+    if let Some(message) = agent_refusal(store, &req) {
+        anyhow::bail!(message);
+    }
     match req {
         ActionReq::Git(op, guard) => {
             if crate::git_state::preview_guard(store)? != guard {
@@ -4068,12 +4148,26 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 )
             } else {
                 let rest = pick(&|e| !settled(e));
-                let all = if rest.is_empty() {
-                    pick(&|e| !skip.contains(&e.path))
-                } else {
-                    rest
-                };
-                (all, "nothing to track here")
+                if rest.is_empty() {
+                    // Only a tracked file or a tracked folder counts as tracked;
+                    // a folder that merely holds tracked files does not.
+                    let live: Vec<&BulkEntry> =
+                        entries.iter().filter(|e| !skip.contains(&e.path)).collect();
+                    let all_tracked = !live.is_empty()
+                        && live.iter().all(|e| {
+                            !marks.contains_key(&e.rel)
+                                && matches!(
+                                    tracked.state_of(&e.rel, e.is_dir),
+                                    source::TrackState::Tracked | source::TrackState::TrackedFolder
+                                )
+                        });
+                    if all_tracked {
+                        let mut r = report(format!("Untrack {} entries?", live.len()));
+                        r.confirm_untrack = live.into_iter().cloned().collect();
+                        return Ok(r);
+                    }
+                }
+                (rest, "nothing to track here")
             };
             if paths.is_empty() {
                 return Ok(report(none.into()));
@@ -4169,6 +4263,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             });
             let refused: Vec<_> = refused.into_iter().map(|(p, _)| p).collect();
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message,
                 results,
@@ -4185,6 +4280,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 return Ok(r);
             }
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message: t.message,
                 results: None,
@@ -4198,6 +4294,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let lock = store.lock()?;
             let gone = pending::drop_items(store, &lock, &[id])?;
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message: format!("Dropped {}: {}", gone[0].label(), gone[0].summary),
                 results: None,
@@ -4516,6 +4613,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 .filter(|r| r.status == track::Outcome::Applied)
                 .count();
             Ok(ActionReport {
+                confirm_untrack: Vec::new(),
                 merge_conflicts: false,
                 message: format!("Applied {applied} of {} item(s)", results.len()),
                 results: Some(results),
@@ -4827,6 +4925,11 @@ mod tests {
                 amend: false,
             })),
             Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(vec![".zshrc".into()])),
+            Scope::ConfirmUntrack => Some(Dialog::ConfirmUntrack(vec![BulkEntry {
+                path: "/home/.zshrc".into(),
+                rel: ".zshrc".into(),
+                is_dir: false,
+            }])),
             Scope::ConfirmApply => Some(Dialog::ConfirmApply {
                 sel: None,
                 files: Vec::new(),

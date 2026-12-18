@@ -65,7 +65,8 @@ fn hand_off<B: Backend>(
     let _ = crossterm::execute!(
         std::io::stdout(),
         crossterm::event::DisableMouseCapture,
-        crossterm::event::DisableFocusChange
+        crossterm::event::DisableFocusChange,
+        crossterm::event::DisableBracketedPaste
     );
     ratatui::restore();
     let status = h.command.status();
@@ -74,7 +75,8 @@ fn hand_off<B: Backend>(
         std::io::stdout(),
         crossterm::terminal::EnterAlternateScreen,
         crossterm::event::EnableMouseCapture,
-        crossterm::event::EnableFocusChange
+        crossterm::event::EnableFocusChange,
+        crossterm::event::EnableBracketedPaste
     )?;
     terminal.clear().map_err(|e| anyhow!("{e}"))?;
     event::pause_input(false);
@@ -100,13 +102,15 @@ pub fn run(store: Store) -> Result<()> {
     crossterm::execute!(
         std::io::stdout(),
         crossterm::event::EnableMouseCapture,
-        crossterm::event::EnableFocusChange
+        crossterm::event::EnableFocusChange,
+        crossterm::event::EnableBracketedPaste
     )?;
     let result = run_loop(&mut terminal, &mut app, &rx);
     let _ = crossterm::execute!(
         std::io::stdout(),
         crossterm::event::DisableMouseCapture,
-        crossterm::event::DisableFocusChange
+        crossterm::event::DisableFocusChange,
+        crossterm::event::DisableBracketedPaste
     );
     ratatui::restore();
     stop.store(true, Ordering::SeqCst);

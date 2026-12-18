@@ -245,6 +245,7 @@ pub fn unset_target(store: &Store, name: &str, target: &str) -> Result<()> {
 /// Set the default or one override. A new secret needs only the recipient;
 /// changing an existing one decrypts it first, so it needs an unlock.
 pub fn set(store: &Store, name: &str, target: Option<&str>, value: &str) -> Result<()> {
+    vault::require_human(store, "setting a secret value")?;
     vault::recipient(store)?;
     let current = match read_meta(&store.repo()).get(name) {
         Some(m) if !m.placeholder => {

@@ -788,6 +788,10 @@ need the vault; `u` unlocks and makes the plan again.
   walks only the items that need human approval, one at a time, each with its
   preview and `y`/`n`/`q`; the human's own pending items stay with the review.
   Without a terminal it lists those items and exits 3 (T26).
+  Until the TUI makes pending items for an agent (T35), an agent running the TUI is
+  refused, with a message and no change: unlocking the vault, storing a secret,
+  applying an item that needs a human, push (also in a sync), discard and resolving
+  a conflict (T31). The vault itself refuses unlock and secret storage to an agent.
 - This is a guard against agent mistakes, not a security boundary against a
   hostile process running as the same user.
 - Agent identity: `DOTWARDEN_AGENT=<name>` (and known agent environments) label the
@@ -805,6 +809,9 @@ need the vault; `u` unlocks and makes the plan again.
   repository paths are never required.
 - Exit codes: 0 ok, 1 error, 2 usage, 3 needs approval (added to pending),
   4 vault locked, 5 conflict, 6 refused public remote, 7 stale (state changed).
+- A pending item is one flat JSON object: its own `id`, the `kind` and the kind's
+  fields, `requester`, `created`, `summary`, `preview`. A queued `stash drop` names
+  the stash in `stash` (not `id`, which is the item's own; T31).
 - Mutations take a short lock and wait up to 10 s rather than failing instantly.
 - Commands (indicative): `init`, `clone`, `import`, `sync`, `status`, `ls`, `diff`,
   `track`, `untrack`, `stage`, `unstage`, `commit`, `discard`, `apply`, `pull`, `push`,
@@ -856,7 +863,7 @@ says what waits (`↑1 commit(s) to push: P`), else that it is in step with the
 upstream; its footer starts with stage, commit, push, pull, undo and `t`.
 
 Default keys (lazygit-compatible, remappable in preferences): `Space` stage/track,
-`a` stage all, or unstage all when nothing is left to stage (in the browser: track all visible entries of the folder, or untrack/drop them when all already are); `t` file browser; `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
+`a` stage all, or unstage all when nothing is left to stage (in the browser: track all visible entries of the folder; when every entry is already tracked, ask first (the paths listed, `y` confirms, `Esc` changes nothing) and untrack them. Only a tracked file or a tracked folder counts as tracked: a folder that merely holds tracked files does not; `z` undoes either); `t` file browser; `A` in Files drops every pending item of the folder, `v` range select, `c` commit, `A` amend, `P` push, `p` pull,
 `f` fetch, `d` discard, `e` `$EDITOR`, `o` open, `i` hide, `/` filter, `[` `]`
 tabs, `h`/`l` panels, `1`–`5` panels, `x` menu, `z` undo, `?` help, `@` command log,
 `+`/`_` screen mode, `y` copy path, `m` assign, `T` add a variant, `E` encrypt, `.` show hidden,
@@ -908,6 +915,11 @@ scrolls (`Ctrl-d`/`Ctrl-u`, `PgDn`/`PgUp`, `Home`/`End`, mouse wheel; `J`/`K`
 by line) for diffs, previews and logs. Mouse: click focuses a panel and selects a
 row; double-click is `Enter`. `v` range-selects in Files and Changes; Space then
 acts on the range.
+
+**A paste is text, never keys.** Bracketed paste is on while the TUI owns the
+terminal and off at every handoff (editor, lazygit) and at exit. Pasted text goes
+into the focused text input: the commit box keeps its line breaks, a one-line input
+takes the first line; with no text input focused a paste does nothing (T31).
 
 **Flows that were CLI-only.** Variants: `t` adds, `D` on a listed variant removes.
 Values screen: `w` wires the selected variable into a file (path picker), `-`

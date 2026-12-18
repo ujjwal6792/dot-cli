@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use super::actions::{self, Keymap, Scope};
-use super::app::{App, Dialog, Load, Panel, Review, ScreenMode};
+use super::app::{App, BulkEntry, Dialog, Load, Panel, Review, ScreenMode};
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
@@ -2097,6 +2097,18 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     lines
 }
 
+fn untrack_lines(entries: &[BulkEntry]) -> Vec<Line<'static>> {
+    let mut l = vec![Line::from("Stop tracking these? HOME keeps its copies.")];
+    l.extend(entries.iter().take(12).map(|e| {
+        let slash = if e.is_dir { "/" } else { "" };
+        Line::from(format!("  ~/{}{slash}", e.rel))
+    }));
+    if entries.len() > 12 {
+        l.push(Line::from(format!("  … and {} more", entries.len() - 12)));
+    }
+    l
+}
+
 fn draw_dialog(
     f: &mut Frame,
     dialog: &Dialog,
@@ -2464,6 +2476,10 @@ fn draw_dialog(
             l.push(Line::from(""));
             (format!(" New key for {} ", action.name), l)
         }
+        Dialog::ConfirmUntrack(entries) => (
+            format!(" Untrack {} entries ", entries.len()),
+            untrack_lines(entries),
+        ),
         Dialog::ConfirmDiscard(paths) => (
             format!(
                 " Discard {} ",

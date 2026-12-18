@@ -12,10 +12,7 @@ use crate::store::Store;
 use crate::vault::{self, Prompt};
 
 fn human_only(store: &Store, what: &str) -> Result<()> {
-    if crate::changes::agent(store).is_some() {
-        return Err(DwError::usage(format!("{what} is for humans; agents cannot do it")).into());
-    }
-    Ok(())
+    vault::require_human(store, what)
 }
 
 pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
