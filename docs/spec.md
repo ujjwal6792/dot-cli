@@ -912,6 +912,11 @@ by line) for diffs, previews and logs. Mouse: click focuses a panel and selects 
 row; double-click is `Enter`. `v` range-selects in Files and Changes; Space then
 acts on the range.
 
+**A paste is text, never keys.** Bracketed paste is on while the TUI owns the
+terminal and off at every handoff (editor, lazygit) and at exit. Pasted text goes
+into the focused text input: the commit box keeps its line breaks, a one-line input
+takes the first line; with no text input focused a paste does nothing (T31).
+
 **Flows that were CLI-only.** Variants: `t` adds, `D` on a listed variant removes.
 Values screen: `w` wires the selected variable into a file (path picker), `-`
 unsets the selected override or (when unreferenced) the variable. `@` opens a

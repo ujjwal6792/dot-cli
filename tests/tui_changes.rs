@@ -363,6 +363,57 @@ fn x_lists_the_panels_actions_and_enter_runs_the_selected_one() {
     assert_eq!(tui.changes(), [".a:staged"], "the first action, stage, ran");
 }
 
+fn paste(tui: &mut Tui, text: &str) {
+    tui.app
+        .handle_event(Event::Input(TermEvent::Paste(text.into())));
+    tui.settle();
+}
+
+#[test]
+fn a_pasted_message_is_text_in_the_commit_box_and_never_keys() {
+    let mut tui = open(edited());
+    // Nothing is focused for typing: every letter here is a panel key.
+    paste(&mut tui, "a\nqPc\n");
+    assert!(!tui.app.quit, "q did not quit");
+    assert!(tui.app.dialog.is_none() && tui.app.message.is_none());
+    assert_eq!(tui.changes(), [".a:local"], "a did not stage");
+
+    let repo = tui.t.dirs().repo();
+    let count = |tui: &Tui| -> u32 {
+        tui.t
+            .git(&repo, &["rev-list", "--count", "HEAD"])
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let before = count(&tui);
+    tui.press('a');
+    tui.press('c');
+    paste(
+        &mut tui,
+        "Subject line\r\n\r\nSecond paragraph: a, q, P, c\n",
+    );
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(tui.app.dialog.is_none(), "{}", tui.screen());
+    assert_eq!(
+        tui.t.git(&repo, &["log", "-1", "--format=%B"]).trim_end(),
+        "Subject line\n\nSecond paragraph: a, q, P, c"
+    );
+    assert_eq!(count(&tui), before + 1, "one commit for the paste");
+    assert!(tui.changes().is_empty());
+
+    tui.press('3');
+    tui.press(']');
+    tui.press('n');
+    paste(&mut tui, "other\nsecond line");
+    match &tui.app.dialog {
+        Some(Dialog::GitCreate(name)) => {
+            assert_eq!(name, "other", "a one-line input takes line one")
+        }
+        other => panic!("expected the branch name box, got {other:?}"),
+    }
+}
+
 #[test]
 fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
     let mut tui = open(edited());

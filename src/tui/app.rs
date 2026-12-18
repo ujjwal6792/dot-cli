@@ -1232,6 +1232,7 @@ impl App {
             Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
                 self.handle_key(key)
             }
+            Event::Input(TermEvent::Paste(text)) => self.paste(&text),
             Event::Input(TermEvent::Resize(w, h)) => self.size = (w, h),
             Event::Input(TermEvent::Mouse(m)) => match m.kind {
                 MouseEventKind::ScrollDown => self.scroll_main(3),
@@ -1935,6 +1936,33 @@ impl App {
         {
             return;
         }
+        self.insert_char(c)
+    }
+
+    /// Pasted text goes into the open text field and is never a key: the commit
+    /// box keeps its line breaks, a one-line field takes the first line, and
+    /// with no field open nothing happens.
+    fn paste(&mut self, text: &str) {
+        self.message = None;
+        if let Some(o) = self.onboarding.as_mut() {
+            let first = text.lines().next().unwrap_or("");
+            return first.chars().for_each(|c| o.type_char(c));
+        }
+        if let Some(Dialog::Commit(b)) = &mut self.dialog {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            b.text
+                .extend(text.chars().filter(|c| *c == '\n' || !c.is_control()));
+            return;
+        }
+        let first = text.lines().next().unwrap_or("");
+        first
+            .chars()
+            .filter(|c| !c.is_control())
+            .for_each(|c| self.insert_char(c));
+    }
+
+    /// One character into the open text field, if any.
+    fn insert_char(&mut self, c: char) {
         if self.dialog.is_none() && self.settings_type(c) {
             return;
         }
