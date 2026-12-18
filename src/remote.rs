@@ -25,7 +25,10 @@ pub type Confirm<'a> = &'a dyn Fn(&str) -> Result<bool>;
 const KNOWN_HOSTS: [&str; 4] = ["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Test hook: a command run as `<cmd> <https-url>`; exit 0 = public, 1 = not
-/// public, anything else = unreachable. Replaces the network probe.
+/// public, anything else = unreachable. Replaces the network probe. It exists
+/// only when `debug_assertions` is on, so a release build cannot be told to skip
+/// the public-remote check.
+#[cfg(debug_assertions)]
 pub const PROBE_ENV: &str = "DOTWARDEN_VISIBILITY_PROBE";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +112,7 @@ pub fn probe_command(store: &Store, https_url: &str) -> Command {
 
 /// Whether `https_url` can be read without credentials.
 pub fn probe(store: &Store, https_url: &str) -> Visibility {
+    #[cfg(debug_assertions)]
     if let Some(fake) = store.env().get(std::ffi::OsStr::new(PROBE_ENV)) {
         return match Command::new(fake).arg(https_url).output() {
             Ok(o) => match o.status.code() {
