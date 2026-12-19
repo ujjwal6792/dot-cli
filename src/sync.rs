@@ -6,7 +6,7 @@
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::changes::{self, Change, State};
+use crate::changes::{self, Change, ChangeKind, Place, State};
 use crate::error::{self, DwError, Kind};
 use crate::remote::{self, PullMode};
 use crate::store::Store;
@@ -386,12 +386,9 @@ fn plan_pull(store: &Store, remote: &str) -> Result<String> {
     })
 }
 
-fn shown(c: &Change) -> String {
-    if c.kind == "repo" || c.kind == "merge" {
-        crate::repo::shared(&c.path)
-    } else {
-        track::tilde(&c.path)
-    }
+/// A HOME file staged to enter the repository.
+fn added(c: &Change) -> bool {
+    c.place == Place::Home && c.kind == ChangeKind::New
 }
 
 /// `sync from <machine>: N changed, M new (<first few paths>)`. Repository
@@ -491,19 +488,22 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
         return Ok(plan);
     }
     let new: Vec<String> = found
+        .list
         .iter()
         .filter(|c| c.state == State::New)
-        .map(shown)
+        .map(Change::shown)
         .collect();
     plan.staged_before = found
+        .list
         .iter()
         .filter(|c| c.state == State::Staged)
-        .map(shown)
+        .map(Change::shown)
         .collect();
     let staged_new: Vec<String> = found
+        .list
         .iter()
-        .filter(|c| c.state == State::Staged && c.kind == "new")
-        .map(shown)
+        .filter(|c| c.state == State::Staged && added(c))
+        .map(Change::shown)
         .collect();
     match changes::stage(store, None, true) {
         Ok(d) => {
@@ -650,9 +650,10 @@ fn steps(
     }
     // 4. Commit everything staged, including earlier staging.
     let staged: Vec<(String, bool)> = changes::classify(store)?
+        .list
         .iter()
         .filter(|c| c.state == State::Staged)
-        .map(|c| (shown(c), c.kind == "new"))
+        .map(|c| (c.shown(), added(c)))
         .collect();
     if !staged.is_empty() {
         let generated = message(store, &plan.machine, &staged);

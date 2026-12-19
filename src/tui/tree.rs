@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::changes::{Change, State};
+use crate::changes::{Change, Place, State};
 
 /// The folder that holds repository files that are not HOME files.
 pub const REPOSITORY: &str = "(repository)";
@@ -61,13 +61,24 @@ impl Node {
     }
 }
 
-/// Where a change sits in the tree: its HOME path, or under [`REPOSITORY`].
-fn tree_path(c: &Change) -> String {
-    if c.kind == "repo" || c.kind == "merge" {
-        format!("{REPOSITORY}/{}", c.path)
-    } else {
-        c.path.clone()
+/// Where a change sits in the tree: its folders and its name. A repository
+/// file sits in [`REPOSITORY`] itself, named by what it is.
+fn tree_place(c: &Change) -> (Vec<String>, String) {
+    match c.place {
+        Place::Home => {
+            let mut parts: Vec<String> = c.path.split('/').map(String::from).collect();
+            let file = parts.pop().unwrap_or_default();
+            (parts, file)
+        }
+        Place::Repository => (vec![REPOSITORY.to_string()], crate::repo::what(&c.path)),
     }
+}
+
+/// [`tree_place`] as one path: `.config/nvim/init.lua`, `(repository)/hide rules`.
+pub fn tree_path(c: &Change) -> String {
+    let (mut parts, file) = tree_place(c);
+    parts.push(file);
+    parts.join("/")
 }
 
 /// The rows, folders before files and each by name; [`REPOSITORY`] last, as
@@ -76,12 +87,10 @@ fn tree_path(c: &Change) -> String {
 pub fn build(changes: &[&Change], closed: &BTreeSet<String>, all_open: bool) -> Vec<Row> {
     let mut root = Node::default();
     for c in changes {
-        let path = tree_path(c);
-        let mut parts: Vec<&str> = path.split('/').collect();
-        let file = parts.pop().unwrap_or_default().to_string();
+        let (parts, file) = tree_place(c);
         let mut node = &mut root;
         for p in parts {
-            node = node.dirs.entry(p.to_string()).or_default();
+            node = node.dirs.entry(p).or_default();
         }
         node.files.entry(file).or_default().push((*c).clone());
     }
@@ -158,11 +167,7 @@ mod tests {
     use super::*;
 
     fn c(path: &str, state: State) -> Change {
-        Change {
-            path: path.into(),
-            state,
-            kind: "modified",
-        }
+        Change::home(path, state, crate::changes::ChangeKind::Modified)
     }
 
     fn shown(rows: &[Row]) -> Vec<String> {

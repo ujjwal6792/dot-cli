@@ -60,8 +60,9 @@ pub struct Status {
     pub tracked_folders: usize,
     /// Untracked, unhidden files inside tracked folders (relative to HOME).
     pub new_files: Vec<String>,
-    /// Local, new, staged, incoming and conflicting changes.
-    pub changes: Vec<crate::changes::Change>,
+    /// Local, new, staged, incoming and conflicting changes, with the facts
+    /// about the repository: a merge in progress, a restore under review.
+    pub changes: crate::changes::Changes,
     /// Variant files and what this machine receives; a clash blocks that file only.
     pub variants: Vec<crate::variants::Summary>,
     /// Variables whose value HOME holds differently at a reference position.
@@ -287,7 +288,7 @@ pub fn collect_with(
             tracked_files: 0,
             tracked_folders: 0,
             new_files: Vec::new(),
-            changes: Vec::new(),
+            changes: Default::default(),
             variants: Vec::new(),
             value_changes: Vec::new(),
             vault: VaultStatus {
@@ -354,7 +355,7 @@ pub fn collect_with(
         let changes = if classify {
             crate::changes::classify_with(store, progress)
         } else {
-            Ok(Vec::new())
+            Ok(Default::default())
         };
         (
             git.join().expect("git facts"),
@@ -375,6 +376,7 @@ pub fn collect_with(
     let changes = changes?;
     let new_files = if classify && !merging {
         changes
+            .list
             .iter()
             .filter(|c| c.state == crate::changes::State::New)
             .map(|c| c.path.clone())
@@ -383,10 +385,10 @@ pub fn collect_with(
         new_files?
     };
     let (value_changes, variants) = progress.step(STEP_VALUES, || -> Result<_> {
-        let value_changes = if merging || changes.is_empty() {
+        let value_changes = if merging || changes.list.is_empty() {
             Vec::new()
         } else {
-            crate::values::value_changes(store, &crate::track::Ctx::load(store)?, &changes)?
+            crate::values::value_changes(store, &crate::track::Ctx::load(store)?, &changes.list)?
         };
         let variants = match if merging {
             None
@@ -400,7 +402,7 @@ pub fn collect_with(
         };
         Ok((value_changes, variants))
     })?;
-    let mut backup = crate::backup::summarise(store, &changes, unpushed);
+    let mut backup = crate::backup::summarise(store, &changes.list, unpushed);
     let nothing_tracked = !merging && tracked.files.is_empty() && tracked.folders.is_empty();
     if nothing_tracked {
         // The repository's own first commits are no backup worth warning about (F2).
@@ -465,7 +467,7 @@ pub fn collect_with(
 }
 
 struct Facts<'a> {
-    changes: &'a [crate::changes::Change],
+    changes: &'a crate::changes::Changes,
     waiting: bool,
     vault_locked: bool,
     own: &'a [u64],
@@ -476,16 +478,19 @@ struct Facts<'a> {
 
 /// The `Next:` block: at most three commands, most urgent first.
 fn next_steps(store: &Store, f: &Facts) -> Vec<crate::next::Step> {
-    use crate::changes::State;
+    use crate::changes::{Place, State};
     use crate::next::{self, Step};
     let mut out = Vec::new();
-    if let Some(c) = f.changes.iter().find(|c| c.state == State::Conflict) {
-        let path = if c.kind == "repo" || c.kind == "merge" {
-            c.path.clone()
-        } else {
-            format!("~/{}", c.path)
-        };
-        out.push(Step::new(store, format!("dw resolve {path}"), true));
+    match f.changes.all().find(|c| c.state == State::Conflict) {
+        Some(c) => {
+            let path = match c.place {
+                Place::Repository => c.path.clone(),
+                Place::Home => format!("~/{}", c.path),
+            };
+            out.push(Step::new(store, format!("dw resolve {path}"), true));
+        }
+        None if f.changes.merge => out.push(Step::new(store, "dw pull --continue", false)),
+        None => {}
     }
     if f.waiting {
         out.push(Step::new(store, "dw approve", true));
@@ -499,7 +504,7 @@ fn next_steps(store: &Store, f: &Facts) -> Vec<crate::next::Step> {
     }
     if f.no_remote {
         out.push(next::add_remote(store));
-    } else if f.unbacked || f.changes.iter().any(|c| c.state == State::Incoming) {
+    } else if f.unbacked || f.changes.all().any(|c| c.state == State::Incoming) {
         out.push(Step::new(store, "dw sync", false));
     }
     out.truncate(3);
@@ -588,7 +593,7 @@ impl Status {
             count(self.tracked_files, "file"),
             count(self.tracked_folders, "folder")
         ));
-        use crate::changes::State;
+        use crate::changes::{ChangeKind, State};
         for (state, title) in [
             (State::Staged, "Staged"),
             (State::Local, "Local"),
@@ -596,25 +601,23 @@ impl Status {
             (State::Incoming, "Incoming"),
             (State::Conflict, "Conflicts"),
         ] {
-            let list: Vec<_> = self.changes.iter().filter(|c| c.state == state).collect();
+            let list: Vec<_> = self.changes.all().filter(|c| c.state == state).collect();
             if list.is_empty() {
                 continue;
             }
             s.push_str(&format!("{title}: {}\n", list.len()));
             for c in list.iter().take(20) {
-                let shown = if c.kind == "repo" || c.kind == "merge" {
-                    crate::repo::shared(&c.path)
-                } else {
-                    format!("~/{}", c.path)
+                let kind = match (state, c.place, c.kind) {
+                    (State::Incoming, _, ChangeKind::New) => "new file",
+                    (State::Incoming, ..) => "changed",
+                    (State::Conflict, ..) => "conflict",
+                    (_, crate::changes::Place::Repository, _) => "changed",
+                    (_, _, ChangeKind::Modified) => "modified",
+                    (_, _, ChangeKind::Deleted) => "deleted",
+                    (_, _, ChangeKind::New) => "new",
+                    (_, _, ChangeKind::Removed) => "removed",
                 };
-                let kind = match (state, c.kind) {
-                    (State::Incoming, "new") => "new file",
-                    (State::Incoming, _) => "changed",
-                    (State::Conflict, _) => "conflict",
-                    (_, "repo") => "changed",
-                    (_, kind) => kind,
-                };
-                s.push_str(&format!("  {kind:<9} {shown}\n"));
+                s.push_str(&format!("  {kind:<9} {}\n", c.shown()));
             }
             if list.len() > 20 {
                 s.push_str(&format!("  … and {} more\n", list.len() - 20));

@@ -473,10 +473,11 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
     draw_scrolled(f, app, block, rest, Text::from(lines));
 }
 
-/// How a conflict's file is named on screen: `~/path`, or the repository file.
+/// How a conflict's file is named on screen: `~/path`, or what the repository
+/// file is.
 fn conflict_name(c: &super::app::ConflictScreen) -> String {
     if c.stored {
-        format!("repository file {}", c.path)
+        crate::repo::shared(&c.path)
     } else {
         format!("~/{}", c.path)
     }
@@ -1280,11 +1281,12 @@ fn counts_text(n: [usize; 4], (ahead, behind): (u32, u32), width: usize) -> Stri
 /// The letter of a change: `M` modified, `A` added, `D` deleted, `U` a new
 /// file not tracked yet (as editors show it).
 fn change_letter(c: &crate::changes::Change) -> char {
+    use crate::changes::{ChangeKind, State};
     match (c.state, c.kind) {
-        (crate::changes::State::New, _) => 'U',
-        (_, "deleted" | "removed") => 'D',
-        (_, "new") => 'A',
-        _ => 'M',
+        (State::New, _) => 'U',
+        (_, ChangeKind::Deleted | ChangeKind::Removed) => 'D',
+        (_, ChangeKind::New) => 'A',
+        (_, ChangeKind::Modified) => 'M',
     }
 }
 
@@ -1427,7 +1429,7 @@ fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect,
                     let mut spans = vec![indent];
                     spans.extend(file_code(changes));
                     spans.push(Span::raw(format!(" {name}")));
-                    if changes[0].kind != "repo" {
+                    if changes[0].place == crate::changes::Place::Home {
                         spans.extend(variant_badge(app, &changes[0].path));
                     }
                     spans
@@ -1465,6 +1467,9 @@ fn empty_changes(app: &App) -> String {
     let Load::Ready(s) = &app.status else {
         return "loading…".into();
     };
+    if s.changes.merge {
+        return "Merge in progress, no conflict left · Git C continues it, X aborts it".into();
+    }
     if s.tracked_files == 0 && s.tracked_folders == 0 {
         return "Nothing tracked yet · t opens the file browser, Space there tracks".into();
     }
@@ -1816,15 +1821,16 @@ fn no_change_text(app: &App) -> String {
         let mut text = format!(
             "{path}/ holds {files} changed file(s) · Space stages them · Enter opens or closes\n\n"
         );
-        for c in app.change_rows().iter().filter(|c| {
-            let at = if c.kind == "repo" || c.kind == "merge" {
-                format!("{}/{}", super::tree::REPOSITORY, c.path)
-            } else {
-                c.path.clone()
+        for c in app
+            .change_rows()
+            .into_iter()
+            .filter(|c| super::tree::tree_path(c).starts_with(&below))
+        {
+            let name = match c.place {
+                crate::changes::Place::Home => c.path.clone(),
+                crate::changes::Place::Repository => crate::repo::what(&c.path),
             };
-            at.starts_with(&below)
-        }) {
-            text.push_str(&format!("  {}  {}\n", change_letter(c), c.path));
+            text.push_str(&format!("  {}  {name}\n", change_letter(c)));
         }
         return text;
     }
@@ -1915,7 +1921,12 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
                 Some(super::tree::Row::Dir { path, .. }) => format!(" {path}/ "),
                 _ => app
                     .selected_change()
-                    .map_or(" Diff ".to_string(), |c| format!(" {} ", c.path)),
+                    .map_or(" Diff ".to_string(), |c| match c.place {
+                        crate::changes::Place::Home => format!(" {} ", c.path),
+                        crate::changes::Place::Repository => {
+                            format!(" {} ", crate::repo::what(&c.path))
+                        }
+                    }),
             }
         };
         let title = match app.commit_files.get(app.commit_file_selected) {

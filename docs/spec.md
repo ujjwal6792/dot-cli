@@ -824,6 +824,10 @@ need the vault; `u` unlocks and makes the plan again.
 - A pending item is one flat JSON object: its own `id`, the `kind` and the kind's
   fields, `requester`, `created`, `summary`, `preview`. A queued `stash drop` names
   the stash in `stash` (not `id`, which is the item's own; T31).
+- A change in `--json` is `{path, state, kind}`; `kind` is `modified`, `deleted`,
+  `new`, `removed` (a staged untrack), `repo` (a staged repository file, its path
+  relative to the repository), `merge` (a repository file in conflict while a merge
+  is in progress) or `restore` (a file of a restore under review; T33).
 - Mutations take a short lock and wait up to 10 s rather than failing instantly.
 - Commands (indicative): `init`, `clone`, `import`, `sync`, `status`, `ls`, `diff`,
   `track`, `untrack`, `stage`, `unstage`, `commit`, `discard`, `apply`, `pull`, `push`,

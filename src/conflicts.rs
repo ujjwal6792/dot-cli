@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use similar::{DiffTag, TextDiff};
 
-use crate::changes::{self, State};
+use crate::changes::{self, Place, State};
 use crate::error::{DwError, Kind};
 use crate::lock::Lock;
 use crate::pending::{Action, FileChange, Item, Preview};
@@ -316,7 +316,7 @@ fn check_conflict(store: &Store, rel: &str) -> Result<changes::Scan> {
     if !scan
         .changes
         .iter()
-        .any(|c| c.path == rel && c.state == State::Conflict && c.kind != "repo")
+        .any(|c| c.path == rel && c.state == State::Conflict && c.place == Place::Home)
     {
         return Err(refuse(format!("~/{rel} is not a conflict")));
     }

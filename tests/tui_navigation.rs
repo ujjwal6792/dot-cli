@@ -17,7 +17,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use common::TestEnv;
-use dotwarden::changes::{Change, State};
+use dotwarden::changes::{Change, ChangeKind, Changes, State};
 use dotwarden::hide::HideRules;
 use dotwarden::tui::app::{App, Dialog, Load};
 use dotwarden::tui::event::Event;
@@ -170,14 +170,10 @@ fn crowd_status(tui: &mut Tui) {
     };
     let mk = |n: usize, state: State, tag: &str| -> Vec<Change> {
         (0..n)
-            .map(|i| Change {
-                path: format!(".{tag}{i}"),
-                state,
-                kind: "modified",
-            })
+            .map(|i| Change::home(format!(".{tag}{i}"), state, ChangeKind::Modified))
             .collect()
     };
-    s.changes = [
+    s.changes.list = [
         mk(12, State::Local, "l"),
         mk(3, State::Staged, "s"),
         mk(4, State::Incoming, "i"),
@@ -609,4 +605,26 @@ fn a_discard_request_in_the_review_shows_the_diff_it_removes_made_now() {
         screen.contains("+two") && screen.contains("-one"),
         "the diff is in the review:\n{screen}"
     );
+}
+
+#[test]
+fn a_merge_with_no_conflict_left_says_so_instead_of_nothing_tracked() {
+    let mut tui = Tui::open(edited());
+    tui.press('2');
+    let Load::Ready(s) = &mut tui.app.status else {
+        panic!("status not loaded");
+    };
+    s.changes = Changes {
+        merge: true,
+        ..Changes::default()
+    };
+    s.tracked_files = 0;
+    s.tracked_folders = 0;
+    let rows = tui.rows(160, 30);
+    let changes = panel_rows(&left_column(&rows, 44), "[2] Changes").join(" ");
+    assert!(
+        changes.contains("Merge in progress, no conflict left · Git C continues it"),
+        "{changes}"
+    );
+    assert!(!changes.contains("Nothing tracked"), "{changes}");
 }

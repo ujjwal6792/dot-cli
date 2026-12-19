@@ -57,14 +57,118 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Where a change is, which says what its path is relative to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    /// A HOME path, relative to HOME.
+    Home,
+    /// A repository file, relative to the repository: a staged one, or a stored
+    /// file with a conflict while a merge is in progress.
+    Repository,
+}
+
+/// What happened to the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Modified,
+    /// Gone from HOME.
+    Deleted,
+    New,
+    /// Staged to leave the repository (an untrack).
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    /// Relative to HOME, or relative to the repository for `kind == "repo"`.
     pub path: String,
+    pub place: Place,
     pub state: State,
-    /// `modified`, `deleted` (gone from HOME), `new`, `removed` (staged
-    /// untrack) or `repo` (a staged repository file that is not a HOME file).
-    pub kind: &'static str,
+    pub kind: ChangeKind,
+}
+
+impl Change {
+    pub fn home(path: impl Into<String>, state: State, kind: ChangeKind) -> Self {
+        Change {
+            path: path.into(),
+            place: Place::Home,
+            state,
+            kind,
+        }
+    }
+
+    /// The path as people read it: `~/x`, or what a repository file is.
+    pub fn shown(&self) -> String {
+        match self.place {
+            Place::Home => track::tilde(&self.path),
+            Place::Repository => crate::repo::shared(&self.path),
+        }
+    }
+}
+
+/// The changes on this machine and the facts about the repository that come
+/// with them: a merge in progress and a point-in-time restore under review.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// HOME paths and staged repository files; while a merge is in progress,
+    /// only its stored files with conflicts left.
+    pub list: Vec<Change>,
+    /// A merge in progress, which can outlast its last conflict.
+    pub merge: bool,
+    /// The files of a point-in-time restore under review (HOME paths).
+    pub restores: Vec<Change>,
+}
+
+impl Changes {
+    /// Every change, then every file of a restore under review.
+    pub fn all(&self) -> impl Iterator<Item = &Change> {
+        self.list.iter().chain(&self.restores)
+    }
+
+    /// Whether a restore under review holds this HOME path.
+    pub fn under_restore(&self, path: &str) -> bool {
+        self.restores.iter().any(|r| r.path == path)
+    }
+
+    /// The `kind` of a change in `--json` (spec §9). These strings are written
+    /// here and nowhere else.
+    fn json_kind(&self, c: &Change, restore: bool) -> &'static str {
+        match (c.place, c.kind) {
+            _ if restore => "restore",
+            (Place::Repository, _) if self.merge => "merge",
+            (Place::Repository, _) => "repo",
+            (Place::Home, ChangeKind::Modified) => "modified",
+            (Place::Home, ChangeKind::Deleted) => "deleted",
+            (Place::Home, ChangeKind::New) => "new",
+            (Place::Home, ChangeKind::Removed) => "removed",
+        }
+    }
+}
+
+/// `--json`: one list of `{path, state, kind}`, the restore's files last.
+impl Serialize for Changes {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            path: &'a str,
+            state: State,
+            kind: &'static str,
+        }
+        let mut seq = s.serialize_seq(Some(self.list.len() + self.restores.len()))?;
+        for (c, restore) in self
+            .list
+            .iter()
+            .map(|c| (c, false))
+            .chain(self.restores.iter().map(|c| (c, true)))
+        {
+            seq.serialize_element(&Shown {
+                path: &c.path,
+                state: c.state,
+                kind: self.json_kind(c, restore),
+            })?;
+        }
+        seq.end()
+    }
 }
 
 #[derive(Clone)]
@@ -308,8 +412,144 @@ fn staged_paths(store: &Store) -> Result<Vec<(char, String)>> {
     Ok(out)
 }
 
+/// Everything classification decides from, read before it runs: see
+/// [`classify_facts`].
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    /// A merge in progress: its stored files with conflicts left.
+    pub merge: Option<Vec<String>>,
+    /// Every file this machine receives, by HOME path.
+    pub received: BTreeMap<String, Received>,
+    /// What the index holds that HEAD does not.
+    pub staged: Vec<Staged>,
+    /// Files whose variants clash here, and files that need the locked vault:
+    /// neither is rendered, both are assigned here.
+    pub unrendered: BTreeSet<String>,
+    /// Untracked files in tracked folders, not hidden.
+    pub new: Vec<String>,
+}
+
+/// A file this machine receives, as HOME holds it.
+#[derive(Debug, Clone)]
+pub struct Received {
+    /// `chezmoi status`'s two columns: last written vs HOME, HOME vs target.
+    pub columns: (char, char),
+    pub missing: bool,
+    /// HOME has the target's content; its mode differs only in bits chezmoi
+    /// cannot store.
+    pub mode_only: bool,
+    pub written: Written,
+}
+
+/// chezmoi's record of what it last wrote to a HOME path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    Never,
+    /// The target as rendered now.
+    Target,
+    /// Something else: the target has changed since.
+    Other,
+}
+
+/// A path staged in the index.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    /// git's status letter (`A`, `D`, `M`, …).
+    pub letter: char,
+    /// The repository path.
+    pub path: String,
+    /// The HOME path it stands for; `None` for a repository file.
+    pub target: Option<String>,
+    /// Whether the repository still holds it (it is not a staged removal).
+    pub present: bool,
+}
+
+/// Classify from facts alone: nothing is read and nothing is run.
+pub fn classify_facts(f: &Facts) -> Changes {
+    if let Some(unmerged) = &f.merge {
+        // The stored files that conflict are the only changes until the merge
+        // is finished.
+        return Changes {
+            list: unmerged
+                .iter()
+                .map(|path| Change {
+                    path: path.clone(),
+                    place: Place::Repository,
+                    state: State::Conflict,
+                    kind: ChangeKind::Modified,
+                })
+                .collect(),
+            merge: true,
+            restores: Vec::new(),
+        };
+    }
+    let mut changes = Vec::new();
+    let mut staged: BTreeMap<&str, ChangeKind> = BTreeMap::new();
+    for s in &f.staged {
+        let kind = match s.letter {
+            'A' => ChangeKind::New,
+            'D' => ChangeKind::Removed,
+            _ => ChangeKind::Modified,
+        };
+        let Some(target) = &s.target else {
+            changes.push(Change {
+                path: s.path.clone(),
+                place: Place::Repository,
+                state: State::Staged,
+                kind,
+            });
+            continue;
+        };
+        if s.present && !f.received.contains_key(target) && !f.unrendered.contains(target) {
+            continue; // assigned to other machines
+        }
+        staged
+            .entry(target)
+            .and_modify(|k| *k = ChangeKind::Modified)
+            .or_insert(kind);
+    }
+    for (path, kind) in &staged {
+        changes.push(Change::home(*path, State::Staged, *kind));
+    }
+    for (rel, r) in &f.received {
+        let (c1, c2) = r.columns;
+        if c2 == ' ' || r.mode_only {
+            continue;
+        }
+        let (state, kind) = if staged.contains_key(rel.as_str()) {
+            (State::Local, ChangeKind::Modified)
+        } else {
+            let kind = if r.missing {
+                ChangeKind::New
+            } else {
+                ChangeKind::Modified
+            };
+            match r.written {
+                _ if c1 == ' ' => (State::Incoming, kind),
+                Written::Never if r.missing => (State::Incoming, ChangeKind::New),
+                Written::Never => (State::Conflict, ChangeKind::Modified),
+                Written::Target if r.missing => (State::Local, ChangeKind::Deleted),
+                Written::Target => (State::Local, ChangeKind::Modified),
+                Written::Other => (State::Conflict, ChangeKind::Modified),
+            }
+        };
+        changes.push(Change::home(rel.clone(), state, kind));
+    }
+    for path in &f.new {
+        changes.push(Change::home(path.clone(), State::New, ChangeKind::New));
+    }
+    changes.sort_by(|a, b| (a.state, &a.path).cmp(&(b.state, &b.path)));
+    Changes {
+        list: changes,
+        merge: false,
+        restores: Vec::new(),
+    }
+}
+
 pub struct Scan {
     pub changes: Vec<Change>,
+    /// A merge in progress (then `changes` are its stored files with conflicts).
+    pub merge: bool,
     /// Files whose variants clash on this machine (path, reason): not classified.
     pub clashes: BTreeMap<String, String>,
     /// Files that need the vault while it is locked (not classified).
@@ -324,17 +564,14 @@ pub fn scan(store: &Store, ctx: &Ctx) -> Result<Scan> {
 
 fn scan_with(store: &Store, ctx: &Ctx, progress: &crate::progress::Progress) -> Result<Scan> {
     if crate::remote::merge_in_progress(store) {
-        // A merge from `dw pull --merge` is waiting: the stored files that
-        // conflict are the only changes until it is finished.
+        // A merge from `dw pull --merge` is waiting: nothing else is read.
+        let found = classify_facts(&Facts {
+            merge: Some(crate::remote::unmerged(store)?),
+            ..Facts::default()
+        });
         return Ok(Scan {
-            changes: crate::remote::unmerged(store)?
-                .into_iter()
-                .map(|path| Change {
-                    path,
-                    state: State::Conflict,
-                    kind: "merge",
-                })
-                .collect(),
+            changes: found.list,
+            merge: true,
             clashes: BTreeMap::new(),
             locked: Default::default(),
             targets: BTreeMap::new(),
@@ -364,95 +601,52 @@ fn scan_with(store: &Store, ctx: &Ctx, progress: &crate::progress::Progress) -> 
         crate::fingerprints::record(store, before, &ctx.tracked, &targets);
     }
     let columns = progress.step(STEP_COMPARE, || status_columns(home, &targets, &states));
-    let last: BTreeMap<String, (String, String)> = states
-        .into_iter()
-        .map(|(k, e)| (k, (e.ty, e.sha)))
-        .collect();
     let clashes = crate::variants::clashes(store)?;
     let locked = crate::values::locked_files(store)?;
     let vars = crate::variants::Variants::read(&repo)?;
-    let mut changes = Vec::new();
-
-    let mut staged: BTreeMap<String, &'static str> = BTreeMap::new();
-    for (letter, path) in staged_list? {
-        match repo_target(&repo, &vars, &path) {
-            Some(target) => {
-                let present = fs::symlink_metadata(repo.join(&path)).is_ok();
-                if present
-                    && !targets.contains_key(&target)
-                    && !clashes.contains_key(&target)
-                    && !locked.contains(&target)
-                {
-                    continue; // assigned to other machines
-                }
-                let kind = match letter {
-                    'A' => "new",
-                    'D' => "removed",
-                    _ => "modified",
-                };
-                staged
-                    .entry(target)
-                    .and_modify(|k| *k = "modified")
-                    .or_insert(kind);
-            }
-            None => changes.push(Change {
-                path,
-                state: State::Staged,
-                kind: "repo",
-            }),
-        }
-    }
-    for (path, kind) in &staged {
-        changes.push(Change {
-            path: path.clone(),
-            state: State::Staged,
-            kind,
-        });
-    }
-
-    for (rel, t) in &targets {
-        let (c1, c2) = columns.get(rel).copied().unwrap_or((' ', ' '));
-        if c2 == ' ' || differs_only_in_unstorable_mode(&home.join(rel), t) {
-            continue;
-        }
-        let missing = fs::symlink_metadata(home.join(rel)).is_err();
-        let (state, kind) = if staged.contains_key(rel) {
-            (State::Local, "modified")
-        } else {
-            let kind = if missing { "new" } else { "modified" };
-            match last.get(&home.join(rel).to_string_lossy().into_owned()) {
-                _ if c1 == ' ' => (State::Incoming, kind),
-                None if missing => (State::Incoming, "new"),
-                None => (State::Conflict, "modified"),
-                Some((ty, sha)) => {
-                    let same = *ty == if t.link { "symlink" } else { "file" } && *sha == t.sha();
-                    match (same, missing) {
-                        (true, true) => (State::Local, "deleted"),
-                        (true, false) => (State::Local, "modified"),
-                        _ => (State::Conflict, "modified"),
-                    }
-                }
-            }
-        };
-        changes.push(Change {
-            path: rel.clone(),
-            state,
-            kind,
-        });
-    }
-
-    for path in progress.step(STEP_NEW, || {
-        track::new_files(home, &ctx.tracked, &ctx.rules, None)
-    })? {
-        changes.push(Change {
+    let staged = staged_list?
+        .into_iter()
+        .map(|(letter, path)| Staged {
+            letter,
+            target: repo_target(&repo, &vars, &path),
+            present: fs::symlink_metadata(repo.join(&path)).is_ok(),
             path,
-            state: State::New,
-            kind: "new",
-        });
-    }
-    changes.sort_by(|a, b| (a.state, &a.path).cmp(&(b.state, &b.path)));
+        })
+        .collect();
+    let received = targets
+        .iter()
+        .map(|(rel, t)| {
+            let abs = home.join(rel);
+            let columns = columns.get(rel).copied().unwrap_or((' ', ' '));
+            let written = match states.get(&abs.to_string_lossy().into_owned()) {
+                None => Written::Never,
+                Some(w) if w.ty == if t.link { "symlink" } else { "file" } && w.sha == t.sha() => {
+                    Written::Target
+                }
+                Some(_) => Written::Other,
+            };
+            let r = Received {
+                columns,
+                missing: fs::symlink_metadata(&abs).is_err(),
+                mode_only: columns.1 != ' ' && differs_only_in_unstorable_mode(&abs, t),
+                written,
+            };
+            (rel.clone(), r)
+        })
+        .collect();
+    let new = progress.step(STEP_NEW, || {
+        track::new_files(home, &ctx.tracked, &ctx.rules, None)
+    })?;
+    let found = classify_facts(&Facts {
+        merge: None,
+        received,
+        staged,
+        unrendered: clashes.keys().chain(&locked).cloned().collect(),
+        new,
+    });
     Ok(Scan {
-        changes,
+        changes: found.list,
+        merge: false,
         clashes,
         locked,
         targets,
@@ -492,25 +686,25 @@ pub const STEP_INDEX: &str = "Staged files (git index)";
 pub const STEP_COMPARE: &str = "Comparing with HOME";
 pub const STEP_NEW: &str = "New files in tracked folders";
 
-pub fn classify(store: &Store) -> Result<Vec<Change>> {
+pub fn classify(store: &Store) -> Result<Changes> {
     classify_with(store, &crate::progress::Progress::default())
 }
 
 /// [`classify`], telling `progress` its steps.
-pub fn classify_with(store: &Store, progress: &crate::progress::Progress) -> Result<Vec<Change>> {
+pub fn classify_with(store: &Store, progress: &crate::progress::Progress) -> Result<Changes> {
     if crate::remote::merge_in_progress(store) {
-        return Ok(crate::remote::unmerged(store)?
-            .into_iter()
-            .map(|path| Change {
-                path,
-                state: State::Conflict,
-                kind: "merge",
-            })
-            .collect());
+        return Ok(classify_facts(&Facts {
+            merge: Some(crate::remote::unmerged(store)?),
+            ..Facts::default()
+        }));
     }
-    let mut found = scan_with(store, &Ctx::load(store)?, progress)?.changes;
-    crate::restores::overlay(store, &mut found)?;
-    Ok(found)
+    let list = scan_with(store, &Ctx::load(store)?, progress)?.changes;
+    let restores = crate::restores::under_review(store)?;
+    Ok(Changes {
+        list,
+        merge: false,
+        restores,
+    })
 }
 
 fn covers(selector: &str, path: &str) -> bool {
@@ -522,14 +716,6 @@ fn covers(selector: &str, path: &str) -> bool {
 
 fn selected(sel: Option<&[String]>, path: &str) -> bool {
     sel.is_none_or(|s| s.iter().any(|x| covers(x, path)))
-}
-
-fn tilde(c: &Change) -> String {
-    if c.kind == "repo" || c.kind == "merge" {
-        crate::repo::shared(&c.path)
-    } else {
-        track::tilde(&c.path)
-    }
 }
 
 fn no_match(sel: &[String], matched: impl Fn(&str) -> bool, verb: &str) -> Result<()> {
@@ -621,17 +807,18 @@ pub(crate) fn stage_with(
     let matched_any = |p: &str| {
         scan.changes
             .iter()
-            .any(|c| c.kind != "repo" && covers(p, &c.path))
+            .any(|c| c.place == Place::Home && covers(p, &c.path))
     };
     if let Some(s) = sel {
         no_match(s, matched_any, "stage")?;
     }
     for c in &scan.changes {
-        if c.kind == "repo" || !selected(sel, &c.path) {
+        if c.place == Place::Repository || !selected(sel, &c.path) {
             continue;
         }
         let explicit = sel.is_some_and(|s| s.contains(&c.path));
-        if c.state == State::Local && c.kind != "deleted" && vars.0.contains_key(&c.path) {
+        if c.state == State::Local && c.kind != ChangeKind::Deleted && vars.0.contains_key(&c.path)
+        {
             let found = variant_for_stage(store, &vars, mine.as_deref(), &c.path).and_then(|f| {
                 match crate::values::stage_plan(
                     store,
@@ -672,7 +859,7 @@ pub(crate) fn stage_with(
                 Kind::Conflict,
                 "changed here and by an incoming change; resolve the conflict first".into(),
             )),
-            _ if c.kind == "deleted" => {
+            _ if c.kind == ChangeKind::Deleted => {
                 deleted.push(c.path.clone());
                 continue;
             }
@@ -1074,7 +1261,7 @@ fn unstage_locked(
     let changes: Vec<Change> = scan(store, &ctx)?
         .changes
         .into_iter()
-        .filter(|c| c.state == State::Staged && (c.kind != "repo" || sel.is_none()))
+        .filter(|c| c.state == State::Staged && (c.place == Place::Home || sel.is_none()))
         .filter(|c| selected(sel, &c.path))
         .collect();
     if let Some(s) = sel {
@@ -1085,12 +1272,12 @@ fn unstage_locked(
     }
     let selected_targets: BTreeSet<&str> = changes
         .iter()
-        .filter(|c| c.kind != "repo")
+        .filter(|c| c.place == Place::Home)
         .map(|c| c.path.as_str())
         .collect();
     let repo_paths: BTreeSet<&str> = changes
         .iter()
-        .filter(|c| c.kind == "repo")
+        .filter(|c| c.place == Place::Repository)
         .map(|c| c.path.as_str())
         .collect();
     let sources: Vec<String> = staged_paths(store)?
@@ -1102,7 +1289,7 @@ fn unstage_locked(
         })
         .collect();
     let done = Done {
-        paths: changes.iter().map(tilde).collect(),
+        paths: changes.iter().map(Change::shown).collect(),
         skipped: Vec::new(),
         dry_run,
         notes: Vec::new(),
@@ -1248,7 +1435,7 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
     for c in scan
         .changes
         .iter()
-        .filter(|c| c.kind != "repo" && covers(rel, &c.path))
+        .filter(|c| c.place == Place::Home && covers(rel, &c.path))
     {
         let exact = c.path == rel;
         match (c.state, c.kind) {
@@ -1342,7 +1529,7 @@ pub fn apply_incoming(store: &Store, paths: Option<&[String]>, dry_run: bool) ->
             .iter()
             .filter(|c| {
                 c.state == state
-                    && c.kind != "repo"
+                    && c.place == Place::Home
                     && selected(paths, &c.path)
                     && !restored.contains(&c.path)
             })
@@ -1673,8 +1860,44 @@ fn home_text(path: &Path) -> Option<String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// Plain unified diffs of the Local, New and Staged changes under `sel`.
+/// Plain unified diffs of the Local, New and Staged changes under `sel`, and of
+/// the files of a restore under review. Repository files only without `sel`.
 pub fn diff(store: &Store, sel: Option<&[String]>) -> Result<Vec<FileDiff>> {
+    let mut out: Vec<FileDiff> = diffs(store, |c| match c.place {
+        Place::Repository => sel.is_none(),
+        Place::Home => selected(sel, &c.path),
+    })?
+    .into_iter()
+    .map(|(_, d)| d)
+    .collect();
+    for c in crate::restores::list(store)? {
+        if selected(sel, &c.path) {
+            out.push(FileDiff {
+                path: track::tilde(&c.path),
+                state: if c.conflict {
+                    State::Conflict
+                } else {
+                    State::Incoming
+                },
+                diff: crate::restores::preview(store, &c.path)?,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The plain diff of one Local, New or Staged change, found by its place and
+/// path; empty when only the mode or type changed.
+pub fn diff_of(store: &Store, c: &Change) -> Result<String> {
+    Ok(diffs(store, |d| d.place == c.place && d.path == c.path)?
+        .into_iter()
+        .filter(|(d, _)| d.state == c.state)
+        .map(|(_, d)| d.diff)
+        .collect())
+}
+
+/// The diffs of the changes `wanted` picks, each with its change.
+fn diffs(store: &Store, wanted: impl Fn(&Change) -> bool) -> Result<Vec<(Change, FileDiff)>> {
     let repo = store.repo();
     let ctx = Ctx::load(store)?;
     let scan = scan(store, &ctx)?;
@@ -1685,12 +1908,7 @@ pub fn diff(store: &Store, sel: Option<&[String]>) -> Result<Vec<FileDiff>> {
     let known = crate::detect::known_pairs(store);
     let mut out = Vec::new();
     for c in &scan.changes {
-        let wanted = if c.kind == "repo" {
-            sel.is_none()
-        } else {
-            selected(sel, &c.path)
-        };
-        if !wanted {
+        if !wanted(c) {
             continue;
         }
         let diff = match c.state {
@@ -1705,7 +1923,7 @@ pub fn diff(store: &Store, sel: Option<&[String]>) -> Result<Vec<FileDiff>> {
                 };
                 unified(&c.path, old.as_deref(), new.as_deref())
             }
-            State::Staged if c.kind == "repo" => {
+            State::Staged if c.place == Place::Repository => {
                 git_literal(
                     store,
                     &[
@@ -1776,24 +1994,14 @@ pub fn diff(store: &Store, sel: Option<&[String]>) -> Result<Vec<FileDiff>> {
                 }
             })
             .collect();
-        out.push(FileDiff {
-            path: tilde(c),
-            state: c.state,
-            diff: notes + &crate::detect::redact(&diff, &known),
-        });
-    }
-    for c in crate::restores::list(store)? {
-        if selected(sel, &c.path) {
-            out.push(FileDiff {
-                path: track::tilde(&c.path),
-                state: if c.conflict {
-                    State::Conflict
-                } else {
-                    State::Incoming
-                },
-                diff: crate::restores::preview(store, &c.path)?,
-            });
-        }
+        out.push((
+            c.clone(),
+            FileDiff {
+                path: c.shown(),
+                state: c.state,
+                diff: notes + &crate::detect::redact(&diff, &known),
+            },
+        ));
     }
     Ok(out)
 }
@@ -1904,6 +2112,247 @@ mod tests {
         assert_eq!(
             ansi16(styled),
             "\x1b[31mred\x1b[0m \x1b[102mgreen\x1b[0m xy\x1b[1;94mz\x1b[0m"
+        );
+    }
+
+    fn received(columns: (char, char), missing: bool, written: Written) -> Received {
+        Received {
+            columns,
+            missing,
+            mode_only: false,
+            written,
+        }
+    }
+
+    fn staged(letter: char, path: &str, target: Option<&str>) -> Staged {
+        Staged {
+            letter,
+            path: path.into(),
+            target: target.map(String::from),
+            present: letter != 'D',
+        }
+    }
+
+    #[test]
+    fn classification_from_facts_alone() {
+        use ChangeKind::*;
+        use Place::{Home as H, Repository as R};
+        use State::{Conflict, Incoming, Local, Staged};
+        let home = |rows: &[(&str, Received)]| -> BTreeMap<String, Received> {
+            rows.iter()
+                .map(|(p, r)| (p.to_string(), r.clone()))
+                .collect()
+        };
+        let mode_only = Received {
+            mode_only: true,
+            ..received((' ', 'M'), false, Written::Target)
+        };
+        let unchanged = received((' ', ' '), false, Written::Target);
+        type Want = Vec<(&'static str, Place, State, ChangeKind)>;
+        let cases: Vec<(&str, Facts, Want)> = vec![
+            (
+                "local",
+                Facts {
+                    received: home(&[(".l", received(('M', 'M'), false, Written::Target))]),
+                    ..Facts::default()
+                },
+                vec![(".l", H, Local, Modified)],
+            ),
+            (
+                "new",
+                Facts {
+                    new: vec![".n".into()],
+                    ..Facts::default()
+                },
+                vec![(".n", H, State::New, New)],
+            ),
+            (
+                "deleted",
+                Facts {
+                    received: home(&[(".d", received(('D', 'A'), true, Written::Target))]),
+                    ..Facts::default()
+                },
+                vec![(".d", H, Local, Deleted)],
+            ),
+            (
+                "mode only",
+                Facts {
+                    received: home(&[(".m", mode_only)]),
+                    ..Facts::default()
+                },
+                vec![],
+            ),
+            (
+                "staged",
+                Facts {
+                    received: home(&[(".s", unchanged.clone())]),
+                    staged: vec![staged('M', "home/dot_s", Some(".s"))],
+                    ..Facts::default()
+                },
+                vec![(".s", H, Staged, Modified)],
+            ),
+            (
+                "a variant: two staged files, one change",
+                Facts {
+                    received: home(&[(".v", unchanged.clone())]),
+                    staged: vec![
+                        staged('A', "home/.dotwarden/variants/v/a", Some(".v")),
+                        staged('M', "home/dot_v", Some(".v")),
+                    ],
+                    ..Facts::default()
+                },
+                vec![(".v", H, Staged, Modified)],
+            ),
+            (
+                "staged and edited again",
+                Facts {
+                    received: home(&[(".s", received(('M', 'M'), false, Written::Target))]),
+                    staged: vec![staged('A', "home/dot_s", Some(".s"))],
+                    ..Facts::default()
+                },
+                vec![(".s", H, Local, Modified), (".s", H, Staged, New)],
+            ),
+            (
+                "incoming",
+                Facts {
+                    received: home(&[
+                        (".i", received((' ', 'M'), false, Written::Other)),
+                        (".j", received((' ', 'A'), true, Written::Never)),
+                    ]),
+                    ..Facts::default()
+                },
+                vec![(".i", H, Incoming, Modified), (".j", H, Incoming, New)],
+            ),
+            (
+                "conflict",
+                Facts {
+                    received: home(&[
+                        (".c", received(('M', 'M'), false, Written::Other)),
+                        (".w", received((' ', 'M'), false, Written::Never)),
+                    ]),
+                    ..Facts::default()
+                },
+                vec![(".w", H, Incoming, Modified), (".c", H, Conflict, Modified)],
+            ),
+            (
+                "a staged repository file",
+                Facts {
+                    staged: vec![staged('A', "home/.chezmoiignore", None)],
+                    ..Facts::default()
+                },
+                vec![("home/.chezmoiignore", R, Staged, New)],
+            ),
+            (
+                "assigned elsewhere, unless it is not rendered here",
+                Facts {
+                    staged: vec![
+                        staged('M', "home/dot_e", Some(".e")),
+                        staged('M', "home/dot_k", Some(".k")),
+                        staged('D', "home/dot_r", Some(".r")),
+                    ],
+                    unrendered: [".k".to_string()].into(),
+                    ..Facts::default()
+                },
+                vec![(".k", H, Staged, Modified), (".r", H, Staged, Removed)],
+            ),
+            (
+                "a merge in progress: its conflicts only",
+                Facts {
+                    merge: Some(vec!["home/dot_a".into()]),
+                    new: vec![".n".into()],
+                    ..Facts::default()
+                },
+                vec![("home/dot_a", R, Conflict, Modified)],
+            ),
+        ];
+        for (name, facts, want) in cases {
+            let got: Vec<_> = classify_facts(&facts)
+                .list
+                .into_iter()
+                .map(|c| (c.path, c.place, c.state, c.kind))
+                .collect();
+            let want: Vec<_> = want
+                .into_iter()
+                .map(|(p, place, s, k)| (p.to_string(), place, s, k))
+                .collect();
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_merge_with_nothing_unresolved_is_still_a_merge_in_progress() {
+        let found = classify_facts(&Facts {
+            merge: Some(Vec::new()),
+            ..Facts::default()
+        });
+        assert!(found.list.is_empty() && found.merge);
+    }
+
+    /// The kinds `--json` writes are the ones spec §9 lists.
+    #[test]
+    fn each_kind_is_written_as_spec_9_names_it() {
+        let spec = include_str!("../docs/spec.md");
+        let bullet: String = spec
+            .lines()
+            .skip_while(|l| !l.starts_with("## 9."))
+            .skip_while(|l| !l.starts_with("- A change in `--json`"))
+            .take_while(|l| !l.is_empty())
+            .enumerate()
+            .take_while(|(i, l)| *i == 0 || !l.starts_with("- "))
+            .map(|(_, l)| l)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let listed: BTreeSet<&str> = bullet
+            .split_once("`kind` is")
+            .expect("spec §9 names the kinds of a change")
+            .1
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        let home = |kind| Change::home(".a", State::Local, kind);
+        let repository = Change {
+            path: "home/.chezmoiignore".into(),
+            place: Place::Repository,
+            state: State::Staged,
+            kind: ChangeKind::Modified,
+        };
+        let work = Changes {
+            list: [
+                ChangeKind::Modified,
+                ChangeKind::Deleted,
+                ChangeKind::New,
+                ChangeKind::Removed,
+            ]
+            .map(home)
+            .into_iter()
+            .chain([repository.clone()])
+            .collect(),
+            merge: false,
+            restores: vec![Change::home(".r", State::Incoming, ChangeKind::Modified)],
+        };
+        let merge = Changes {
+            list: vec![repository],
+            merge: true,
+            restores: Vec::new(),
+        };
+        let mut written = Vec::new();
+        for found in [work, merge] {
+            let v = serde_json::to_value(&found).unwrap();
+            for c in v.as_array().unwrap() {
+                assert_eq!(c.as_object().unwrap().len(), 3, "{c}");
+                written.push(c["kind"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(
+            written,
+            [
+                "modified", "deleted", "new", "removed", "repo", "restore", "merge"
+            ]
+        );
+        assert_eq!(
+            written.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            listed
         );
     }
 

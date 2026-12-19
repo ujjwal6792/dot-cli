@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::assign::{self, Known};
-use crate::changes::{Change, State};
+use crate::changes::{Change, ChangeKind, State};
 use crate::lock::Lock;
 use crate::pending::{self, Action, FileChange, Item as Pending, Preview};
 use crate::repo;
@@ -762,7 +762,7 @@ pub fn value_changes(store: &Store, ctx: &Ctx, changes: &[Change]) -> Result<Vec
     let mut out = Vec::new();
     for c in changes
         .iter()
-        .filter(|c| c.state == State::Local && c.kind == "modified")
+        .filter(|c| c.state == State::Local && c.kind == ChangeKind::Modified)
     {
         let Some((stored, variant)) = template_file(ctx, &vars, &resolver.targets, &c.path) else {
             continue;

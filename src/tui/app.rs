@@ -22,7 +22,7 @@ use super::jobs::{
     KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
 };
 use crate::assign::{self, Side, TargetRow, Tri};
-use crate::changes::{self, Change, CommitOpts, State};
+use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::conflicts::Pick;
 use crate::hide::HideRules;
 use crate::pending::{self, Item, List};
@@ -2159,7 +2159,7 @@ impl App {
         };
         let needle = self.changes_filter.to_lowercase();
         s.changes
-            .iter()
+            .all()
             .filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
             .collect()
     }
@@ -2185,6 +2185,7 @@ impl App {
         };
         let staged: Vec<String> = s
             .changes
+            .list
             .iter()
             .filter(|c| c.state == State::Staged)
             .map(|c| crate::track::tilde(&c.path))
@@ -2196,7 +2197,7 @@ impl App {
     pub fn change_counts(&self) -> [usize; 4] {
         let mut n = [0; 4];
         if let Load::Ready(s) = &self.status {
-            for c in &s.changes {
+            for c in s.changes.all() {
                 n[count_of(c.state)] += 1;
             }
         }
@@ -2215,6 +2216,17 @@ impl App {
             self.changes_selected = i;
         }
         at.is_some()
+    }
+
+    /// Whether `c` is a file of a restore under review, which waits there as
+    /// Incoming or a Conflict.
+    fn under_restore(&self, c: &Change) -> bool {
+        let Load::Ready(s) = &self.status else {
+            return false;
+        };
+        c.place == Place::Home
+            && matches!(c.state, State::Incoming | State::Conflict)
+            && s.changes.under_restore(&c.path)
     }
 
     /// The change that decides the selected file row's keys; `None` on a folder.
@@ -2241,8 +2253,11 @@ impl App {
         };
         let store = Arc::clone(&self.store);
         let width = self.diff_asked_at();
+        let restore = self.under_restore(&c);
         self.jobs.spawn(KEY_DIFF, move |cancel| {
-            Payload::Diff(render_diff(&store, &c, width, cancel).map_err(|e| format!("{e:#}")))
+            Payload::Diff(
+                render_diff(&store, &c, restore, width, cancel).map_err(|e| format!("{e:#}")),
+            )
         });
     }
 
@@ -2353,7 +2368,7 @@ impl App {
             }
             Act::Resolve => {
                 if let Some(c) = selected {
-                    if c.kind == "restore" {
+                    if self.under_restore(&c) {
                         self.message = Some("Historical restore collides or is stale: clear with `dw restore --clear PATH`, preserve edits and re-plan".into());
                     } else {
                         self.open_conflict(c.path);
@@ -2361,7 +2376,7 @@ impl App {
                 }
             }
             Act::Lines => match selected {
-                Some(c) if c.kind == "repo" => {
+                Some(c) if c.place == Place::Repository => {
                     self.message = Some(
                         "a change outside HOME is staged and unstaged whole, not by line".into(),
                     )
@@ -2375,7 +2390,7 @@ impl App {
                 }
             }
             Act::Unstage => match selected {
-                Some(c) if c.kind == "repo" => {
+                Some(c) if c.place == Place::Repository => {
                     self.message =
                         Some("changes outside HOME are unstaged together: press a".into())
                 }
@@ -2406,14 +2421,14 @@ impl App {
             }
             Act::Amend => self.request_action(ActionReq::LoadAmend),
             Act::Variant => match selected {
-                Some(c) if c.kind != "repo" => self.open_variant_picker(c.path),
+                Some(c) if c.place == Place::Home => self.open_variant_picker(c.path),
                 _ => {}
             },
             Act::RemoveVariant | Act::EditFile | Act::OpenFile | Act::CopyPath => {
                 self.file_act(act)
             }
             Act::Assign => match selected {
-                Some(c) if c.kind != "repo" => self.open_assign_editor(vec![c.path]),
+                Some(c) if c.place == Place::Home => self.open_assign_editor(vec![c.path]),
                 Some(_) => self.message = Some("a change outside HOME has no assignment".into()),
                 None => {}
             },
@@ -3167,7 +3182,9 @@ impl App {
 
     fn open_conflict(&mut self, path: String) {
         self.conflict = Some(ConflictScreen {
-            stored: self.selected_change().is_some_and(|c| c.kind == "merge"),
+            stored: self
+                .selected_change()
+                .is_some_and(|c| c.place == Place::Repository && c.state == State::Conflict),
             path: path.clone(),
             data: Load::Loading,
             cursor: 0,
@@ -3505,7 +3522,7 @@ impl App {
             return Some(self.files.rel_of(e));
         }
         match self.selected_change() {
-            Some(c) if c.kind == "repo" => {
+            Some(c) if c.place == Place::Repository => {
                 self.message = Some("this is a repository file, not one in HOME".into());
                 None
             }
@@ -3907,20 +3924,22 @@ fn incoming_diff(store: &Store, rel: &str) -> anyhow::Result<String> {
 
 /// The selected change as styled text: delta's output when it works, else the
 /// plain unified diff.
+/// `restore`: the file belongs to a restore under review.
 fn render_diff(
     store: &Store,
     c: &Change,
+    restore: bool,
     width: Option<u16>,
     cancel: &crate::exec::CancelToken,
 ) -> anyhow::Result<ratatui::text::Text<'static>> {
     use ansi_to_tui::IntoText;
-    if c.kind == "restore" {
+    if restore {
         let plain = crate::restores::preview(store, &c.path)?;
         return Ok(crate::diffview::styled(store, &plain, width, Some(cancel))
             .unwrap_or(plain)
             .into_text()?);
     }
-    if c.state == State::Incoming && !matches!(c.kind, "repo" | "merge") {
+    if c.state == State::Incoming && c.place == Place::Home {
         let plain = incoming_diff(store, &c.path)?;
         return match crate::diffview::styled(store, &plain, width, Some(cancel)) {
             Some(styled) => styled.into_text().or_else(|_| Ok(plain.clone().into())),
@@ -3928,26 +3947,16 @@ fn render_diff(
         };
     }
     if c.state == State::Incoming {
-        return Ok(format!("{} has an incoming change.", track::tilde(&c.path)).into());
+        return Ok(format!("{} has an incoming change.", c.shown()).into());
     }
     if c.state == State::Conflict {
         return Ok(format!(
-            "~/{} changed here and in the repository.\n\nIt is not applied. Enter picks local / incoming per hunk (or `dw resolve`).",
-            c.path
+            "{} changed here and in the repository.\n\nIt is not applied. Enter picks local / incoming per hunk (or `dw resolve`).",
+            c.shown()
         )
         .into());
     }
-    let sel = (c.kind != "repo").then(|| vec![c.path.clone()]);
-    let label = if c.kind == "repo" {
-        format!("repo:{}", c.path)
-    } else {
-        track::tilde(&c.path)
-    };
-    let plain: String = changes::diff(store, sel.as_deref())?
-        .into_iter()
-        .filter(|d| d.state == c.state && d.path == label)
-        .map(|d| d.diff)
-        .collect();
+    let plain = changes::diff_of(store, c)?;
     if plain.is_empty() {
         return Ok("(no textual difference: only the mode or type changed)"
             .to_string()
@@ -4835,11 +4844,7 @@ mod tests {
             a.commit_level = level;
             // The Changes keys are those of the selected row's state.
             let mut s = status::collect(&a.store, None).unwrap();
-            s.changes = vec![Change {
-                path: ".x".into(),
-                state,
-                kind: "modified",
-            }];
+            s.changes.list = vec![Change::home(".x", state, changes::ChangeKind::Modified)];
             a.status = Load::Ready(s);
             a.changes_selected = 0;
         };
@@ -4860,7 +4865,7 @@ mod tests {
                 tab(a, Panel::Changes, 0, 0, State::Local);
                 // The same change one folder down: row 0 is the folder.
                 if let Load::Ready(s) = &mut a.status {
-                    s.changes[0].path = "d/.x".into();
+                    s.changes.list[0].path = "d/.x".into();
                 }
                 None
             }
