@@ -45,18 +45,6 @@ fn exec_item(store: &Store, item: &Item) -> Result<Vec<String>> {
             let expected = crate::variants::exec(store, &item.request)?;
             verify_and_stage(store, &expected, &[DATA_FILE])
         }
-        Request::ValueSet(_)
-        | Request::ValueUnset(_)
-        | Request::ValueWire(_)
-        | Request::ValueRemove(_) => {
-            let expected = crate::values::exec(store, &item.request)?;
-            let staged = verify_and_stage(store, &expected, &[])?;
-            if matches!(item.request, Request::ValueWire(_)) {
-                // A value moved behind a reference must not linger as a loose blob.
-                crate::detect::prune(store)?;
-            }
-            Ok(staged)
-        }
         Request::Assign(_)
         | Request::MachineAdd(_)
         | Request::MachineRename(_)

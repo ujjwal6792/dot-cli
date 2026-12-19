@@ -1,4 +1,15 @@
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::guard::repo_fingerprint;
+use crate::lock::Lock;
+use crate::pending::Guard;
+use crate::plan::{Change, Done, Plan, Step};
+use crate::store::Store;
+use crate::track::Ctx;
+use crate::values;
 
 use super::{Human, Kind, Words};
 
@@ -36,5 +47,53 @@ impl Kind for ValueWire {
 
     fn alone(&self) -> bool {
         true
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+        let repo = store.repo();
+        let (path, name) = (&self.path, &self.name);
+        let mut guard = Guard::default();
+        guard.repo.insert(
+            format!("value:{name}"),
+            repo_fingerprint(&repo, &values::file_of(name)),
+        );
+        if let Some(e) = ctx.tracked.files.get(path) {
+            guard.repo.insert(
+                format!("tracked:{path}"),
+                repo_fingerprint(&repo, &e.source),
+            );
+        }
+        for f in crate::variants::Variants::read(&repo)?.files_of(&repo, path) {
+            guard
+                .repo
+                .insert(format!("variant:{f}"), repo_fingerprint(&repo, &f));
+        }
+        let (files, said) = values::wire_words(store, ctx, path, name, self.literal.as_deref());
+        Ok(Some(Plan {
+            change: Change {
+                files,
+                ..Change::default()
+            },
+            guard,
+            said,
+            step: Some(Arc::new(self.clone())),
+        }))
+    }
+}
+
+impl Step for ValueWire {
+    fn run(&self, store: &Store, _lock: &Lock, _requester: &str) -> Result<Done> {
+        let literal = self.literal.as_deref();
+        Ok(Done {
+            expected: Some(values::wire_in_repo(
+                store, &self.path, &self.name, literal,
+            )?),
+            ..Done::default()
+        })
+    }
+
+    /// A value moved behind a reference must not linger as a loose blob.
+    fn after(&self, store: &Store) -> Result<()> {
+        crate::detect::prune(store)
     }
 }

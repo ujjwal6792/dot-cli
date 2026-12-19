@@ -139,15 +139,6 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
         Request::VariantRemove(_) => {
             g.repo.extend(crate::variants::guard(store, action)?);
         }
-        Request::ValueSet(_) | Request::ValueUnset(_) => {
-            g.repo.extend(crate::values::guard(store, ctx, action)?);
-        }
-        Request::ValueRemove(_) => {
-            g.repo.extend(crate::values::guard(store, ctx, action)?);
-        }
-        Request::ValueWire(_) => {
-            g.repo.extend(crate::values::guard(store, ctx, action)?);
-        }
         Request::StashDrop(kinds::StashDrop { stash }) => {
             g.repo.insert(
                 format!("stash:{stash}"),

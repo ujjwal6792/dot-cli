@@ -18,11 +18,12 @@ use crate::assign::{self, Known};
 use crate::changes::{Change, ChangeKind, State};
 use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{self, FileChange, Item as Pending, Preview, Request};
+use crate::pending::{self, FileChange, Item as Pending, Request};
+use crate::plan::Said;
 use crate::repo;
 use crate::source::Tracked;
 use crate::store::Store;
-use crate::track::{self, Ctx, HomePath, new_item_old, refuse};
+use crate::track::{self, Ctx, HomePath, new_item, refuse};
 use crate::variants::{self, Pick, Variant, Variants};
 
 /// Variable files, relative to the repository root.
@@ -869,13 +870,9 @@ pub fn plan_set(
              text; store it as a secret with `dw values add-secret` under a name no variable uses"
         )));
     }
-    let registry = repo::read_registry(&repo)?;
     let vars = read_all(&repo)?;
-    let mut notes = Vec::new();
-    if let Some(t) = target
-        && let Some(w) = Known::from_registry(&registry).check(t)?
-    {
-        notes.push(format!("warning: {w}"));
+    if let Some(t) = target {
+        Known::from_registry(&repo::read_registry(&repo)?).check(t)?;
     }
     let before = vars.get(name);
     let old = match (before, target) {
@@ -905,6 +902,21 @@ pub fn plan_set(
             target.map_or(String::new(), |t| format!(" for {t}"))
         )));
     }
+    let summary = match target {
+        Some(t) => format!("Set variable {name} to {value} for {t}"),
+        None => format!("Set variable {name} to {value}"),
+    };
+    let action = Request::ValueSet(kinds::ValueSet {
+        key: key_of(name, target),
+        name: name.into(),
+        target: target.map(str::to_string),
+        value: value.into(),
+    });
+    new_item(store, requester, action, summary, Vec::new(), ctx)
+}
+
+/// `before` with `value` set as the default (no target) or one override.
+fn with_value(before: Option<&Var>, name: &str, target: Option<&str>, value: &str) -> Var {
     let mut after = before.cloned().unwrap_or(Var {
         name: name.into(),
         default: value.into(),
@@ -923,34 +935,54 @@ pub fn plan_set(
             }
         },
     }
+    after
+}
+
+/// What setting `name` changes, as a preview lists it.
+pub fn set_words(
+    store: &Store,
+    ctx: &Ctx,
+    name: &str,
+    target: Option<&str>,
+    value: &str,
+) -> Result<(Vec<FileChange>, Said)> {
+    let repo = store.repo();
+    let registry = repo::read_registry(&repo)?;
+    let vars = read_all(&repo)?;
+    let mut notes = Vec::new();
+    if let Some(t) = target
+        && let Some(w) = Known::from_registry(&registry).check(t)?
+    {
+        notes.push(format!("warning: {w}"));
+    }
+    let before = vars.get(name);
+    let old = match (before, target) {
+        (None, _) => None,
+        (Some(v), None) => Some(v.default.clone()),
+        (Some(v), Some(t)) => v
+            .overrides
+            .iter()
+            .find(|o| o.target == t)
+            .map(|o| o.value.clone()),
+    };
+    let after = with_value(before, name, target, value);
     let scope = target.map_or("default".to_string(), |t| format!("override for {t}"));
     let data = vec![format!(
         "{name}: {scope} {} → {value}",
         old.as_deref().unwrap_or("(none)")
     )];
     notes.extend(used_note(store, ctx, name)?);
-    let preview = Preview {
-        files: vec![change(
-            if before.is_some() { "change" } else { "add" },
-            name,
-            &file_of(name),
-        )],
+    let files = vec![change(
+        if before.is_some() { "change" } else { "add" },
+        name,
+        &file_of(name),
+    )];
+    let said = Said {
         data,
         notes,
         effects: effects(&registry, name, before, Some(&after)),
-        ..Preview::default()
     };
-    let summary = match target {
-        Some(t) => format!("Set variable {name} to {value} for {t}"),
-        None => format!("Set variable {name} to {value}"),
-    };
-    let action = Request::ValueSet(kinds::ValueSet {
-        key: key_of(name, target),
-        name: name.into(),
-        target: target.map(str::to_string),
-        value: value.into(),
-    });
-    new_item_old(store, requester, action, summary, preview, ctx)
+    Ok((files, said))
 }
 
 /// Plan removing one override, or (no target) the whole variable.
@@ -962,7 +994,6 @@ pub fn plan_unset(
     requester: &str,
 ) -> Result<Pending> {
     let repo = store.repo();
-    let registry = repo::read_registry(&repo)?;
     let vars = read_all(&repo)?;
     let before = vars.get(name).ok_or_else(|| {
         if crate::secrets::read_meta(&repo).contains_key(name) {
@@ -971,17 +1002,11 @@ pub fn plan_unset(
             refuse(format!("variable {name} does not exist"))
         }
     })?;
-    let mut after = before.clone();
-    let (data, files, mut notes);
     match target {
         Some(t) => {
-            if !after.overrides.iter().any(|o| o.target == t) {
+            if !before.overrides.iter().any(|o| o.target == t) {
                 return Err(refuse(format!("{name} has no override for {t}")));
             }
-            after.overrides.retain(|o| o.target != t);
-            data = vec![format!("{name}: remove the override for {t}")];
-            files = vec![change("change", name, &file_of(name))];
-            notes = Vec::new();
         }
         None => {
             if let Some(n) = used_note(store, ctx, name)? {
@@ -989,21 +1014,8 @@ pub fn plan_unset(
                     "{name} is still referenced ({n}); the references would no longer render"
                 )));
             }
-            data = vec![format!("remove variable {name} and its overrides")];
-            files = vec![change("remove", name, &file_of(name))];
-            notes = Vec::new();
         }
     }
-    if target.is_some() {
-        notes.extend(used_note(store, ctx, name)?);
-    }
-    let preview = Preview {
-        files,
-        data,
-        notes,
-        effects: effects(&registry, name, Some(before), target.map(|_| &after)),
-        ..Preview::default()
-    };
     let summary = match target {
         Some(t) => format!("Remove the override of {name} for {t}"),
         None => format!("Remove variable {name}"),
@@ -1013,7 +1025,44 @@ pub fn plan_unset(
         name: name.into(),
         target: target.map(str::to_string),
     });
-    new_item_old(store, requester, action, summary, preview, ctx)
+    new_item(store, requester, action, summary, Vec::new(), ctx)
+}
+
+/// What unsetting `name` (one override, or the whole variable) changes, as a
+/// preview lists it.
+pub fn unset_words(
+    store: &Store,
+    ctx: &Ctx,
+    name: &str,
+    target: Option<&str>,
+) -> Result<(Vec<FileChange>, Said)> {
+    let repo = store.repo();
+    let registry = repo::read_registry(&repo)?;
+    let vars = read_all(&repo)?;
+    let Some(before) = vars.get(name) else {
+        return Ok((Vec::new(), Said::default()));
+    };
+    let mut after = before.clone();
+    let (data, files, notes);
+    match target {
+        Some(t) => {
+            after.overrides.retain(|o| o.target != t);
+            data = vec![format!("{name}: remove the override for {t}")];
+            files = vec![change("change", name, &file_of(name))];
+            notes = used_note(store, ctx, name)?.into_iter().collect();
+        }
+        None => {
+            data = vec![format!("remove variable {name} and its overrides")];
+            files = vec![change("remove", name, &file_of(name))];
+            notes = Vec::new();
+        }
+    }
+    let said = Said {
+        data,
+        notes,
+        effects: effects(&registry, name, Some(before), target.map(|_| &after)),
+    };
+    Ok((files, said))
 }
 
 /// Plan removing a variable or secret. While files reference it this is
@@ -1041,6 +1090,32 @@ pub fn plan_remove(
         )));
     }
     let kind = if secret { "secret" } else { "variable" };
+    let action = Request::ValueRemove(kinds::ValueRemove {
+        key: format!("remove:{name}"),
+        name: name.into(),
+        force,
+        secret,
+    });
+    new_item(
+        store,
+        requester,
+        action,
+        format!("Remove {kind} {name}"),
+        Vec::new(),
+        ctx,
+    )
+}
+
+/// What removing the variable or secret `name` changes, as a preview lists it.
+pub fn remove_words(
+    store: &Store,
+    ctx: &Ctx,
+    name: &str,
+    secret: bool,
+) -> Result<(Vec<FileChange>, Said)> {
+    let repo = store.repo();
+    let used = usage(&repo, &ctx.tracked)?.remove(name).unwrap_or_default();
+    let kind = if secret { "secret" } else { "variable" };
     let mut files = vec![change("remove", name, &file_of(name))];
     if secret && repo.join(crate::secrets::file_of(name)).is_file() {
         files.push(change("remove", name, &crate::secrets::file_of(name)));
@@ -1053,26 +1128,12 @@ pub fn plan_remove(
             used.iter().map(|f| tilde(f)).collect::<Vec<_>>().join(", ")
         ));
     }
-    let preview = Preview {
-        files,
+    let said = Said {
         data: vec![format!("remove {kind} {name}")],
         notes,
-        ..Preview::default()
+        ..Said::default()
     };
-    let action = Request::ValueRemove(kinds::ValueRemove {
-        key: format!("remove:{name}"),
-        name: name.into(),
-        force,
-        secret,
-    });
-    new_item_old(
-        store,
-        requester,
-        action,
-        format!("Remove {kind} {name}"),
-        preview,
-        ctx,
-    )
+    Ok((files, said))
 }
 
 /// The repository changes of wiring one variable into one file.
@@ -1261,14 +1322,42 @@ pub fn plan_wire_literal(
         }
         (None, false) => None,
     };
-    let w = wiring(store, ctx, &hp.rel, name, literal)?;
+    wiring(store, ctx, &hp.rel, name, literal)?;
+    let action = Request::ValueWire(kinds::ValueWire {
+        key: format!("{}@{name}", hp.rel),
+        path: hp.rel.clone(),
+        name: name.into(),
+        literal: literal.map(str::to_string),
+    });
+    new_item(
+        store,
+        requester,
+        action,
+        format!("Wire {name} into {}", tilde(&hp.rel)),
+        Vec::new(),
+        ctx,
+    )
+}
+
+/// What wiring `name` into the file `path` changes, as a preview lists it;
+/// nothing when it can no longer be wired (applying then fails and says why).
+pub fn wire_words(
+    store: &Store,
+    ctx: &Ctx,
+    path: &str,
+    name: &str,
+    literal: Option<&str>,
+) -> (Vec<FileChange>, Said) {
+    let Ok(w) = wiring(store, ctx, path, name, literal) else {
+        return (Vec::new(), Said::default());
+    };
     let mut files = Vec::new();
     for r in &w.removes {
-        files.push(change("remove", &hp.rel, r));
+        files.push(change("remove", path, r));
     }
     for (p, _) in &w.writes {
         let exists = store.repo().join(p).is_file();
-        files.push(change(if exists { "change" } else { "add" }, &hp.rel, p));
+        files.push(change(if exists { "change" } else { "add" }, path, p));
     }
     let shown: Vec<String> = w.lines.iter().take(10).map(usize::to_string).collect();
     let mut notes = vec![
@@ -1280,7 +1369,7 @@ pub fn plan_wire_literal(
         ),
         format!(
             "{} renders the same text on this machine; HOME is not changed",
-            tilde(&hp.rel)
+            tilde(path)
         ),
     ];
     if w.variant {
@@ -1294,55 +1383,11 @@ pub fn plan_wire_literal(
             w.shown
         ));
     }
-    let preview = Preview {
-        files,
+    let said = Said {
         notes,
-        ..Preview::default()
+        ..Said::default()
     };
-    let action = Request::ValueWire(kinds::ValueWire {
-        key: format!("{}@{name}", hp.rel),
-        path: hp.rel.clone(),
-        name: name.into(),
-        literal: literal.map(str::to_string),
-    });
-    new_item_old(
-        store,
-        requester,
-        action,
-        format!("Wire {name} into {}", tilde(&hp.rel)),
-        preview,
-        ctx,
-    )
-}
-
-/// What a value item's outcome depends on.
-pub fn guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<BTreeMap<String, String>> {
-    let repo = store.repo();
-    let mut g = BTreeMap::new();
-    let (name, path) = match action {
-        Request::ValueSet(kinds::ValueSet { name, .. })
-        | Request::ValueUnset(kinds::ValueUnset { name, .. })
-        | Request::ValueRemove(kinds::ValueRemove { name, .. }) => (name, None),
-        Request::ValueWire(kinds::ValueWire { name, path, .. }) => (name, Some(path)),
-        _ => return Ok(g),
-    };
-    g.insert(
-        format!("value:{name}"),
-        track::repo_fingerprint(&repo, &file_of(name)),
-    );
-    if let Some(p) = path {
-        let vars = Variants::read(&repo)?;
-        if let Some(e) = ctx.tracked.files.get(p) {
-            g.insert(
-                format!("tracked:{p}"),
-                track::repo_fingerprint(&repo, &e.source),
-            );
-        }
-        for f in vars.files_of(&repo, p) {
-            g.insert(format!("variant:{f}"), track::repo_fingerprint(&repo, &f));
-        }
-    }
-    Ok(g)
+    (files, said)
 }
 
 fn write_repo(repo: &Path, rel: &str, text: &str) -> Result<()> {
@@ -1353,70 +1398,47 @@ fn write_repo(repo: &Path, rel: &str, text: &str) -> Result<()> {
     fs::write(&p, text).with_context(|| format!("writing {}", p.display()))
 }
 
-/// Make the repository change of a value item; returns the files that change.
-pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
-    let repo = store.repo();
-    match action {
-        Request::ValueSet(kinds::ValueSet {
-            name,
-            target,
-            value,
-            ..
-        }) => {
-            let mut v = read_all(&repo)?.remove(name).unwrap_or(Var {
-                name: name.clone(),
-                default: value.clone(),
-                overrides: Vec::new(),
-            });
-            match target {
-                None => v.default = value.clone(),
-                Some(t) => match v.overrides.iter_mut().find(|o| &o.target == t) {
-                    Some(o) => o.value = value.clone(),
-                    None => {
-                        v.overrides.push(Override {
-                            target: t.clone(),
-                            value: value.clone(),
-                        });
-                        v.overrides.sort_by(|a, b| a.target.cmp(&b.target));
-                    }
-                },
-            }
-            write_var(&repo, &v)?;
-            Ok(BTreeSet::from([file_of(name)]))
+/// Set the default (no target) or one override of `name`; returns the files
+/// changed.
+pub fn set_value(
+    repo: &Path,
+    name: &str,
+    target: Option<&str>,
+    value: &str,
+) -> Result<BTreeSet<String>> {
+    let before = read_all(repo)?.remove(name);
+    write_var(repo, &with_value(before.as_ref(), name, target, value))?;
+    Ok(BTreeSet::from([file_of(name)]))
+}
+
+/// Remove one override of `name`, or (no target) the whole variable; returns
+/// the files changed.
+pub fn unset_value(repo: &Path, name: &str, target: Option<&str>) -> Result<BTreeSet<String>> {
+    match target {
+        None => remove_var(repo, name)?,
+        Some(t) => {
+            let mut v = read_all(repo)?
+                .remove(name)
+                .with_context(|| format!("variable {name} no longer exists"))?;
+            v.overrides.retain(|o| o.target != t);
+            write_var(repo, &v)?;
         }
-        Request::ValueUnset(kinds::ValueUnset { name, target, .. }) => {
-            match target {
-                None => remove_var(&repo, name)?,
-                Some(t) => {
-                    let mut v = read_all(&repo)?
-                        .remove(name)
-                        .with_context(|| format!("variable {name} no longer exists"))?;
-                    v.overrides.retain(|o| &o.target != t);
-                    write_var(&repo, &v)?;
-                }
-            }
-            Ok(BTreeSet::from([file_of(name)]))
-        }
-        Request::ValueWire(kinds::ValueWire {
-            path,
-            name,
-            literal,
-            ..
-        }) => wire_in_repo(store, path, name, literal.as_deref()),
-        Request::ValueRemove(kinds::ValueRemove { name, secret, .. }) => {
-            let mut files = BTreeSet::from([file_of(name)]);
-            if *secret {
-                let age = crate::secrets::file_of(name);
-                if repo.join(&age).is_file() {
-                    fs::remove_file(repo.join(&age))?;
-                    files.insert(age);
-                }
-            }
-            remove_var(&repo, name)?;
-            Ok(files)
-        }
-        _ => unreachable!("not a value action"),
     }
+    Ok(BTreeSet::from([file_of(name)]))
+}
+
+/// Remove the variable or secret `name`; returns the files changed.
+pub fn remove_value(repo: &Path, name: &str, secret: bool) -> Result<BTreeSet<String>> {
+    let mut files = BTreeSet::from([file_of(name)]);
+    if secret {
+        let age = crate::secrets::file_of(name);
+        if repo.join(&age).is_file() {
+            fs::remove_file(repo.join(&age))?;
+            files.insert(age);
+        }
+    }
+    remove_var(repo, name)?;
+    Ok(files)
 }
 
 /// Write the wiring of `name` into the file `path`; returns the files changed.
