@@ -1,8 +1,13 @@
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::{Human, Kind, Words};
+use crate::guard::{home_fingerprint, yes_no};
+use crate::pending::{Guard, TrackFile};
+use crate::plan::{Change, Plan};
+use crate::store::Store;
+use crate::track::Ctx;
 
-use crate::pending::TrackFile;
+use super::{Human, Kind, Words};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Track {
@@ -39,5 +44,82 @@ impl Kind for Track {
 
     fn alone(&self) -> bool {
         false
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+        let home = &store.dirs.home;
+        let mut guard = Guard::default();
+        for f in &self.files {
+            guard
+                .home
+                .insert(f.path.clone(), home_fingerprint(&home.join(&f.path)));
+            guard.repo.insert(
+                format!("tracked:{}", f.path),
+                ctx.tracked
+                    .files
+                    .get(&f.path)
+                    .map_or("-".to_string(), |e| e.source.clone()),
+            );
+            guard.repo.insert(
+                format!("hidden:{}", f.path),
+                yes_no(ctx.rules.is_hidden(&home.join(&f.path), false)),
+            );
+        }
+        let mut record_folders = Vec::new();
+        if self.record_folder {
+            guard.repo.insert(
+                format!("folder:{}", self.path),
+                yes_no(ctx.tracked.folders.contains(&self.path)),
+            );
+            record_folders.push(self.path.clone());
+        }
+        let change = Change {
+            add: self.files.clone(),
+            record_folders,
+            ..Change::default()
+        };
+        Ok(Some(Plan { change, guard }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hide::HideRules;
+    use crate::source::Tracked;
+
+    #[test]
+    fn a_track_adds_its_files_and_records_its_folder_guarded_by_each() {
+        let (_home, store) = super::super::sandbox();
+        let home = &store.dirs.home;
+        std::fs::create_dir_all(home.join(".config/x")).unwrap();
+        std::fs::write(home.join(".config/x/a"), "a").unwrap();
+        let ctx = Ctx {
+            rules: HideRules::parse(home, "").unwrap(),
+            tracked: Tracked::default(),
+        };
+        let track = Track {
+            path: ".config/x".into(),
+            folder: true,
+            record_folder: true,
+            files: vec![TrackFile {
+                path: ".config/x/a".into(),
+                symlink: false,
+            }],
+        };
+        let plan = track.plan(&store, &ctx).unwrap().unwrap();
+        let change = Change {
+            add: track.files.clone(),
+            record_folders: vec![".config/x".into()],
+            ..Change::default()
+        };
+        assert_eq!(plan.change, change);
+        assert_eq!(plan.guard.repo["folder:.config/x"], "no");
+        std::fs::write(home.join(".config/x/a"), "changed").unwrap();
+        let later = track.plan(&store, &ctx).unwrap().unwrap();
+        assert_ne!(
+            later.guard, plan.guard,
+            "a changed file makes the item stale"
+        );
     }
 }

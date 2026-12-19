@@ -1,4 +1,11 @@
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::guard::{assignments, repo_fingerprint, yes_no};
+use crate::pending::Guard;
+use crate::plan::{Change, Plan};
+use crate::store::Store;
+use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -41,5 +48,94 @@ impl Kind for Untrack {
 
     fn alone(&self) -> bool {
         false
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+        let repo = store.repo();
+        let mut guard = Guard::default();
+        let assigned = assignments(&repo)?;
+        let vars = crate::variants::Variants::read(&repo)?;
+        for p in &self.variants {
+            guard
+                .repo
+                .insert(format!("variants:{p}"), vars.fingerprint(p));
+        }
+        for t in &self.files {
+            guard.repo.insert(
+                format!("tracked:{t}"),
+                ctx.tracked
+                    .files
+                    .get(t)
+                    .map_or("-".to_string(), |e| repo_fingerprint(&repo, &e.source)),
+            );
+        }
+        for k in &self.assignments {
+            guard
+                .repo
+                .insert(format!("assignment:{k}"), yes_no(assigned.contains(k)));
+        }
+        for f in &self.forget_folders {
+            guard.repo.insert(
+                format!("folder:{f}"),
+                yes_no(ctx.tracked.folders.contains(f)),
+            );
+        }
+        let change = Change {
+            remove: self.files.clone(),
+            drop_variants: self.variants.clone(),
+            forget_folders: self.forget_folders.clone(),
+            drop_assignments: self.assignments.clone(),
+            ..Change::default()
+        };
+        Ok(Some(Plan { change, guard }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hide::HideRules;
+    use crate::source::{SourceEntry, Tracked};
+
+    #[test]
+    fn an_untrack_removes_the_file_its_variants_and_assignment_guarded_by_the_source() {
+        let (_home, store) = super::super::sandbox();
+        let source = store.repo().join("home/dot_a");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "a").unwrap();
+        let mut tracked = Tracked::default();
+        tracked.files.insert(
+            ".a".into(),
+            SourceEntry {
+                source: "home/dot_a".into(),
+                symlink: false,
+            },
+        );
+        let ctx = Ctx {
+            rules: HideRules::parse(&store.dirs.home, "").unwrap(),
+            tracked,
+        };
+        let untrack = Untrack {
+            path: ".a".into(),
+            files: vec![".a".into()],
+            forget_folders: vec![],
+            assignments: vec![".a".into()],
+            variants: vec![".a".into()],
+        };
+        let plan = untrack.plan(&store, &ctx).unwrap().unwrap();
+        let change = Change {
+            remove: vec![".a".into()],
+            drop_variants: vec![".a".into()],
+            drop_assignments: vec![".a".into()],
+            ..Change::default()
+        };
+        assert_eq!(plan.change, change);
+        assert_eq!(plan.guard.repo["assignment:.a"], "no");
+        std::fs::write(&source, "changed").unwrap();
+        let later = untrack.plan(&store, &ctx).unwrap().unwrap();
+        assert_ne!(
+            later.guard, plan.guard,
+            "a changed source makes the item stale"
+        );
     }
 }

@@ -10,7 +10,6 @@ use std::time::UNIX_EPOCH;
 use anyhow::Result;
 
 use crate::error::{DwError, Kind};
-use crate::hide;
 use crate::kinds;
 use crate::lock::Lock;
 use crate::pending::{Guard, Item, Request};
@@ -111,7 +110,7 @@ pub(crate) fn assignments(repo: &Path) -> Result<BTreeSet<String>> {
         .unwrap_or_default())
 }
 
-fn yes_no(b: bool) -> String {
+pub(crate) fn yes_no(b: bool) -> String {
     if b { "yes" } else { "no" }.to_string()
 }
 
@@ -119,68 +118,11 @@ fn yes_no(b: bool) -> String {
 pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard> {
     let repo = store.repo();
     let home = &store.dirs.home;
+    if let Some(plan) = action.kind().plan(store, ctx)? {
+        return Ok(plan.guard);
+    }
     let mut g = Guard::default();
     match action {
-        Request::Track(kinds::Track {
-            path,
-            record_folder,
-            files,
-            ..
-        }) => {
-            for f in files {
-                g.home
-                    .insert(f.path.clone(), home_fingerprint(&home.join(&f.path)));
-                g.repo.insert(
-                    format!("tracked:{}", f.path),
-                    ctx.tracked
-                        .files
-                        .get(&f.path)
-                        .map_or("-".to_string(), |e| e.source.clone()),
-                );
-                g.repo.insert(
-                    format!("hidden:{}", f.path),
-                    yes_no(ctx.rules.is_hidden(&home.join(&f.path), false)),
-                );
-            }
-            if *record_folder {
-                g.repo.insert(
-                    format!("folder:{path}"),
-                    yes_no(ctx.tracked.folders.contains(path)),
-                );
-            }
-        }
-        Request::Untrack(kinds::Untrack {
-            files,
-            forget_folders,
-            assignments: keys,
-            variants: with_variants,
-            ..
-        }) => {
-            let assigned = assignments(&repo)?;
-            let vars = crate::variants::Variants::read(&repo)?;
-            for p in with_variants {
-                g.repo.insert(format!("variants:{p}"), vars.fingerprint(p));
-            }
-            for t in files {
-                g.repo.insert(
-                    format!("tracked:{t}"),
-                    ctx.tracked
-                        .files
-                        .get(t)
-                        .map_or("-".to_string(), |e| repo_fingerprint(&repo, &e.source)),
-                );
-            }
-            for k in keys {
-                g.repo
-                    .insert(format!("assignment:{k}"), yes_no(assigned.contains(k)));
-            }
-            for f in forget_folders {
-                g.repo.insert(
-                    format!("folder:{f}"),
-                    yes_no(ctx.tracked.folders.contains(f)),
-                );
-            }
-        }
         Request::Discard(kinds::Discard { files, .. }) => {
             for f in files {
                 g.home.insert(f.clone(), home_fingerprint(&home.join(f)));
@@ -261,13 +203,6 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
                 crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
             );
         }
-        Request::HideAdd(kinds::HideAdd { pattern })
-        | Request::HideRemove(kinds::HideRemove { pattern }) => {
-            g.repo.insert(
-                format!("rule:{pattern}"),
-                yes_no(hide::has_rule(&repo, pattern)?),
-            );
-        }
         Request::Assign(_)
         | Request::MachineAdd(_)
         | Request::MachineRename(_)
@@ -275,6 +210,7 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
             g.repo.extend(crate::machines::guard(store, action)?);
         }
         Request::SettingSet(_) => g.repo.extend(crate::settings::guard(store, action)),
+        Request::Track(_) | Request::Untrack(_) | Request::HideAdd(_) | Request::HideRemove(_) => {}
     }
     Ok(g)
 }
@@ -324,9 +260,13 @@ fn differences(
 /// `None` when `item` still applies as previewed; otherwise why not.
 pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Result<Option<String>> {
     let now = compute_guard(store, ctx, &item.request)?;
-    let then = &item.guard;
-    if now == *then {
-        return Ok(None);
+    Ok(stale_text(&item.guard, &now))
+}
+
+/// `None` when the guard taken `then` still holds `now`; otherwise what changed.
+pub fn stale_text(then: &Guard, now: &Guard) -> Option<String> {
+    if now == then {
+        return None;
     }
     let mut diff = differences(&then.home, &now.home, true);
     diff.extend(differences(&then.repo, &now.repo, false));
@@ -336,8 +276,9 @@ pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Result<Option<Stri
     if more > 0 {
         s.push_str(&format!(" (and {more} more)"));
     }
-    Ok(Some(s))
+    Some(s)
 }
+
 /// The stale test used when adding: a pending item replaced by a fresh request.
 pub fn stale_checker<'a>(store: &'a Store, ctx: &'a Ctx) -> impl Fn(&Item) -> bool + 'a {
     move |i| stale_reason(store, ctx, i).ok().flatten().is_some()

@@ -1,7 +1,12 @@
 //! The kinds of pending item (spec §8), a closed set. Each kind is one module
 //! holding its request: what was asked, as `pending.json` stores it.
 
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::plan::Plan;
+use crate::store::Store;
+use crate::track::Ctx;
 
 pub mod assign;
 pub mod branch_delete;
@@ -101,6 +106,11 @@ pub trait Kind {
     /// Whether it applies in a transaction of its own rather than together
     /// with the items next to it in a review.
     fn alone(&self) -> bool;
+    /// The plan for this request as things are now. `None` while the kind is
+    /// still applied the old way (until T34 parts 5 and 6).
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+        Ok(None)
+    }
 }
 
 /// What applying an item needs from a human.
@@ -166,4 +176,18 @@ impl Request {
     pub fn key(&self) -> (&'static str, &str) {
         (self.kind_name(), self.kind().key())
     }
+}
+
+/// A store in a fresh HOME, for planning without applying.
+#[cfg(test)]
+pub(crate) fn sandbox() -> (tempfile::TempDir, Store) {
+    let home = tempfile::tempdir().unwrap();
+    let env = [("HOME", home.path().to_str().unwrap())]
+        .iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    let dirs = crate::paths::Dirs::from_env(&env).unwrap();
+    std::fs::create_dir_all(dirs.repo()).unwrap();
+    let tools = crate::toolchain::Toolchain::at("/nonexistent");
+    (home, Store::new(dirs, tools, env))
 }
