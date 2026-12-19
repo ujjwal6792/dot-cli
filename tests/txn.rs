@@ -308,3 +308,47 @@ fn a_run_of_pending_items_stops_when_one_cannot_be_put_back() {
     // The assignment never ran: the registry data is as it was.
     assert_eq!(fs::read(&data).unwrap(), data_before);
 }
+
+#[test]
+fn a_batch_that_cannot_be_put_back_fails_its_items_and_stops_the_review() {
+    let t = base();
+    fs::write(t.home.join(".b"), "b\n").unwrap();
+    fs::write(t.home.join(".c"), "c\n").unwrap();
+    // An assignment (only the registry data), two tracks applied as one batch,
+    // then another assignment.
+    t.dw_ok(&["assign", ".a", "--exclude", "machine:testbox"]);
+    t.dw_ok(&["track", ".b"]);
+    t.dw_ok(&["track", ".c"]);
+    t.dw_ok(&["assign", ".a", "--exclude", "platform:linux"]);
+    // chezmoi's lock cannot be opened: the batch's `chezmoi add` fails and so
+    // does putting chezmoi's state back; the assignment does not run chezmoi.
+    let guard = t.dirs().chezmoi_lock_file();
+    let mode = |m| fs::set_permissions(&guard, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let o = t.dw(&["pending", "apply", "--all", "--yes", "--json"]);
+    mode(0o600);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+        panic!(
+            "no JSON: {}\n{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    });
+    let applied = v["applied"].as_array().unwrap_or_else(|| panic!("{v}"));
+    let kinds: Vec<_> = applied
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["assign", "track", "track", "assign"], "{v}");
+    assert_eq!(applied[0]["status"], "applied", "{v}");
+    for r in &applied[1..3] {
+        assert_eq!(r["status"], "failed", "{v}");
+        assert!(
+            r["message"].as_str().unwrap().contains("NOT PUT BACK"),
+            "{v}"
+        );
+    }
+    assert_eq!(applied[3]["status"], "failed", "{v}");
+    let last = applied[3]["message"].as_str().unwrap();
+    assert!(last.starts_with("not applied"), "{last}");
+}

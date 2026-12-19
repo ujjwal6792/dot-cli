@@ -2061,7 +2061,19 @@ fn apply_run(store: &Store, lock: &Lock, run: &[Item], out: &mut Vec<ItemResult>
                 batched = true;
             }
             Err(e) if e.restored() => {}
-            Err(e) => return Err(e.into_error()),
+            Err(e) => {
+                let message = e.to_string();
+                for n in &live {
+                    slots[*n] = Some(item_result(
+                        &run[*n],
+                        Outcome::Failed,
+                        Some(message.clone()),
+                        vec![],
+                    ));
+                }
+                out.extend(slots.into_iter().flatten());
+                return Ok(false);
+            }
         }
     }
     let mut going = true;
