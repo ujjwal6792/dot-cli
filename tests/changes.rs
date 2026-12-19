@@ -567,3 +567,29 @@ fn discarding_a_deleted_file_does_not_claim_a_snapshot() {
     assert!(snapshots(&t).is_empty());
     assert_eq!(fs::read_to_string(t.home.join(".b")).unwrap(), "bee\n");
 }
+
+#[test]
+fn a_staged_repository_file_finds_its_diff_by_place_as_dw_diff_does() {
+    let t = setup();
+    let rules = repo(&t).join("home/.chezmoiignore");
+    let before = fs::read_to_string(&rules).unwrap_or_default();
+    fs::write(&rules, format!("{before}# a note\n")).unwrap();
+    t.git(&repo(&t), &["add", "home/.chezmoiignore"]);
+    let store = t.store();
+    let found = dotwarden::changes::classify(&store).unwrap();
+    let c = found
+        .list
+        .iter()
+        .find(|c| c.place == dotwarden::changes::Place::Repository)
+        .expect("the staged repository file");
+    let own = dotwarden::changes::diff_of(&store, c).unwrap();
+    assert!(own.contains("+# a note"), "{own}");
+    let all = t.dw_json(&["diff"]);
+    let listed = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["path"] == c.shown())
+        .expect("dw diff lists it");
+    assert_eq!(listed["diff"], own);
+}

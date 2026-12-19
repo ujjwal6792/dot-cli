@@ -588,6 +588,10 @@ fn merge_conflicts_resolve_continue_and_push_without_touching_home() {
     assert_eq!(dw(&b, &["pull", "--continue"]).code, 5);
     b.dw_ok(&["resolve", ".a", "--take", "incoming"]);
     assert_eq!(read(&b, ".a"), "beta\n");
+    // No conflict is left, but the merge is still in progress.
+    let status = b.dw_ok(&["status"]);
+    assert!(status.contains("dw pull --continue"), "{status}");
+    assert!(!status.contains("Nothing tracked"), "{status}");
     b.dw_ok(&["pull", "--continue"]);
     assert_eq!(
         b.git(&repo(&b), &["rev-list", "--parents", "-n1", "HEAD"])
@@ -647,6 +651,21 @@ fn conflicting_registry_data_remains_visible_and_resolvable() {
     b.dw_ok(&["resolve", path, "--take", "local"]);
     b.dw_ok(&["pull", "--continue"]);
     b.dw_ok(&["push", "--yes"]);
+}
+
+#[test]
+fn a_committed_line_leaves_the_rest_local_while_a_two_machine_conflict_stays() {
+    let (a, remote) = machine_a();
+    let b = machine_b(&remote);
+    edit_commit_push(&a, ".b", "alpha bee\n");
+    write(&b, ".a", "one\nkept\nleft\n");
+    b.dw_ok(&["stage", ".a", "--line", "1"]);
+    b.dw_ok(&["commit", "-m", "one line"]);
+    write(&b, ".b", "beta bee\n");
+    b.dw_ok(&["pull"]);
+    assert_eq!(states(&b, "local"), [".a"]);
+    assert_eq!(states(&b, "conflict"), [".b"]);
+    assert!(states(&b, "staged").is_empty());
 }
 
 #[test]

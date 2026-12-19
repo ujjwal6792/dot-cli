@@ -263,7 +263,7 @@ fn git_history_restore_is_reviewed_as_incoming_before_apply() {
     tui.press('2');
     tui.press(']');
     tui.press(']');
-    assert!(tui.app.change_rows().iter().any(|c| c.kind == "restore"));
+    assert!(matches!(&tui.app.status, Load::Ready(s) if s.changes.under_restore(".a")));
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     tui.press('y');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "one\n");

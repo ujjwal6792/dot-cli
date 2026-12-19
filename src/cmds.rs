@@ -1847,7 +1847,7 @@ pub fn pull_cmd(
     };
     let incoming = match changes::classify(store) {
         Ok(c) => c
-            .iter()
+            .all()
             .filter(|c| c.state == changes::State::Incoming)
             .count(),
         Err(_) => {

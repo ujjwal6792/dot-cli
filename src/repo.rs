@@ -26,12 +26,23 @@ pub const SHARED: &str = "shared: ";
 /// How human output names a repository file that is not a tracked file's own
 /// content (R8): `shared: machine registry (laptop)`. `--json` keeps the path.
 pub fn shared(path: &str) -> String {
+    let what = what(path);
+    if what.starts_with("~/") {
+        what
+    } else {
+        format!("{SHARED}{what}")
+    }
+}
+
+/// What a repository file is, as people name it: `hide rules`, `machine
+/// registry (alpha)`, or `~/.a (stored form)` for a HOME file's stored form.
+pub fn what(path: &str) -> String {
     let named = |dir: &str| {
         path.strip_prefix(dir)
             .and_then(|r| r.strip_prefix('/'))
             .map(|r| r.strip_suffix(".toml").unwrap_or(r))
     };
-    let what = if path == DATA_FILE {
+    if path == DATA_FILE {
         "tracked folders and assignments".to_string()
     } else if path == crate::hide::HIDE_FILE {
         "hide rules".to_string()
@@ -45,11 +56,10 @@ pub fn shared(path: &str) -> String {
         let file = r.rsplit_once('/').map_or(r, |(f, _)| f);
         format!("variants of ~/{file}")
     } else if let Some((target, _)) = crate::source::decode_source_path(Path::new(""), path) {
-        return format!("~/{target} (stored form)");
+        format!("~/{target} (stored form)")
     } else {
         "repository settings".to_string()
-    };
-    format!("{SHARED}{what}")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -65,15 +65,17 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
     }
     let changes = changes::classify(store)?;
     if changes
-        .iter()
+        .all()
         .any(|c| matches!(c.state, changes::State::Incoming | changes::State::Conflict))
     {
         bail!("apply or resolve Incoming/Conflicts before stashing");
     }
     let mut paths: Vec<String> = changes
+        .list
         .iter()
         .filter(|c| {
-            c.kind != "repo" && matches!(c.state, changes::State::Local | changes::State::Staged)
+            c.place == changes::Place::Home
+                && matches!(c.state, changes::State::Local | changes::State::Staged)
         })
         .map(|c| c.path.clone())
         .collect::<BTreeSet<_>>()

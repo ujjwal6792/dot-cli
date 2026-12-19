@@ -209,7 +209,7 @@ fn ground(store: &Store, rel: &str, side: Side) -> Result<Ground> {
     let Some(change) = scan
         .changes
         .iter()
-        .find(|c| c.kind != "repo" && c.path == rel && wanted.contains(&c.state))
+        .find(|c| c.place == changes::Place::Home && c.path == rel && wanted.contains(&c.state))
     else {
         let state = scan.changes.iter().find(|c| c.path == rel).map(|c| c.state);
         return Err(refuse(match state {

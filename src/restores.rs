@@ -113,27 +113,28 @@ pub fn plan(
     }
     Ok(chosen)
 }
-pub fn overlay(store: &Store, changes: &mut Vec<Change>) -> Result<()> {
+/// The files of a point-in-time restore under review, each Incoming, or a
+/// Conflict when it collides or the repository or HOME moved since.
+pub fn under_review(store: &Store) -> Result<Vec<Change>> {
     let candidates = list(store)?;
     if candidates.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let guard = crate::git_state::fingerprint(store)?;
-    for c in candidates {
-        let conflict = c.conflict
-            || c.guard != guard
-            || c.home != track::home_fingerprint(&store.dirs.home.join(&c.path));
-        changes.push(Change {
-            path: c.path,
-            state: if conflict {
+    Ok(candidates
+        .into_iter()
+        .map(|c| {
+            let conflict = c.conflict
+                || c.guard != guard
+                || c.home != track::home_fingerprint(&store.dirs.home.join(&c.path));
+            let state = if conflict {
                 State::Conflict
             } else {
                 State::Incoming
-            },
-            kind: "restore",
-        });
-    }
-    Ok(())
+            };
+            Change::home(c.path, state, changes::ChangeKind::Modified)
+        })
+        .collect())
 }
 pub fn preview(store: &Store, path: &str) -> Result<String> {
     let Some(c) = list(store)?.into_iter().find(|c| c.path == path) else {
