@@ -18,42 +18,44 @@ Built
    is stored as the home directory. Spec §6 and §9 updated.
 6. `diffview::styled` is `through_delta` plus the pane width (`--width`); the TUI records the
    width it draws (`main_width`) and asks again after a draw that changed it (`fit_diff`).
-7. `gh` and its time limits, `hostname`, the visibility probe hook go through the seam.
-   Opener, clipboard and version probes already did; they now meet the scripted adapter too.
+7. `gh` (with its time limits), `hostname` and the probe hook go through the seam; opener,
+   clipboard and version probes already did.
 
-Recount (step 0), non-test source, by grep
-- `Command::new` in non-test source: 26. Callers of the run helpers: 30 `exec::run*`, 94
+Recount (step 0), non-test source
+- `Command::new`: 26. Callers of the run helpers: 30 `exec::run*`, 94
   `store.git`/`git_cancellable`/`chezmoi` calls, 23 command builders. The ticket's 101
-  matches none of these cuts; the helpers were already the shared path.
-- Direct spawns left: `changes.rs:1486` (editor), `cmds.rs:1107` (delta pipe), both waiting
-  for T35; `vault.rs:423` (OS credential tool, own pipes and limit; not in the ticket's list).
+  matches none of these cuts.
+- Direct spawns left: `changes.rs:1486` (editor), `cmds.rs:1107` (delta pipe), both wait for
+  T35; `vault.rs:423` (OS credential tool; not in the ticket's list).
 
 Decisions
 - The scripted adapter is thread-local; TUI jobs run on other threads and keep the real one.
 - The git check of a local remote runs at add time, not at request time: an agent's queued
   request (existing test uses `/tmp/x`) stays queued; a human's approval is where it fails.
+- `./` is where the command runs (review): `expand_local` stores it absolute, like `~`, and
+  `plan_add_item` does it too, so a queued agent request carries the absolute path. A
+  re-ask for a new pane width keeps the scroll and the old diff (`ask_diff(refit)`).
 - `diffview::styled` duplicates the body of `changes::through_delta` (that file is off
   limits): the last part of T37 should make the old one call the new one.
 
-Tests (48 binaries, 628 passed, 0 failed)
+Tests (48 binaries, 630 passed, 0 failed)
 - `exec`: a failing tool is a typed error with the message above; a slow tool times out and a
   cancelled one stops (scripted, in process).
 - `tool`: table of captured git output (nothing spawned); the message keeps the fetch-first
-  line and drops the command line; chezmoi is named by its subcommand.
+  line, drops the command line and git's advice lines; chezmoi is named by its subcommand.
 - `remote`: the probe's three answers (public, not public, unreachable) with no network.
-- `tests/remote.rs`: `nonsense` and a non-repository path are refused (exit 2), `~/r.git` is
-  stored expanded, a real rejected push keeps `(fetch first)`.
-- `diffview`: delta gets `--width` only when a width is known.
+- `tests/remote.rs`: `nonsense` and a non-repository path are refused (exit 2); `~/r.git` and
+  `./r.git` are stored absolute, a queued agent request too; a rejected push keeps `(fetch first)`.
+- `tests/tui_changes.rs`: a width change keeps the scroll (fails without `refit`); `diffview`:
+  delta gets `--width` only when a width is known.
 - No existing test changed, but one unit test in `remote.rs` asserts `Failure`, not `is_auth_failure`.
 
 Changed messages
-- Every failed tool: was "`git push -- origin main` failed (exit status: 1): <last line>",
-  now "git push failed: <relevant lines>" (no command line, no exit status).
+- Every failed tool: "`git push -- origin main` failed (exit status: 1): <last line>" is now
+  "git push failed: <relevant lines>".
 - New refusals: "\"nonsense\" is neither a URL nor a local path: ...", "<path> is not a git
   repository: <git's reason>".
 
 Gaps
-- `changes.rs` and `cmds.rs` direct spawns and `changes::through_delta` (wait for T35).
-- `vault.rs` credential tool still spawns directly.
-- The pane-width wiring in the TUI has no test of its own (jobs run off-thread); the delta
-  argument is tested, the redraw path was checked by the existing TUI suite only.
+- `changes.rs`/`cmds.rs` direct spawns and `changes::through_delta` (T35); `vault.rs` credential
+  tool still spawns directly.

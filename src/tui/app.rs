@@ -2226,7 +2226,15 @@ impl App {
     }
 
     fn request_diff(&mut self) {
-        self.main_scroll = 0;
+        self.ask_diff(false);
+    }
+
+    /// Ask for the selected change's diff. `refit`: the same diff laid out again
+    /// for a new pane width, so the reader's place and the old diff stay.
+    fn ask_diff(&mut self, refit: bool) {
+        if !refit {
+            self.main_scroll = 0;
+        }
         let Some(c) = self.selected_change() else {
             self.diff = Load::Ready(ratatui::text::Text::default());
             return;
@@ -2253,8 +2261,8 @@ impl App {
             return;
         }
         match self.focus {
-            Panel::Changes => self.request_diff(),
-            Panel::Git => self.commit_diff(),
+            Panel::Changes => self.ask_diff(true),
+            Panel::Git => self.ask_commit_diff(true),
             _ => {}
         }
         self.diff_width = self.main_width;
@@ -2725,6 +2733,11 @@ impl App {
     }
 
     fn commit_diff(&mut self) {
+        self.ask_commit_diff(false);
+    }
+
+    /// See [`App::ask_diff`].
+    fn ask_commit_diff(&mut self, refit: bool) {
         if self.git_tab != 0 {
             return;
         }
@@ -2738,8 +2751,10 @@ impl App {
             .flatten()
             .map(|f| f.1.clone());
         let store = Arc::clone(&self.store);
-        self.diff = Load::Loading;
-        self.main_scroll = 0;
+        if !refit {
+            self.diff = Load::Loading;
+            self.main_scroll = 0;
+        }
         let width = self.diff_asked_at();
         self.jobs.spawn(KEY_DIFF, move |cancel| {
             use ansi_to_tui::IntoText;
