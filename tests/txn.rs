@@ -1,11 +1,12 @@
 //! The repository transaction with real git and chezmoi in an isolated HOME:
 //! put-back of index, HEAD and chezmoi's state, failing put-back steps, nesting,
-//! the order of the HOME put-back.
+//! the order of the HOME put-back, and a run of pending items that stops.
 
 mod common;
 
 use std::cell::RefCell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use anyhow::anyhow;
@@ -245,4 +246,43 @@ fn home_is_put_back_after_the_repository_and_before_the_state_and_only_on_failur
     .unwrap();
     assert!(log.borrow().is_empty());
     assert!(repo(&t).join("kept").exists());
+}
+
+#[test]
+fn a_run_of_pending_items_stops_when_one_cannot_be_put_back() {
+    let t = base();
+    fs::write(t.home.join(".b"), "b\n").unwrap();
+    // Without a terminal both are only added to the pending list: a track, then
+    // an assignment (which is not applied in the same batch).
+    t.dw_ok(&["track", ".b"]);
+    t.dw_ok(&["assign", ".a", "--exclude", "machine:testbox"]);
+    let data = repo(&t).join(dotwarden::repo::DATA_FILE);
+    let data_before = fs::read(&data).unwrap();
+    // A read-only source folder makes the track fail; a read-only state
+    // directory makes putting chezmoi's state back fail.
+    let source = repo(&t).join("home");
+    let state_dir = state_path(&t).parent().unwrap().to_path_buf();
+    let mode = |p: &PathBuf, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+    mode(&source, 0o555);
+    mode(&state_dir, 0o555);
+    let o = t.dw(&["pending", "apply", "--all", "--yes", "--json"]);
+    mode(&source, 0o755);
+    mode(&state_dir, 0o755);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+        panic!(
+            "no JSON: {}\n{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    });
+    let applied = v["applied"].as_array().unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(applied.len(), 2, "{v}");
+    assert_eq!(applied[0]["status"], "failed");
+    let first = applied[0]["message"].as_str().unwrap();
+    assert!(first.contains("NOT PUT BACK"), "{first}");
+    assert_eq!(applied[1]["status"], "failed");
+    let second = applied[1]["message"].as_str().unwrap();
+    assert!(second.starts_with("not applied"), "{second}");
+    // The assignment never ran: the registry data is as it was.
+    assert_eq!(fs::read(&data).unwrap(), data_before);
 }
