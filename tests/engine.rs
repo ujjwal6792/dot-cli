@@ -215,3 +215,24 @@ fn plans_that_touch_the_same_thing_are_applied_one_by_one() {
     assert_eq!(adds, 2, "one transaction each");
     assert_eq!(rules(&store).lines().filter(|l| *l == "d1").count(), 2);
 }
+
+#[test]
+fn a_hide_rule_and_a_track_of_a_file_it_hides_apply_one_by_one() {
+    let t = base();
+    let store = t.store();
+    std::fs::write(t.home.join(".b"), "b\n").unwrap();
+    t.dw_ok(&["hide", "add", ".b"]);
+    t.dw_ok(&["track", ".b"]);
+    let items = dotwarden::pending::load(&store).unwrap().items;
+    let entries: Vec<Entry> = items.iter().map(Entry::from).collect();
+    let mut out = Vec::new();
+    let lock = store.lock().unwrap();
+    engine::apply(&store, &lock, &entries, &mut out).unwrap();
+    assert_eq!(
+        statuses(&out),
+        [Outcome::Applied, Outcome::Stale],
+        "{out:?}"
+    );
+    let tracked = dotwarden::source::load(&store.repo()).unwrap();
+    assert!(!tracked.is_tracked(".b"));
+}

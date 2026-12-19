@@ -207,7 +207,7 @@ fn apply_run(
                 None => bail!("{} items cannot share a transaction yet", entry.kind.name()),
             }
         }
-        if live.len() >= 2 && !clash(live.iter().map(|(_, p)| &p.change)) {
+        if live.len() >= 2 && !clash(store, live.iter().map(|(_, p)| &p.change))? {
             let parts: Vec<(&Change, &Preview)> = live
                 .iter()
                 .map(|(n, p)| (&p.change, run[*n].preview))

@@ -3,7 +3,11 @@
 
 use std::collections::BTreeSet;
 
+use anyhow::Result;
+
+use crate::hide::{self, HideRules};
 use crate::pending::{Guard, TrackFile};
+use crate::store::Store;
 
 /// What a kind's request turns into: the typed change to the repository and
 /// the stale guard, the fingerprints of everything the change depends on.
@@ -77,17 +81,56 @@ impl Change {
 }
 
 /// Whether two of `changes` touch the same thing; such changes are applied one
-/// by one instead of merged.
-pub fn clash<'a>(changes: impl IntoIterator<Item = &'a Change>) -> bool {
+/// by one instead of merged. A hide rule added or removed touches every file
+/// added in the run that it hides or un-hides.
+pub fn clash<'a>(store: &Store, changes: impl IntoIterator<Item = &'a Change>) -> Result<bool> {
+    let changes: Vec<&Change> = changes.into_iter().collect();
+    let added: BTreeSet<&str> = changes
+        .iter()
+        .flat_map(|c| &c.add)
+        .map(|f| f.path.as_str())
+        .collect();
     let mut seen = BTreeSet::new();
-    for c in changes {
-        for t in c.touches() {
+    for c in &changes {
+        let mut touches = c.touches();
+        if c.writes_rules() && !added.is_empty() {
+            touches.extend(
+                rule_touches(store, c, &added)?
+                    .into_iter()
+                    .map(|p| format!("file:{p}")),
+            );
+        }
+        for t in touches {
             if !seen.insert(t) {
-                return true;
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
+}
+
+/// The paths among `added` that `change`'s rule edits hide or un-hide.
+fn rule_touches<'a>(
+    store: &Store,
+    change: &Change,
+    added: &BTreeSet<&'a str>,
+) -> Result<Vec<&'a str>> {
+    let home = &store.dirs.home;
+    let text = std::fs::read_to_string(store.repo().join(hide::HIDE_FILE))
+        .unwrap_or_else(|_| hide::DEFAULT_RULES.to_string());
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.retain(|l| !change.remove_rules.iter().any(|r| r == l));
+    lines.extend(change.add_rules.iter().map(String::as_str));
+    let before = HideRules::parse(home, &text)?;
+    let after = HideRules::parse(home, &lines.join("\n"))?;
+    Ok(added
+        .iter()
+        .copied()
+        .filter(|p| {
+            let abs = home.join(p);
+            before.is_hidden(&abs, false) != after.is_hidden(&abs, false)
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -103,6 +146,7 @@ mod tests {
 
     #[test]
     fn changes_clash_only_when_they_touch_the_same_thing() {
+        let (_home, store) = crate::kinds::sandbox();
         let track = Change {
             add: vec![TrackFile {
                 path: ".a".into(),
@@ -110,7 +154,13 @@ mod tests {
             }],
             ..Change::default()
         };
-        assert!(clash([&track, &untrack(".a")]));
-        assert!(!clash([&track, &untrack(".b")]));
+        assert!(clash(&store, [&track, &untrack(".a")]).unwrap());
+        assert!(!clash(&store, [&track, &untrack(".b")]).unwrap());
+        let hide = |rule: &str| Change {
+            add_rules: vec![rule.into()],
+            ..Change::default()
+        };
+        assert!(clash(&store, [&hide(".a"), &track]).unwrap());
+        assert!(!clash(&store, [&hide(".b"), &track]).unwrap());
     }
 }
