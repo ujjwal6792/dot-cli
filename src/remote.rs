@@ -1176,7 +1176,7 @@ pub fn drop_satisfied(
                 branch: b,
             }) => {
                 let needed = if wanted.is_empty() { &all } else { wanted };
-                (b.is_empty() || b == branch) && needed.iter().all(|r| remotes.contains(r))
+                b == branch && needed.iter().all(|r| remotes.contains(r))
             }
             _ => false,
         })

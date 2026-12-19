@@ -323,16 +323,9 @@ fn differences(
 
 /// `None` when `item` still applies as previewed; otherwise why not.
 pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Result<Option<String>> {
-    let mut now = compute_guard(store, ctx, &item.request)?;
-    let mut then = item.guard.clone();
-    if let Request::Push(_) = item.request {
-        // Push items stored before T26 recorded HEAD and no branch.
-        then.repo.remove("head:HEAD");
-        if !then.repo.contains_key("branch:current") {
-            now.repo.remove("branch:current");
-        }
-    }
-    if now == then {
+    let now = compute_guard(store, ctx, &item.request)?;
+    let then = &item.guard;
+    if now == *then {
         return Ok(None);
     }
     let mut diff = differences(&then.home, &now.home, true);

@@ -816,12 +816,7 @@ pub fn apply_pending(store: &Store, ids: Option<&[u64]>) -> Result<Vec<ItemResul
             } else {
                 remotes.clone()
             };
-            let branch = if branch.is_empty() {
-                crate::remote::current_branch(store)?
-            } else {
-                branch.clone()
-            };
-            for gone in crate::remote::drop_satisfied(store, &lock, &branch, &remotes)? {
+            for gone in crate::remote::drop_satisfied(store, &lock, branch, &remotes)? {
                 if let Some(r) = results.iter_mut().find(|r| r.id == item.id) {
                     let note = crate::remote::satisfied_line(&gone);
                     r.message = Some(match r.message.take() {
