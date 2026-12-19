@@ -11,8 +11,9 @@ use anyhow::Result;
 
 use crate::error::{DwError, Kind};
 use crate::hide;
+use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{Action, Guard, Item};
+use crate::pending::{Guard, Item, Request};
 use crate::repo::DATA_FILE;
 use crate::store::Store;
 use crate::track::Ctx;
@@ -115,17 +116,17 @@ fn yes_no(b: bool) -> String {
 }
 
 /// Everything the outcome of `action` depends on, as it is right now.
-pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard> {
+pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard> {
     let repo = store.repo();
     let home = &store.dirs.home;
     let mut g = Guard::default();
     match action {
-        Action::Track {
+        Request::Track(kinds::Track {
             path,
             record_folder,
             files,
             ..
-        } => {
+        }) => {
             for f in files {
                 g.home
                     .insert(f.path.clone(), home_fingerprint(&home.join(&f.path)));
@@ -148,13 +149,13 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
                 );
             }
         }
-        Action::Untrack {
+        Request::Untrack(kinds::Untrack {
             files,
             forget_folders,
             assignments: keys,
             variants: with_variants,
             ..
-        } => {
+        }) => {
             let assigned = assignments(&repo)?;
             let vars = crate::variants::Variants::read(&repo)?;
             for p in with_variants {
@@ -180,33 +181,33 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
                 );
             }
         }
-        Action::Discard { files, .. } => {
+        Request::Discard(kinds::Discard { files, .. }) => {
             for f in files {
                 g.home.insert(f.clone(), home_fingerprint(&home.join(f)));
             }
         }
-        Action::Resolve { path, .. } => {
+        Request::Resolve(kinds::Resolve { path, .. }) => {
             g.home
                 .insert(path.clone(), home_fingerprint(&home.join(path)));
         }
-        Action::VariantAdd { path, .. } => {
+        Request::VariantAdd(kinds::VariantAdd { path, .. }) => {
             g.home
                 .insert(path.clone(), home_fingerprint(&home.join(path)));
             g.repo.extend(crate::variants::guard(store, action)?);
         }
-        Action::VariantRemove { .. } => {
+        Request::VariantRemove(_) => {
             g.repo.extend(crate::variants::guard(store, action)?);
         }
-        Action::ValueSet { .. } | Action::ValueUnset { .. } => {
+        Request::ValueSet(_) | Request::ValueUnset(_) => {
             g.repo.extend(crate::values::guard(store, ctx, action)?);
         }
-        Action::ValueRemove { .. } => {
+        Request::ValueRemove(_) => {
             g.repo.extend(crate::values::guard(store, ctx, action)?);
         }
-        Action::ValueWire { .. } => {
+        Request::ValueWire(_) => {
             g.repo.extend(crate::values::guard(store, ctx, action)?);
         }
-        Action::UpgradeTemplates { .. } => {
+        Request::UpgradeTemplates(_) => {
             for (rel, _) in crate::templates::FILES {
                 g.repo
                     .insert(format!("template:{rel}"), repo_fingerprint(&repo, rel));
@@ -216,18 +217,19 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
                 crate::templates::recorded(&repo).to_string(),
             );
         }
-        Action::Encrypt { path, .. } | Action::SecretMove { path, .. } => {
+        Request::Encrypt(kinds::Encrypt { path, .. })
+        | Request::SecretMove(kinds::SecretMove { path, .. }) => {
             g.home
                 .insert(path.clone(), home_fingerprint(&home.join(path)));
             g.repo.extend(crate::detect::guard(store, ctx, action));
         }
-        Action::StashDrop { stash } => {
+        Request::StashDrop(kinds::StashDrop { stash }) => {
             g.repo.insert(
                 format!("stash:{stash}"),
                 crate::stashes::get(store, Some(stash)).map_or("-".into(), |s| s.index_commit),
             );
         }
-        Action::BranchDelete { name, .. } => {
+        Request::BranchDelete(kinds::BranchDelete { name, .. }) => {
             g.repo.insert(
                 format!("branch:{name}"),
                 store
@@ -243,13 +245,14 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
                 crate::history::resolve(store, "HEAD")?,
             );
         }
-        Action::RemoteAdd { name, .. } | Action::RemoteRemove { name } => {
+        Request::RemoteAdd(kinds::RemoteAdd { name, .. })
+        | Request::RemoteRemove(kinds::RemoteRemove { name }) => {
             g.repo
                 .insert(format!("remote:{name}"), remote_state(store, name));
         }
         // A push pushes what is there at approval (spec §6): a moved HEAD does
         // not make it stale, another branch or remote does.
-        Action::Push { remotes, .. } => {
+        Request::Push(kinds::Push { remotes, .. }) => {
             for r in remotes {
                 g.repo.insert(format!("remote:{r}"), remote_state(store, r));
             }
@@ -258,19 +261,20 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<Guard>
                 crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
             );
         }
-        Action::HideAdd { pattern } | Action::HideRemove { pattern } => {
+        Request::HideAdd(kinds::HideAdd { pattern })
+        | Request::HideRemove(kinds::HideRemove { pattern }) => {
             g.repo.insert(
                 format!("rule:{pattern}"),
                 yes_no(hide::has_rule(&repo, pattern)?),
             );
         }
-        Action::Assign { .. }
-        | Action::MachineAdd { .. }
-        | Action::MachineRename { .. }
-        | Action::MachineRetire { .. } => {
+        Request::Assign(_)
+        | Request::MachineAdd(_)
+        | Request::MachineRename(_)
+        | Request::MachineRetire(_) => {
             g.repo.extend(crate::machines::guard(store, action)?);
         }
-        Action::SettingSet { .. } => g.repo.extend(crate::settings::guard(store, action)),
+        Request::SettingSet(_) => g.repo.extend(crate::settings::guard(store, action)),
     }
     Ok(g)
 }
@@ -319,9 +323,9 @@ fn differences(
 
 /// `None` when `item` still applies as previewed; otherwise why not.
 pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Result<Option<String>> {
-    let mut now = compute_guard(store, ctx, &item.action)?;
+    let mut now = compute_guard(store, ctx, &item.request)?;
     let mut then = item.guard.clone();
-    if let Action::Push { .. } = item.action {
+    if let Request::Push(_) = item.request {
         // Push items stored before T26 recorded HEAD and no branch.
         then.repo.remove("head:HEAD");
         if !then.repo.contains_key("branch:current") {

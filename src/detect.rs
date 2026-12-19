@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result};
 use regex::Regex;
 
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::kinds;
+use crate::pending::{FileChange, Item, Preview, Request};
 use crate::store::Store;
 use crate::track::{self, Ctx, new_item, refuse};
 
@@ -445,14 +446,14 @@ pub fn plan_move(
         .files
         .get(rel)
         .ok_or_else(|| refuse(format!("{} is not a tracked file", tilde(rel))))?;
-    let action = Action::SecretMove {
+    let action = Request::SecretMove(kinds::SecretMove {
         key: format!("{rel}@{}:{}-{}", h.line + 1, h.start, h.end),
         path: rel.into(),
         name: name.into(),
         line: h.line,
         start: h.start,
         end: h.end,
-    };
+    });
     let change = |a: &str, src: &str| FileChange {
         action: a.into(),
         target: rel.into(),
@@ -490,11 +491,11 @@ pub fn plan_move(
     )
 }
 
-pub fn guard(store: &Store, ctx: &Ctx, action: &Action) -> BTreeMap<String, String> {
+pub fn guard(store: &Store, ctx: &Ctx, action: &Request) -> BTreeMap<String, String> {
     let repo = store.repo();
     let mut g = BTreeMap::new();
     match action {
-        Action::SecretMove { path, name, .. } => {
+        Request::SecretMove(kinds::SecretMove { path, name, .. }) => {
             g.insert(
                 format!("value:{name}"),
                 track::repo_fingerprint(&repo, &crate::values::file_of(name)),
@@ -506,7 +507,7 @@ pub fn guard(store: &Store, ctx: &Ctx, action: &Action) -> BTreeMap<String, Stri
                 );
             }
         }
-        Action::Encrypt { path, .. } => {
+        Request::Encrypt(kinds::Encrypt { path, .. }) => {
             if let Some(e) = ctx.tracked.files.get(path) {
                 g.insert(
                     format!("tracked:{path}"),
@@ -520,15 +521,15 @@ pub fn guard(store: &Store, ctx: &Ctx, action: &Action) -> BTreeMap<String, Stri
 }
 
 /// Make the repository change of a `SecretMove`; returns the files that change.
-pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
-    let Action::SecretMove {
+pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
+    let Request::SecretMove(kinds::SecretMove {
         path,
         name,
         line,
         start,
         end,
         ..
-    } = action
+    }) = action
     else {
         unreachable!("not a secret move");
     };

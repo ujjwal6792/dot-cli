@@ -18,8 +18,9 @@ use similar::{DiffTag, TextDiff};
 
 use crate::changes::{self, Place, State};
 use crate::error::{DwError, Kind};
+use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::pending::{FileChange, Item, Preview, Request};
 use crate::snapshot;
 use crate::store::Store;
 use crate::track::{self, Ctx, refuse};
@@ -723,10 +724,10 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
             "incoming version"
         }
     );
-    let action = Action::Resolve {
+    let action = Request::Resolve(kinds::Resolve {
         path: rel.to_string(),
         merge,
-    };
+    });
     track::new_item(store, requester, action, summary, preview, &ctx)
 }
 

@@ -1,4 +1,5 @@
 //! Dotwarden stashes: exact source index plus independent tracked HOME payload.
+use crate::kinds;
 use crate::{
     changes,
     git_state::{HomeFile, SourceView},
@@ -304,9 +305,9 @@ pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item
     track::new_item(
         store,
         &crate::pending::requester(store),
-        crate::pending::Action::StashDrop {
+        crate::pending::Request::StashDrop(kinds::StashDrop {
             stash: stash.id.clone(),
-        },
+        }),
         format!(
             "Drop stash {} (HOME: {}; index: {})",
             stash.id,

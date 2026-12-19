@@ -9,7 +9,8 @@ use std::fs;
 
 use anyhow::{Context, Result};
 
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::kinds;
+use crate::pending::{FileChange, Item, Preview, Request};
 use crate::render;
 use crate::store::Store;
 use crate::track::{Ctx, HomePath, new_item, refuse};
@@ -90,12 +91,12 @@ pub fn plan(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) -> Result<
         notes,
         ..Preview::default()
     };
-    let action = Action::Encrypt {
+    let action = Request::Encrypt(kinds::Encrypt {
         key: hp.rel.clone(),
         path: hp.rel.clone(),
         file_id: id,
         source: entry.source.clone(),
-    };
+    });
     new_item(
         store,
         requester,
@@ -107,13 +108,13 @@ pub fn plan(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) -> Result<
 }
 
 /// Make the repository change of an `Encrypt` item; returns the files changed.
-pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
-    let Action::Encrypt {
+pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
+    let Request::Encrypt(kinds::Encrypt {
         path,
         file_id,
         source,
         ..
-    } = action
+    }) = action
     else {
         unreachable!("not an encrypt action");
     };
@@ -191,9 +192,9 @@ pub fn plan_upgrade(store: &Store, ctx: &Ctx, requester: &str) -> Result<Item> {
     new_item(
         store,
         requester,
-        Action::UpgradeTemplates {
+        Request::UpgradeTemplates(kinds::UpgradeTemplates {
             key: "templates".into(),
-        },
+        }),
         "Upgrade the repository templates".into(),
         preview,
         ctx,

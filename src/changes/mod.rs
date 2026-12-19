@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{DwError, Kind};
 use crate::exec;
 use crate::lock::Lock;
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::pending::{FileChange, Item, Preview, Request};
 use crate::snapshot;
 use crate::source::{self, decode_source_path};
 use crate::statcache::{Inputs, Memo};

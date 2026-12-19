@@ -14,8 +14,9 @@ use serde::Serialize;
 use crate::error::Kind;
 use crate::guard::stale_reason;
 use crate::hide;
+use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{self, Action, Item};
+use crate::pending::{self, Item, Request};
 use crate::repo::DATA_FILE;
 use crate::source;
 use crate::staging::{CHUNK, ensure_repo_clean, verify_and_stage};
@@ -57,13 +58,13 @@ fn expected_sources(item: &Item) -> BTreeSet<String> {
 fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
     let repo = store.repo();
     let home = &store.dirs.home;
-    match &item.action {
-        Action::Track {
+    match &item.request {
+        Request::Track(kinds::Track {
             path,
             record_folder,
             files,
             ..
-        } => {
+        }) => {
             for f in files {
                 if ctx.rules.is_hidden(&home.join(&f.path), false) {
                     bail!("~/{} is hidden by a hide rule", f.path);
@@ -109,13 +110,13 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
             optional.extend(extra_files.iter().map(String::as_str));
             verify_and_stage(store, &expected, &optional)
         }
-        Action::Untrack {
+        Request::Untrack(kinds::Untrack {
             files,
             forget_folders,
             assignments: keys,
             variants: with_variants,
             ..
-        } => {
+        }) => {
             crate::variants::remove_all(store, with_variants)?;
             let root = repo.join(source::source_root(&repo));
             for t in files {
@@ -154,72 +155,72 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
             }
             verify_and_stage(store, &expected_sources(item), &[DATA_FILE])
         }
-        Action::Discard { .. }
-        | Action::StashDrop { .. }
-        | Action::BranchDelete { .. }
-        | Action::Resolve { .. }
-        | Action::RemoteAdd { .. }
-        | Action::RemoteRemove { .. }
-        | Action::Push { .. } => {
+        Request::Discard(_)
+        | Request::StashDrop(_)
+        | Request::BranchDelete(_)
+        | Request::Resolve(_)
+        | Request::RemoteAdd(_)
+        | Request::RemoteRemove(_)
+        | Request::Push(_) => {
             unreachable!("run by apply_items")
         }
-        Action::HideAdd { pattern } => {
+        Request::HideAdd(kinds::HideAdd { pattern }) => {
             hide::add_rule(&repo, pattern)?;
             verify_and_stage(store, &BTreeSet::from([hide::HIDE_FILE.to_string()]), &[])
         }
-        Action::HideRemove { pattern } => {
+        Request::HideRemove(kinds::HideRemove { pattern }) => {
             hide::remove_rule(&repo, pattern)?;
             verify_and_stage(store, &BTreeSet::from([hide::HIDE_FILE.to_string()]), &[])
         }
-        Action::VariantAdd { path, target, .. } => {
-            let expected = crate::variants::exec(store, &item.action)?;
+        Request::VariantAdd(kinds::VariantAdd { path, target, .. }) => {
+            let expected = crate::variants::exec(store, &item.request)?;
             let staged = verify_and_stage(store, &expected, &[DATA_FILE])?;
             crate::variants::after_add(store, path, target)?;
             Ok(staged)
         }
-        Action::VariantRemove { .. } => {
-            let expected = crate::variants::exec(store, &item.action)?;
+        Request::VariantRemove(_) => {
+            let expected = crate::variants::exec(store, &item.request)?;
             verify_and_stage(store, &expected, &[DATA_FILE])
         }
-        Action::ValueSet { .. }
-        | Action::ValueUnset { .. }
-        | Action::ValueWire { .. }
-        | Action::ValueRemove { .. } => {
-            let expected = crate::values::exec(store, &item.action)?;
+        Request::ValueSet(_)
+        | Request::ValueUnset(_)
+        | Request::ValueWire(_)
+        | Request::ValueRemove(_) => {
+            let expected = crate::values::exec(store, &item.request)?;
             let staged = verify_and_stage(store, &expected, &[])?;
-            if matches!(item.action, Action::ValueWire { .. }) {
+            if matches!(item.request, Request::ValueWire(_)) {
                 // A value moved behind a reference must not linger as a loose blob.
                 crate::detect::prune(store)?;
             }
             Ok(staged)
         }
-        Action::UpgradeTemplates { .. } => {
+        Request::UpgradeTemplates(_) => {
             let expected = crate::encfile::upgrade_templates(store)?;
             verify_and_stage(store, &expected, &[])
         }
-        Action::Encrypt { .. } => {
-            let expected = crate::encfile::exec(store, &item.action)?;
+        Request::Encrypt(_) => {
+            let expected = crate::encfile::exec(store, &item.request)?;
             let staged = verify_and_stage(store, &expected, &[])?;
             crate::detect::prune(store)?;
             Ok(staged)
         }
-        Action::SecretMove { .. } => {
-            let expected = crate::detect::exec(store, &item.action)?;
+        Request::SecretMove(_) => {
+            let expected = crate::detect::exec(store, &item.request)?;
             let staged = verify_and_stage(store, &expected, &[])?;
             crate::detect::prune(store)?;
             Ok(staged)
         }
-        Action::SettingSet { .. } => {
-            let expected = crate::settings::exec(store, &item.action)?;
+        Request::SettingSet(_) => {
+            let expected = crate::settings::exec(store, &item.request)?;
             verify_and_stage(store, &expected, &[])
         }
-        Action::Assign { .. }
-        | Action::MachineAdd { .. }
-        | Action::MachineRename { .. }
-        | Action::MachineRetire { .. } => {
-            let expected = crate::machines::exec(store, &item.action)?;
+        Request::Assign(_)
+        | Request::MachineAdd(_)
+        | Request::MachineRename(_)
+        | Request::MachineRetire(_) => {
+            let expected = crate::machines::exec(store, &item.request)?;
             let staged = verify_and_stage(store, &expected, &[DATA_FILE])?;
-            crate::machines::finish(store, &item.action)?;
+            crate::machines::finish(store, &item.request)?;
             Ok(staged)
         }
     }
@@ -228,11 +229,8 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
 /// Items a review can apply together: plain file tracking, untracking and hide rules.
 fn batchable(item: &Item) -> bool {
     matches!(
-        item.action,
-        Action::Track { .. }
-            | Action::Untrack { .. }
-            | Action::HideAdd { .. }
-            | Action::HideRemove { .. }
+        item.request,
+        Request::Track(_) | Request::Untrack(_) | Request::HideAdd(_) | Request::HideRemove(_)
     )
 }
 
@@ -245,7 +243,7 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
     let home = &store.dirs.home;
     let mut rels: BTreeSet<&str> = BTreeSet::new();
     for item in items {
-        if let Action::Track { files, .. } = &item.action {
+        if let Request::Track(kinds::Track { files, .. }) = &item.request {
             for f in files {
                 if ctx.rules.is_hidden(&home.join(&f.path), false) {
                     bail!("~/{} is hidden by a hide rule", f.path);
@@ -260,7 +258,7 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
     let found = crate::detect::inspect(store, &rels)?;
     let mut plain: BTreeSet<&str> = BTreeSet::new();
     for item in items {
-        if let Action::Track { files, .. } = &item.action {
+        if let Request::Track(kinds::Track { files, .. }) = &item.request {
             plain.extend(
                 files
                     .iter()
@@ -280,7 +278,7 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
     let mut extras: Vec<Vec<String>> = vec![Vec::new(); items.len()];
     let mut taken = crate::detect::taken(store);
     for (n, item) in items.iter().enumerate() {
-        let Action::Track { files, .. } = &item.action else {
+        let Request::Track(kinds::Track { files, .. }) = &item.request else {
             continue;
         };
         for f in found
@@ -303,19 +301,19 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
     let before = folders.clone();
     let mut keys: BTreeSet<&String> = BTreeSet::new();
     for item in items {
-        match &item.action {
-            Action::Track {
+        match &item.request {
+            Request::Track(kinds::Track {
                 path,
                 record_folder: true,
                 ..
-            } => {
+            }) => {
                 folders.insert(path.clone());
             }
-            Action::Untrack {
+            Request::Untrack(kinds::Untrack {
                 forget_folders,
                 assignments,
                 ..
-            } => {
+            }) => {
                 for f in forget_folders {
                     folders.remove(f);
                 }
@@ -326,24 +324,24 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
     }
     let mut touches_data = vec![false; items.len()];
     for (n, item) in items.iter().enumerate() {
-        touches_data[n] = match &item.action {
-            Action::Track { record_folder, .. } => *record_folder,
-            Action::Untrack {
+        touches_data[n] = match &item.request {
+            Request::Track(kinds::Track { record_folder, .. }) => *record_folder,
+            Request::Untrack(kinds::Untrack {
                 forget_folders,
                 assignments,
                 variants,
                 ..
-            } => !forget_folders.is_empty() || !assignments.is_empty() || !variants.is_empty(),
+            }) => !forget_folders.is_empty() || !assignments.is_empty() || !variants.is_empty(),
             _ => false,
         };
     }
 
     let root = repo.join(source::source_root(&repo));
     for item in items {
-        match &item.action {
-            Action::Untrack {
+        match &item.request {
+            Request::Untrack(kinds::Untrack {
                 files, variants, ..
-            } => {
+            }) => {
                 crate::variants::remove_all(store, variants)?;
                 for t in files {
                     let entry = ctx
@@ -363,8 +361,10 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
                     }
                 }
             }
-            Action::HideAdd { pattern } => hide::add_rule(&repo, pattern)?,
-            Action::HideRemove { pattern } => hide::remove_rule(&repo, pattern)?,
+            Request::HideAdd(kinds::HideAdd { pattern }) => hide::add_rule(&repo, pattern)?,
+            Request::HideRemove(kinds::HideRemove { pattern }) => {
+                hide::remove_rule(&repo, pattern)?
+            }
             _ => {}
         }
     }
@@ -398,10 +398,7 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
             if touches_data[n] {
                 mine.insert(DATA_FILE.to_string());
             }
-            if matches!(
-                item.action,
-                Action::HideAdd { .. } | Action::HideRemove { .. }
-            ) {
+            if matches!(item.request, Request::HideAdd(_) | Request::HideRemove(_)) {
                 mine.insert(hide::HIDE_FILE.to_string());
             }
             mine.into_iter().filter(|p| staged.contains(p)).collect()
@@ -440,9 +437,11 @@ fn apply_run(store: &Store, lock: &Lock, run: &[Item], out: &mut Vec<ItemResult>
                 let mut tracked_now: Vec<String> = Vec::new();
                 for ((n, item), staged) in live.iter().zip(&items).zip(staged) {
                     let mut r = item_result(item, Outcome::Applied, None, staged);
-                    match &item.action {
-                        Action::Untrack { files, .. } => r.forgotten = files.clone(),
-                        Action::Track { files, .. } => tracked_now
+                    match &item.request {
+                        Request::Untrack(kinds::Untrack { files, .. }) => {
+                            r.forgotten = files.clone()
+                        }
+                        Request::Track(kinds::Track { files, .. }) => tracked_now
                             .extend(files.iter().filter(|f| !f.symlink).map(|f| f.path.clone())),
                         _ => {}
                     }
@@ -496,7 +495,7 @@ fn item_result(
 ) -> ItemResult {
     ItemResult {
         id: item.id,
-        kind: item.action.kind_name(),
+        kind: item.request.kind_name(),
         summary: item.summary.clone(),
         status,
         message,
@@ -621,7 +620,7 @@ fn apply_each(
     for (n, item) in items.iter().enumerate() {
         let result = |status, message: Option<String>, staged| ItemResult {
             id: item.id,
-            kind: item.action.kind_name(),
+            kind: item.request.kind_name(),
             summary: item.summary.clone(),
             status,
             message,
@@ -633,18 +632,15 @@ fn apply_each(
             results.push(result(Outcome::Stale, Some(reason), vec![]));
             continue;
         }
-        let tracks = matches!(
-            item.action,
-            Action::Track { .. } | Action::VariantAdd { .. }
-        );
+        let tracks = matches!(item.request, Request::Track(_) | Request::VariantAdd(_));
         let scope = if tracks {
             Scope::RepoAndState
         } else {
             Scope::Repo
         };
         let txn = Txn::already_clean(store, lock, scope)?;
-        let outcome = txn.run(|| match &item.action {
-            Action::Discard { files, .. } => {
+        let outcome = txn.run(|| match &item.request {
+            Request::Discard(kinds::Discard { files, .. }) => {
                 crate::changes::discard_files(store, files, &item.requester).map(|snap| {
                     crate::undo::record_discard(store, snap.clone(), files, &item.requester);
                     let note = match snap {
@@ -654,7 +650,7 @@ fn apply_each(
                     (Vec::new(), Some(note))
                 })
             }
-            Action::Resolve { path, merge } => {
+            Request::Resolve(kinds::Resolve { path, merge }) => {
                 let how = if *merge {
                     crate::conflicts::How::Merge
                 } else {
@@ -668,24 +664,27 @@ fn apply_each(
                     (Vec::new(), Some(note))
                 })
             }
-            Action::StashDrop { stash } => crate::stashes::drop_locked(store, stash)
-                .map(|()| (Vec::new(), Some(format!("dropped stash {stash}")))),
-            Action::BranchDelete { name, force } => {
+            Request::StashDrop(kinds::StashDrop { stash }) => {
+                crate::stashes::drop_locked(store, stash)
+                    .map(|()| (Vec::new(), Some(format!("dropped stash {stash}"))))
+            }
+            Request::BranchDelete(kinds::BranchDelete { name, force }) => {
                 crate::branches::delete_locked(store, name, *force)
                     .map(|()| (Vec::new(), Some(format!("deleted branch {name}"))))
             }
-            Action::RemoteAdd { .. } | Action::RemoteRemove { .. } | Action::Push { .. } => {
-                crate::remote::exec_action(store, &item.action).map(|note| (Vec::new(), Some(note)))
+            Request::RemoteAdd(_) | Request::RemoteRemove(_) | Request::Push(_) => {
+                crate::remote::exec_action(store, &item.request)
+                    .map(|note| (Vec::new(), Some(note)))
             }
             _ => exec_item(store, &ctx, item).map(|staged| (staged, None)),
         });
         match outcome {
             Ok((staged, note)) => {
                 let mut r = result(Outcome::Applied, note, staged);
-                if let Action::Untrack { files, .. } = &item.action {
+                if let Request::Untrack(kinds::Untrack { files, .. }) = &item.request {
                     r.forgotten = files.clone();
                 }
-                if let Action::Track { files, .. } = &item.action {
+                if let Request::Track(kinds::Track { files, .. }) = &item.request {
                     tracked_now.extend(files.iter().filter(|f| !f.symlink).map(|f| f.path.clone()));
                 }
                 results.push(r);
@@ -809,7 +808,7 @@ pub fn apply_pending(store: &Store, ids: Option<&[u64]>) -> Result<Vec<ItemResul
             .iter()
             .filter(|i| i.id.is_some_and(|id| applied.contains(&id)))
         {
-            let Action::Push { remotes, branch } = &item.action else {
+            let Request::Push(kinds::Push { remotes, branch }) = &item.request else {
                 continue;
             };
             let remotes = if remotes.is_empty() {

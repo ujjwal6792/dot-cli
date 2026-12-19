@@ -8,7 +8,8 @@ use anyhow::Result;
 use crate::guard::{recheck, stale_checker, stale_reason};
 use crate::hide;
 use crate::home_paths::HomePath;
-use crate::pending::{self, Action, Item};
+use crate::kinds;
+use crate::pending::{self, Item, Request};
 use crate::store::Store;
 use crate::track::{Ctx, plan_hide, plan_track_many, plan_untrack, refuse};
 
@@ -28,17 +29,16 @@ fn covers(path: &str, rel: &str) -> bool {
 /// A pending track/untrack item for a folder above `rel` or for something below
 /// it: toggling `rel` would overlap it.
 fn overlapping_item<'a>(items: &'a [Item], rel: &str) -> Option<&'a Item> {
-    items.iter().find(|i| match &i.action {
-        Action::Track { path, .. } | Action::Untrack { path, .. } => {
-            covers(path, rel) || covers(rel, path)
-        }
+    items.iter().find(|i| match &i.request {
+        Request::Track(kinds::Track { path, .. })
+        | Request::Untrack(kinds::Untrack { path, .. }) => covers(path, rel) || covers(rel, path),
         _ => false,
     })
 }
 
 fn same_path_item<'a>(items: &'a [Item], rel: &str) -> Option<&'a Item> {
     items.iter().find(|i| {
-        matches!(&i.action, Action::Track { path, .. } | Action::Untrack { path, .. } if path == rel)
+        matches!(&i.request, Request::Track(kinds::Track { path, .. }) | Request::Untrack(kinds::Untrack { path, .. }) if path == rel)
     })
 }
 
@@ -246,7 +246,7 @@ pub fn toggle_hide(store: &Store, hp: &HomePath, is_dir: bool, requester: &str) 
     let pattern = hide::pattern_for_path(&hp.rel, is_dir);
     let list = pending::load(store)?;
     let same = list.items.iter().find(|i| {
-        matches!(&i.action, Action::HideAdd { pattern: p } | Action::HideRemove { pattern: p } if *p == pattern)
+        matches!(&i.request, Request::HideAdd(kinds::HideAdd { pattern: p }) | Request::HideRemove(kinds::HideRemove { pattern: p }) if *p == pattern)
     });
     if let Some(existing) = same {
         let id = existing.id.expect("stored");

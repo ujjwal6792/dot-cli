@@ -412,7 +412,7 @@ pub fn collect_with(
     let own: Vec<u64> = list
         .items
         .iter()
-        .filter(|i| !i.action.needs_approval())
+        .filter(|i| !i.request.needs_approval())
         .filter_map(|i| i.id)
         .collect();
     // The rule sync uses: unchanged vault files need no unlock (T28).

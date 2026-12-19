@@ -6,7 +6,8 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::changes;
-use crate::pending::{Action, Item};
+use crate::kinds;
+use crate::pending::{Item, Request};
 use crate::remote;
 use crate::store::Store;
 use crate::track;
@@ -39,8 +40,8 @@ pub fn title(item: &Item) -> String {
 pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
     let mut lines = Vec::new();
     let mut nothing_left = false;
-    let question = match &item.action {
-        Action::Push { remotes, .. } => {
+    let question = match &item.request {
+        Request::Push(kinds::Push { remotes, .. }) => {
             let chosen = if remotes.is_empty() {
                 remote::names(store)?
             } else {
@@ -69,7 +70,7 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
                 chosen.join(", ")
             )
         }
-        Action::Discard { path, files } => {
+        Request::Discard(kinds::Discard { path, files }) => {
             lines
                 .push("The + lines are removed from HOME (a snapshot is taken first):".to_string());
             let diff: Vec<String> = changes::diff(store, Some(files))?
@@ -92,11 +93,8 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
         }
     };
     let covered = matches!(
-        item.action,
-        Action::Push { .. }
-            | Action::RemoteAdd { .. }
-            | Action::Discard { .. }
-            | Action::Resolve { .. }
+        item.request,
+        Request::Push(_) | Request::RemoteAdd(_) | Request::Discard(_) | Request::Resolve(_)
     );
     Ok(Preview {
         lines,

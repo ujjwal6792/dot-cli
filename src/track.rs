@@ -11,7 +11,8 @@ use serde::Serialize;
 
 use crate::error::{DwError, Kind};
 use crate::hide::{self, HideRules};
-use crate::pending::{Action, FileChange, Item, Preview, TrackFile, now_rfc3339};
+use crate::kinds;
+use crate::pending::{FileChange, Item, Preview, Request, TrackFile, now_rfc3339};
 use crate::source::{self, Tracked};
 use crate::store::Store;
 
@@ -114,7 +115,7 @@ fn preview_add(store: &Store, files: &[TrackFile]) -> Result<Vec<FileChange>> {
 pub(crate) fn new_item(
     store: &Store,
     requester: &str,
-    action: Action,
+    action: Request,
     summary: String,
     preview: Preview,
     ctx: &Ctx,
@@ -122,7 +123,7 @@ pub(crate) fn new_item(
     let guard = compute_guard(store, ctx, &action)?;
     Ok(Item {
         id: None,
-        action,
+        request: action,
         requester: requester.to_string(),
         created: now_rfc3339(),
         summary,
@@ -374,12 +375,12 @@ fn finish_track(
         notes,
         ..Preview::default()
     };
-    let action = Action::Track {
+    let action = Request::Track(kinds::Track {
         path: hp.rel.clone(),
         folder,
         record_folder,
         files,
-    };
+    });
     new_item(store, requester, action, summary, preview, ctx)
 }
 
@@ -460,13 +461,13 @@ pub fn plan_untrack(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) ->
         notes,
         ..Preview::default()
     };
-    let action = Action::Untrack {
+    let action = Request::Untrack(kinds::Untrack {
         path: hp.rel.clone(),
         files,
         forget_folders,
         assignments: removed_assignments,
         variants: with_variants,
-    };
+    });
     new_item(store, requester, action, summary, preview, ctx)
 }
 
@@ -516,13 +517,13 @@ pub fn plan_hide(
             .push(format!("remove `{pattern}` from {}", hide::HIDE_FILE));
     }
     let action = if add {
-        Action::HideAdd {
+        Request::HideAdd(kinds::HideAdd {
             pattern: pattern.to_string(),
-        }
+        })
     } else {
-        Action::HideRemove {
+        Request::HideRemove(kinds::HideRemove {
             pattern: pattern.to_string(),
-        }
+        })
     };
     let summary = format!(
         "{} hide rule `{pattern}`",
@@ -629,7 +630,7 @@ pub fn plan_each(
         });
         match result {
             Ok(item) => {
-                if !items.iter().any(|i| i.action.key() == item.action.key()) {
+                if !items.iter().any(|i| i.request.key() == item.request.key()) {
                     items.push(item);
                 }
             }

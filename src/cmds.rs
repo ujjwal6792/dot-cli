@@ -255,7 +255,7 @@ fn submit_with(
         let list = pending::load(store)?;
         let marked: Vec<_> = items
             .iter()
-            .map(|i| json!({"item": i, "already_pending": list.find_same(&i.action).is_some()}))
+            .map(|i| json!({"item": i, "already_pending": list.find_same(&i.request).is_some()}))
             .collect();
         if json {
             print_json(
@@ -335,7 +335,7 @@ fn submit_with(
     drop(lock);
     let own: Vec<u64> = added
         .iter()
-        .filter(|a| !a.item.action.needs_approval())
+        .filter(|a| !a.item.request.needs_approval())
         .filter_map(|a| a.item.id)
         .collect();
     let next = crate::next::pending_apply(store, &own);
@@ -375,7 +375,7 @@ fn submit_with(
         print_skipped(store, skipped, verbose);
         let waiting: Vec<String> = added
             .iter()
-            .filter(|a| a.item.action.needs_approval())
+            .filter(|a| a.item.request.needs_approval())
             .filter_map(|a| a.item.id)
             .map(|i| i.to_string())
             .collect();
@@ -542,7 +542,7 @@ pub fn hide_cmd(
         let item = track::plan_hide(store, &ctx, add, p, &requester)?;
         if !items
             .iter()
-            .any(|i: &Item| i.action.key() == item.action.key())
+            .any(|i: &Item| i.request.key() == item.request.key())
         {
             items.push(item);
         }
@@ -611,8 +611,8 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
     let ctx = Ctx::load(store)?;
     let stale = track::stale_reason(store, &ctx, item)?;
-    let now = match item.action {
-        pending::Action::Push { .. } => Some(approve::preview(store, item)?),
+    let now = match item.request {
+        pending::Request::Push(_) => Some(approve::preview(store, item)?),
         _ => None,
     };
     if json {
@@ -769,7 +769,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
     let chosen: Vec<Item> = if ids.is_empty() {
         list.items
             .iter()
-            .filter(|i| i.action.needs_approval())
+            .filter(|i| i.request.needs_approval())
             .cloned()
             .collect()
     } else {
@@ -779,7 +779,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
     };
     let needing: Vec<&Item> = chosen
         .iter()
-        .filter(|i| i.action.needs_approval())
+        .filter(|i| i.request.needs_approval())
         .collect();
     if ids.is_empty() && needing.is_empty() {
         if json {
@@ -849,7 +849,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
     let mut results = Vec::new();
     for (n, item) in chosen.iter().enumerate() {
         let id = item.id.unwrap_or_default();
-        if !item.action.needs_approval() {
+        if !item.request.needs_approval() {
             let r = track::apply_pending(store, Some(&[id]))?;
             print_results(&r);
             results.extend(r);
@@ -1403,7 +1403,7 @@ pub fn approval_gate(store: &Store, items: &[&Item], yes: bool, json: bool) -> R
     let needing: Vec<&Item> = items
         .iter()
         .copied()
-        .filter(|i| i.action.needs_approval())
+        .filter(|i| i.request.needs_approval())
         .collect();
     if needing.is_empty() {
         return Ok(());
@@ -2630,7 +2630,7 @@ pub fn values_remove(
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::values::plan_remove(store, &ctx, name, force, &pending::requester(store))?;
-    if apply && !dry_run && item.action.needs_approval() {
+    if apply && !dry_run && item.request.needs_approval() {
         let again = item.clone();
         return gated(store, item, false, false, json, || {
             submit(store, vec![again], true, false, json)

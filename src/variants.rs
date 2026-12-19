@@ -14,8 +14,9 @@ use serde::Serialize;
 use toml_edit::{ArrayOfTables, Item, Table, value};
 
 use crate::assign::{self, Known};
+use crate::kinds;
 use crate::machine::Machine;
-use crate::pending::{Action, FileChange, Item as Pending, Preview};
+use crate::pending::{FileChange, Item as Pending, Preview, Request};
 use crate::repo::{self, DATA_FILE};
 use crate::store::Store;
 use crate::track::{self, Ctx, HomePath, new_item, refuse};
@@ -392,13 +393,13 @@ pub fn plan_add(
         ..Preview::default()
     };
     let summary = format!("Add variant {target} for {}", tilde(path));
-    let action = Action::VariantAdd {
+    let action = Request::VariantAdd(kinds::VariantAdd {
         path: path.into(),
         target: target.into(),
         file,
         first,
         source: entry.source.clone(),
-    };
+    });
     new_item(store, requester, action, summary, preview, ctx)
 }
 
@@ -458,13 +459,13 @@ pub fn plan_remove(
         effects: effects(&registry, path, existing, &after),
         ..Preview::default()
     };
-    let action = Action::VariantRemove {
+    let action = Request::VariantRemove(kinds::VariantRemove {
         path: path.into(),
         target: target.into(),
         file: v.file.clone(),
         last,
         source: entry.source.clone(),
-    };
+    });
     new_item(
         store,
         requester,
@@ -476,12 +477,12 @@ pub fn plan_remove(
 }
 
 /// The repository side of the guard of variant items.
-pub fn guard(store: &Store, action: &Action) -> Result<BTreeMap<String, String>> {
+pub fn guard(store: &Store, action: &Request) -> Result<BTreeMap<String, String>> {
     let repo = store.repo();
     let vars = Variants::read(&repo)?;
     let mut g = BTreeMap::new();
-    if let Action::VariantAdd { path, source, .. } | Action::VariantRemove { path, source, .. } =
-        action
+    if let Request::VariantAdd(kinds::VariantAdd { path, source, .. })
+    | Request::VariantRemove(kinds::VariantRemove { path, source, .. }) = action
     {
         g.insert(format!("variants:{path}"), vars.fingerprint(path));
         g.insert(
@@ -533,17 +534,17 @@ fn variants_table(doc: &mut toml_edit::DocumentMut) -> Result<&mut Table> {
 
 /// Make the repository change of a variant item; returns the repository files
 /// that must change (the data file also does).
-pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
+pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
     let repo = store.repo();
     let mut expected = BTreeSet::new();
     match action {
-        Action::VariantAdd {
+        Request::VariantAdd(kinds::VariantAdd {
             path,
             target,
             file,
             first,
             source,
-        } => {
+        }) => {
             let content = fs::read(store.dirs.home.join(path))
                 .with_context(|| format!("reading {} in HOME", tilde(path)))?;
             let safe = crate::detect::sanitize_copy(store, path, content)?;
@@ -576,13 +577,13 @@ pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
                 Ok(())
             })?;
         }
-        Action::VariantRemove {
+        Request::VariantRemove(kinds::VariantRemove {
             path,
             target,
             file,
             last,
             source,
-        } => {
+        }) => {
             drop_entry(&repo, path, Some(target))?;
             remove(&repo, &repo_path(file))?;
             expected.insert(repo_path(file));

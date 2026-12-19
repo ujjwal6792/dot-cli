@@ -13,7 +13,8 @@ use serde::Serialize;
 use crate::error::{DwError, Kind};
 use crate::exec::{self, CancelToken};
 use crate::fsutil;
-use crate::pending::{Action, Item, Preview};
+use crate::kinds;
+use crate::pending::{Item, Preview, Request};
 use crate::store::Store;
 use crate::tool::{self, Failure};
 use crate::track::{self, Ctx};
@@ -396,7 +397,7 @@ pub fn ask_tty(url: &str) -> Result<bool> {
 fn item(
     store: &Store,
     requester: &str,
-    action: Action,
+    action: Request,
     summary: String,
     notes: Vec<String>,
 ) -> Result<Item> {
@@ -444,10 +445,10 @@ pub fn plan_add_item(store: &Store, name: &str, url: &str, requester: &str) -> R
     item(
         store,
         requester,
-        Action::RemoteAdd {
+        Request::RemoteAdd(kinds::RemoteAdd {
             name: name.into(),
             url: url.into(),
-        },
+        }),
         format!("Add remote {name} ({url}) (requested by {requester})"),
         notes,
     )
@@ -458,7 +459,7 @@ pub fn plan_remove_item(store: &Store, name: &str, requester: &str) -> Result<It
     item(
         store,
         requester,
-        Action::RemoteRemove { name: name.into() },
+        Request::RemoteRemove(kinds::RemoteRemove { name: name.into() }),
         format!("Remove remote {name} ({url}) (requested by {requester})"),
         Vec::new(),
     )
@@ -488,10 +489,10 @@ pub fn plan_push_item(store: &Store, targets: &[String], requester: &str) -> Res
     item(
         store,
         requester,
-        Action::Push {
+        Request::Push(kinds::Push {
             remotes: chosen.clone(),
             branch: current_branch(store)?,
-        },
+        }),
         format!(
             "Push {} to {} (requested by {requester})",
             current_branch(store)?,
@@ -502,17 +503,17 @@ pub fn plan_push_item(store: &Store, targets: &[String], requester: &str) -> Res
 }
 
 /// Run an approved remote or push item (the caller holds the lock).
-pub fn exec_action(store: &Store, action: &Action) -> Result<String> {
+pub fn exec_action(store: &Store, action: &Request) -> Result<String> {
     match action {
-        Action::RemoteAdd { name, url } => {
+        Request::RemoteAdd(kinds::RemoteAdd { name, url }) => {
             let w = add_locked(store, name, url, Some(&ask_tty))?;
             Ok(w.unwrap_or_else(|| format!("added remote {name}")))
         }
-        Action::RemoteRemove { name } => {
+        Request::RemoteRemove(kinds::RemoteRemove { name }) => {
             remove_locked(store, name)?;
             Ok(format!("removed remote {name}"))
         }
-        Action::Push { remotes, .. } => {
+        Request::Push(kinds::Push { remotes, .. }) => {
             let chosen = if remotes.is_empty() {
                 names(store)?
             } else {
@@ -1169,11 +1170,11 @@ pub fn drop_satisfied(
     let ids: Vec<u64> = crate::pending::load(store)?
         .items
         .iter()
-        .filter(|i| match &i.action {
-            Action::Push {
+        .filter(|i| match &i.request {
+            Request::Push(kinds::Push {
                 remotes: wanted,
                 branch: b,
-            } => {
+            }) => {
                 let needed = if wanted.is_empty() { &all } else { wanted };
                 (b.is_empty() || b == branch) && needed.iter().all(|r| remotes.contains(r))
             }
@@ -1195,7 +1196,7 @@ pub fn forget_added(store: &Store, lock: &crate::lock::Lock, name: &str, url: &s
         Ok(list) => list
             .items
             .iter()
-            .filter(|i| matches!(&i.action, Action::RemoteAdd { name: n, url: u } if n == name && u == url))
+            .filter(|i| matches!(&i.request, Request::RemoteAdd(kinds::RemoteAdd { name: n, url: u }) if n == name && u == url))
             .filter_map(|i| i.id)
             .collect(),
         Err(e) => return vec![format!("could not read the pending list: {e:#}")],

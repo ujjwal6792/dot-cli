@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DwError;
 use crate::exec;
-use crate::pending::{Action, Item, tilde_rel};
+use crate::kinds;
+use crate::pending::{Item, Request, tilde_rel};
 use crate::store::Store;
 use crate::track::{self, Ctx, Plan, Planned, Skipped};
 
@@ -290,10 +291,10 @@ pub fn plan(store: &Store, from: &From, cwd: &Path, requester: &str) -> Result<I
         let inside: Vec<String> = planned
             .items
             .iter()
-            .filter_map(|i| match &i.action {
-                Action::Track {
+            .filter_map(|i| match &i.request {
+                Request::Track(kinds::Track {
                     path, folder: true, ..
-                } => Some(format!("{path}/")),
+                }) => Some(format!("{path}/")),
                 _ => None,
             })
             .flat_map(|below| {
@@ -320,8 +321,10 @@ pub fn plan(store: &Store, from: &From, cwd: &Path, requester: &str) -> Result<I
     let added: BTreeMap<String, usize> = planned
         .items
         .iter()
-        .filter_map(|i| match &i.action {
-            Action::Track { path, files, .. } => Some((tilde_rel(path), files.len())),
+        .filter_map(|i| match &i.request {
+            Request::Track(kinds::Track { path, files, .. }) => {
+                Some((tilde_rel(path), files.len()))
+            }
             _ => None,
         })
         .collect();
@@ -362,7 +365,8 @@ fn load_marker(store: &Store) -> Option<Marker> {
 pub fn record_applied<'a>(store: &Store, items: impl Iterator<Item = &'a Item>) {
     let mut marker: Option<Marker> = None;
     for item in items {
-        let (Some(src), Action::Track { files, .. }) = (&item.import, &item.action) else {
+        let (Some(src), Request::Track(kinds::Track { files, .. })) = (&item.import, &item.request)
+        else {
             continue;
         };
         let label = src.label();

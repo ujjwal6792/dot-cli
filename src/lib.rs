@@ -25,6 +25,7 @@ pub mod history;
 pub mod home_paths;
 pub mod hunks;
 pub mod import;
+pub mod kinds;
 pub mod lock;
 pub mod ls;
 pub mod machine;

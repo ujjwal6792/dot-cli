@@ -25,6 +25,7 @@ use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::conflicts::Pick;
 use crate::hide::HideRules;
+use crate::kinds;
 use crate::pending::{self, Item, List};
 use crate::source::{self, Tracked};
 use crate::status::{self, Status};
@@ -1563,7 +1564,7 @@ impl App {
         for i in &list.items {
             if let Some(id) = i.id
                 && self.seen.insert(id)
-                && i.action.needs_approval()
+                && i.request.needs_approval()
             {
                 self.unchecked.insert(id);
             }
@@ -3685,8 +3686,8 @@ impl App {
             let mut now = BTreeMap::new();
             for i in &items {
                 let Some(id) = i.id else { continue };
-                match &i.action {
-                    crate::pending::Action::Push { .. } => {
+                match &i.request {
+                    crate::pending::Request::Push(_) => {
                         if let Ok(p) = crate::approve::preview(&store, i) {
                             let mut lines = vec![p.question.trim_end_matches('?').to_string()];
                             lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
@@ -3694,7 +3695,7 @@ impl App {
                         }
                     }
                     // The diff the discard removes, without the file headers.
-                    crate::pending::Action::Discard { .. } => {
+                    crate::pending::Request::Discard(_) => {
                         if let Ok(p) = crate::approve::preview(&store, i) {
                             let lines = p.lines.into_iter().filter(|l| {
                                 !(l.starts_with("diff --git")
@@ -3990,10 +3991,10 @@ fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionR
     if changes::agent(store).is_some() {
         return Ok(None);
     }
-    let big = |i: &Item| matches!(&i.action, pending::Action::Track { files, .. } if files.len() > AT_ONCE_FILES);
+    let big = |i: &Item| matches!(&i.request, pending::Request::Track(kinds::Track { files, .. }) if files.len() > AT_ONCE_FILES);
     let ids: Vec<u64> = items
         .iter()
-        .filter(|i| !big(i) && !i.action.needs_approval())
+        .filter(|i| !big(i) && !i.request.needs_approval())
         .filter_map(|i| i.id)
         .collect();
     let left: Vec<&Item> = items.iter().filter(|i| big(i)).collect();
@@ -4065,7 +4066,7 @@ fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
             let item = ids
                 .iter()
                 .filter_map(|id| list.get(*id))
-                .find(|i| i.action.needs_approval())?;
+                .find(|i| i.request.needs_approval())?;
             return Some(format!(
                 "applying {} needs a human's approval; ask the human to run `dw approve`",
                 item.summary
@@ -4279,7 +4280,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 match result {
                     Ok(t) => {
                         match (&t.added, &t.dropped) {
-                            (Some(i), _) if matches!(i.action, pending::Action::Untrack { .. }) => {
+                            (Some(i), _) if matches!(i.request, pending::Request::Untrack(_)) => {
                                 untracks += 1
                             }
                             (Some(_), _) => tracks += 1,
@@ -5108,11 +5109,11 @@ mod tests {
             }),
             Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
                 id: None,
-                action: crate::pending::Action::SettingSet {
+                request: crate::pending::Request::SettingSet(kinds::SettingSet {
                     key: "default_branch=main".into(),
                     name: "default_branch".into(),
                     value: Some("main".into()),
-                },
+                }),
                 requester: "human".into(),
                 created: String::new(),
                 summary: "Set default_branch to main (repository-wide)".into(),

@@ -13,8 +13,9 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::assign::{self, Assignment, Assignments, Known, Side};
 use crate::error::DwError;
+use crate::kinds;
 use crate::machine::{self, Machine};
-use crate::pending::{Action, AssignChange, Item as Pending, Preview};
+use crate::pending::{AssignChange, Item as Pending, Preview, Request};
 use crate::repo::{self, DATA_FILE, MACHINES_DIR};
 use crate::store::Store;
 use crate::track::{Ctx, HomePath, new_item, refuse};
@@ -209,7 +210,7 @@ pub fn plan_assign(
     new_item(
         store,
         requester,
-        Action::Assign { key, changes },
+        Request::Assign(kinds::Assign { key, changes }),
         summary,
         preview,
         ctx,
@@ -266,7 +267,7 @@ pub fn plan_add(store: &Store, ctx: &Ctx, machine: Machine, requester: &str) -> 
     new_item(
         store,
         requester,
-        Action::MachineAdd { machine },
+        Request::MachineAdd(kinds::MachineAdd { machine }),
         summary,
         preview,
         ctx,
@@ -404,10 +405,10 @@ pub fn plan_rename(
     new_item(
         store,
         requester,
-        Action::MachineRename {
+        Request::MachineRename(kinds::MachineRename {
             old: old.into(),
             new: new.into(),
-        },
+        }),
         summary,
         preview,
         ctx,
@@ -518,7 +519,7 @@ pub fn plan_retire(store: &Store, ctx: &Ctx, name: &str, requester: &str) -> Res
     new_item(
         store,
         requester,
-        Action::MachineRetire { name: name.into() },
+        Request::MachineRetire(kinds::MachineRetire { name: name.into() }),
         summary,
         preview,
         ctx,
@@ -552,7 +553,7 @@ fn data_hash(store: &Store) -> String {
 }
 
 /// The guard entries (repository side) of the machine and assignment actions.
-pub fn guard(store: &Store, action: &Action) -> Result<BTreeMap<String, String>> {
+pub fn guard(store: &Store, action: &Request) -> Result<BTreeMap<String, String>> {
     let repo = store.repo();
     let registry = repo::read_registry(&repo)?;
     let mut g = BTreeMap::new();
@@ -560,7 +561,7 @@ pub fn guard(store: &Store, action: &Action) -> Result<BTreeMap<String, String>>
         g.insert(format!("registry:{name}"), registry_state(&registry, name));
     };
     match action {
-        Action::Assign { changes, .. } => {
+        Request::Assign(kinds::Assign { changes, .. }) => {
             let now = assign::read_assignments(&repo)?;
             for c in changes {
                 g.insert(
@@ -574,13 +575,13 @@ pub fn guard(store: &Store, action: &Action) -> Result<BTreeMap<String, String>>
                 }
             }
         }
-        Action::MachineAdd { machine } => reg(&machine.name, &mut g),
-        Action::MachineRename { old, new } => {
+        Request::MachineAdd(kinds::MachineAdd { machine }) => reg(&machine.name, &mut g),
+        Request::MachineRename(kinds::MachineRename { old, new }) => {
             reg(old, &mut g);
             reg(new, &mut g);
             g.insert("data:file".into(), data_hash(store));
         }
-        Action::MachineRetire { name } => {
+        Request::MachineRetire(kinds::MachineRetire { name }) => {
             reg(name, &mut g);
             g.insert("data:file".into(), data_hash(store));
         }
@@ -591,22 +592,22 @@ pub fn guard(store: &Store, action: &Action) -> Result<BTreeMap<String, String>>
 
 /// Make the repository change of a machine or assignment action. Returns the
 /// repository files that must change (the data file may also).
-pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
+pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
     let repo = store.repo();
     let mut registry = repo::read_registry(&repo)?;
     match action {
-        Action::Assign { changes, .. } => {
+        Request::Assign(kinds::Assign { changes, .. }) => {
             for c in changes {
                 assign::set_assignment(&repo, &c.path, &c.include, &c.exclude)?;
             }
             Ok(BTreeSet::from([DATA_FILE.to_string()]))
         }
-        Action::MachineAdd { machine } => {
+        Request::MachineAdd(kinds::MachineAdd { machine }) => {
             registry.push(machine.clone());
             repo::write_registry(&repo, &registry)?;
             Ok(BTreeSet::from([registry_file(&machine.name)]))
         }
-        Action::MachineRename { old, new } => {
+        Request::MachineRename(kinds::MachineRename { old, new }) => {
             let m = registry
                 .iter_mut()
                 .find(|m| m.name == *old)
@@ -622,7 +623,7 @@ pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
             files.extend([registry_file(old), registry_file(new)]);
             Ok(files)
         }
-        Action::MachineRetire { name } => {
+        Request::MachineRetire(kinds::MachineRetire { name }) => {
             let m = registry
                 .iter_mut()
                 .find(|m| m.name == *name)
@@ -644,8 +645,8 @@ pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
 }
 
 /// After the change is staged: a renamed machine that is this one follows.
-pub fn finish(store: &Store, action: &Action) -> Result<()> {
-    if let Action::MachineRename { old, new } = action
+pub fn finish(store: &Store, action: &Request) -> Result<()> {
+    if let Request::MachineRename(kinds::MachineRename { old, new }) = action
         && store.local_machine_name()?.as_deref() == Some(old.as_str())
     {
         store.write_local_machine(new)?;

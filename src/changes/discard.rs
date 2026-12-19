@@ -1,6 +1,7 @@
 //! Discarding a Local change.
 
 use super::*;
+use crate::kinds;
 
 /// Snapshot `files` and write their committed version back to HOME. Returns
 /// the snapshot id when something was preserved.
@@ -77,9 +78,9 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
             format!("{} files under {}", files.len(), track::tilde(rel))
         }
     );
-    let action = Action::Discard {
+    let action = Request::Discard(kinds::Discard {
         path: rel.to_string(),
         files,
-    };
+    });
     track::new_item(store, requester, action, summary, preview, &ctx)
 }

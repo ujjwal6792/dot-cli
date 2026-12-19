@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::assign::{self, Known};
 use crate::changes::{Change, ChangeKind, State};
+use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{self, Action, FileChange, Item as Pending, Preview};
+use crate::pending::{self, FileChange, Item as Pending, Preview, Request};
 use crate::repo;
 use crate::source::Tracked;
 use crate::store::Store;
@@ -943,12 +944,12 @@ pub fn plan_set(
         Some(t) => format!("Set variable {name} to {value} for {t}"),
         None => format!("Set variable {name} to {value}"),
     };
-    let action = Action::ValueSet {
+    let action = Request::ValueSet(kinds::ValueSet {
         key: key_of(name, target),
         name: name.into(),
         target: target.map(str::to_string),
         value: value.into(),
-    };
+    });
     new_item(store, requester, action, summary, preview, ctx)
 }
 
@@ -1007,11 +1008,11 @@ pub fn plan_unset(
         Some(t) => format!("Remove the override of {name} for {t}"),
         None => format!("Remove variable {name}"),
     };
-    let action = Action::ValueUnset {
+    let action = Request::ValueUnset(kinds::ValueUnset {
         key: key_of(name, target),
         name: name.into(),
         target: target.map(str::to_string),
-    };
+    });
     new_item(store, requester, action, summary, preview, ctx)
 }
 
@@ -1058,12 +1059,12 @@ pub fn plan_remove(
         notes,
         ..Preview::default()
     };
-    let action = Action::ValueRemove {
+    let action = Request::ValueRemove(kinds::ValueRemove {
         key: format!("remove:{name}"),
         name: name.into(),
         force,
         secret,
-    };
+    });
     new_item(
         store,
         requester,
@@ -1298,12 +1299,12 @@ pub fn plan_wire_literal(
         notes,
         ..Preview::default()
     };
-    let action = Action::ValueWire {
+    let action = Request::ValueWire(kinds::ValueWire {
         key: format!("{}@{name}", hp.rel),
         path: hp.rel.clone(),
         name: name.into(),
         literal: literal.map(str::to_string),
-    };
+    });
     new_item(
         store,
         requester,
@@ -1315,14 +1316,14 @@ pub fn plan_wire_literal(
 }
 
 /// What a value item's outcome depends on.
-pub fn guard(store: &Store, ctx: &Ctx, action: &Action) -> Result<BTreeMap<String, String>> {
+pub fn guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<BTreeMap<String, String>> {
     let repo = store.repo();
     let mut g = BTreeMap::new();
     let (name, path) = match action {
-        Action::ValueSet { name, .. }
-        | Action::ValueUnset { name, .. }
-        | Action::ValueRemove { name, .. } => (name, None),
-        Action::ValueWire { name, path, .. } => (name, Some(path)),
+        Request::ValueSet(kinds::ValueSet { name, .. })
+        | Request::ValueUnset(kinds::ValueUnset { name, .. })
+        | Request::ValueRemove(kinds::ValueRemove { name, .. }) => (name, None),
+        Request::ValueWire(kinds::ValueWire { name, path, .. }) => (name, Some(path)),
         _ => return Ok(g),
     };
     g.insert(
@@ -1353,15 +1354,15 @@ fn write_repo(repo: &Path, rel: &str, text: &str) -> Result<()> {
 }
 
 /// Make the repository change of a value item; returns the files that change.
-pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
+pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
     let repo = store.repo();
     match action {
-        Action::ValueSet {
+        Request::ValueSet(kinds::ValueSet {
             name,
             target,
             value,
             ..
-        } => {
+        }) => {
             let mut v = read_all(&repo)?.remove(name).unwrap_or(Var {
                 name: name.clone(),
                 default: value.clone(),
@@ -1383,7 +1384,7 @@ pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
             write_var(&repo, &v)?;
             Ok(BTreeSet::from([file_of(name)]))
         }
-        Action::ValueUnset { name, target, .. } => {
+        Request::ValueUnset(kinds::ValueUnset { name, target, .. }) => {
             match target {
                 None => remove_var(&repo, name)?,
                 Some(t) => {
@@ -1396,13 +1397,13 @@ pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
             }
             Ok(BTreeSet::from([file_of(name)]))
         }
-        Action::ValueWire {
+        Request::ValueWire(kinds::ValueWire {
             path,
             name,
             literal,
             ..
-        } => wire_in_repo(store, path, name, literal.as_deref()),
-        Action::ValueRemove { name, secret, .. } => {
+        }) => wire_in_repo(store, path, name, literal.as_deref()),
+        Request::ValueRemove(kinds::ValueRemove { name, secret, .. }) => {
             let mut files = BTreeSet::from([file_of(name)]);
             if *secret {
                 let age = crate::secrets::file_of(name);

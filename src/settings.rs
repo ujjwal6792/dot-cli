@@ -16,7 +16,8 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::error::DwError;
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::kinds;
+use crate::pending::{FileChange, Item, Preview, Request};
 use crate::prefs::{self, Def, Place, Prefs, Problem, SETTINGS};
 use crate::store::Store;
 use crate::track::{Ctx, new_item};
@@ -391,11 +392,11 @@ pub fn plan(store: &Store, d: &'static Def, value: Option<&str>, requester: &str
         Some(v) => format!("Set {} to {v} (repository-wide)", d.key),
         None => format!("Unset {} (repository-wide)", d.key),
     };
-    let action = Action::SettingSet {
+    let action = Request::SettingSet(kinds::SettingSet {
         key: format!("{}={}", d.key, value.as_deref().unwrap_or("")),
         name: d.key.into(),
         value,
-    };
+    });
     new_item(
         store,
         requester,
@@ -407,8 +408,8 @@ pub fn plan(store: &Store, d: &'static Def, value: Option<&str>, requester: &str
 }
 
 /// What a setting item depends on: the setting's value now.
-pub fn guard(store: &Store, action: &Action) -> BTreeMap<String, String> {
-    let Action::SettingSet { name, .. } = action else {
+pub fn guard(store: &Store, action: &Request) -> BTreeMap<String, String> {
+    let Request::SettingSet(kinds::SettingSet { name, .. }) = action else {
         return BTreeMap::new();
     };
     let now = prefs::def(name)
@@ -418,8 +419,8 @@ pub fn guard(store: &Store, action: &Action) -> BTreeMap<String, String> {
 }
 
 /// Write the setting into `dotwarden.toml`; the repository paths it changes.
-pub fn exec(store: &Store, action: &Action) -> Result<BTreeSet<String>> {
-    let Action::SettingSet { name, value, .. } = action else {
+pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
+    let Request::SettingSet(kinds::SettingSet { name, value, .. }) = action else {
         unreachable!("not a setting item")
     };
     let d = find(name)?;
