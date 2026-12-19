@@ -31,15 +31,14 @@ Decisions
 - Spec §9 gained one bullet listing the change kinds (strings unchanged), so the JSON
   test compares against the spec text. Confirm this is wanted.
 
-Tests: 49 binaries, 644 passed, 0 failed after each commit (baseline 638; +6).
+Tests: 49 binaries, 645 passed, 0 failed (baseline 638; +7).
 - `classify::tests::classification_from_facts_alone` (nothing spawned): local, new, deleted,
   mode-only, staged, variant, staged+edited, incoming, conflict, staged repository file,
   assigned elsewhere, merge in progress; plus `a_merge_with_nothing_unresolved_…`.
 - `changes::tests::each_kind_is_written_as_spec_9_names_it`: all 7 strings vs spec §9.
 - `tests/remote.rs` `a_committed_line_leaves_the_rest_local_while_a_two_machine_conflict_
-  stays` (real git/chezmoi): passed first time. `merge_conflicts_resolve_continue…` now
-  also checks `dw status` after the last resolve (next step, no "Nothing tracked").
-- `tests/changes.rs` `a_staged_repository_file_finds_its_diff_by_place_as_dw_diff_does`;
+  stays` (real git/chezmoi): passed first time. `merge_conflicts_resolve_continue…` checks
+  `dw status` after the last resolve. `tests/changes.rs` `a_staged_repository_file_finds_its_diff_by_place_as_dw_diff_does`;
   `tests/tui_navigation.rs` `a_merge_with_no_conflict_left_says_so…`.
 - Existing tests changed only for the new type (`Change::home`, `changes.list`); the
   `tui_changes` restore check uses `changes.under_restore(".a")` (no `restore` kind now).
@@ -48,10 +47,11 @@ Changed messages (people only; `--json` unchanged)
 - `dw status`, merge with no conflict left: adds `dw pull --continue` to next steps.
 - TUI Changes, same case: `Merge in progress, no conflict left · Git C continues it, X
   aborts it` (was `Nothing tracked yet · t opens the file browser, Space there tracks`).
-- TUI conflict title for a stored file: `shared: ~/.a (stored form)` (was `repository
-  file home/dot_a`); its diff-pane notice and "has an incoming change" use the same name.
-- TUI diff title, folder listing, tree row (now directly in `(repository)`): a repository
-  file by `what` (was its path).
+- TUI conflict title for a stored file: `~/.a (stored form)` (was `repository file
+  home/dot_a`); its diff-pane notice and "has an incoming change" use the same name.
+- TUI diff title, folder listing, tree row (in `(repository)`): `tree::Names`, i.e. `what`
+  plus a path tail when shared (`vault (identity.age)`); review fix, as one row held all
+  files of a name (`app::tests::repository_files_of_one_name_keep_a_row_each`).
 
 Gaps
 - A HOME path that is both an ordinary Incoming/Conflict change and in a restore under

@@ -61,22 +61,72 @@ impl Node {
     }
 }
 
+/// How the TUI names each repository file: by what it is (`hide rules`), and
+/// when several share that name, with as much of the end of its path as tells
+/// them apart (`vault (identity.age)`, `vault (a/x)`).
+#[derive(Debug, Default)]
+pub struct Names(BTreeMap<String, String>);
+
+impl Names {
+    pub fn of<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Self {
+        let mut by_what: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        for c in changes {
+            if c.place == Place::Repository {
+                by_what
+                    .entry(crate::repo::what(&c.path))
+                    .or_default()
+                    .insert(&c.path);
+            }
+        }
+        let mut names = BTreeMap::new();
+        for (what, paths) in by_what {
+            if paths.len() == 1 {
+                names.extend(paths.into_iter().map(|p| (p.to_string(), what.clone())));
+                continue;
+            }
+            let tail = |p: &str, n: usize| {
+                let parts: Vec<&str> = p.split('/').collect();
+                parts[parts.len().saturating_sub(n)..].join("/")
+            };
+            for &p in &paths {
+                let own = |n: usize| paths.iter().all(|&q| q == p || tail(q, n) != tail(p, n));
+                let n = (1..).find(|&n| own(n)).expect("paths differ");
+                names.insert(p.to_string(), format!("{what} ({})", tail(p, n)));
+            }
+        }
+        Names(names)
+    }
+
+    /// A change as the TUI names it in full: its HOME path, or its repository
+    /// file's name.
+    pub fn shown(&self, c: &Change) -> String {
+        match c.place {
+            Place::Home => c.path.clone(),
+            Place::Repository => self
+                .0
+                .get(&c.path)
+                .cloned()
+                .unwrap_or_else(|| crate::repo::what(&c.path)),
+        }
+    }
+}
+
 /// Where a change sits in the tree: its folders and its name. A repository
-/// file sits in [`REPOSITORY`] itself, named by what it is.
-fn tree_place(c: &Change) -> (Vec<String>, String) {
+/// file sits in [`REPOSITORY`] itself, under its name in `names`.
+fn tree_place(c: &Change, names: &Names) -> (Vec<String>, String) {
     match c.place {
         Place::Home => {
             let mut parts: Vec<String> = c.path.split('/').map(String::from).collect();
             let file = parts.pop().unwrap_or_default();
             (parts, file)
         }
-        Place::Repository => (vec![REPOSITORY.to_string()], crate::repo::what(&c.path)),
+        Place::Repository => (vec![REPOSITORY.to_string()], names.shown(c)),
     }
 }
 
 /// [`tree_place`] as one path: `.config/nvim/init.lua`, `(repository)/hide rules`.
-pub fn tree_path(c: &Change) -> String {
-    let (mut parts, file) = tree_place(c);
+pub fn tree_path(c: &Change, names: &Names) -> String {
+    let (mut parts, file) = tree_place(c, names);
     parts.push(file);
     parts.join("/")
 }
@@ -84,10 +134,15 @@ pub fn tree_path(c: &Change) -> String {
 /// The rows, folders before files and each by name; [`REPOSITORY`] last, as
 /// dotwarden's own data is what one looks at least. Folders in `closed` hide
 /// what they hold, unless `all_open` (a filter shows every match).
-pub fn build(changes: &[&Change], closed: &BTreeSet<String>, all_open: bool) -> Vec<Row> {
+pub fn build(
+    changes: &[&Change],
+    names: &Names,
+    closed: &BTreeSet<String>,
+    all_open: bool,
+) -> Vec<Row> {
     let mut root = Node::default();
     for c in changes {
-        let (parts, file) = tree_place(c);
+        let (parts, file) = tree_place(c, names);
         let mut node = &mut root;
         for p in parts {
             node = node.dirs.entry(p).or_default();
@@ -152,8 +207,8 @@ fn walk(
 }
 
 /// Every folder path of `rows`' changes, for "close all".
-pub fn all_dirs(changes: &[&Change]) -> BTreeSet<String> {
-    build(changes, &BTreeSet::new(), true)
+pub fn all_dirs(changes: &[&Change], names: &Names) -> BTreeSet<String> {
+    build(changes, names, &BTreeSet::new(), true)
         .into_iter()
         .filter_map(|r| match r {
             Row::Dir { path, .. } => Some(path),
@@ -200,7 +255,7 @@ mod tests {
             c(".ssh/keys/work/id", State::Incoming),
         ];
         let refs: Vec<&Change> = all.iter().collect();
-        let rows = build(&refs, &BTreeSet::new(), false);
+        let rows = build(&refs, &Names::default(), &BTreeSet::new(), false);
         assert_eq!(
             shown(&rows),
             [
@@ -223,7 +278,7 @@ mod tests {
         assert_eq!(changes[0].state, State::Local);
 
         let closed = BTreeSet::from([".config/nvim".to_string()]);
-        let rows = build(&refs, &closed, false);
+        let rows = build(&refs, &Names::default(), &closed, false);
         assert_eq!(rows.len(), 7, "{:?}", shown(&rows));
         assert!(matches!(
             &rows[3],
@@ -233,7 +288,11 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(build(&refs, &closed, true).len(), 10, "a filter opens all");
-        assert_eq!(all_dirs(&refs).len(), 5);
+        assert_eq!(
+            build(&refs, &Names::default(), &closed, true).len(),
+            10,
+            "a filter opens all"
+        );
+        assert_eq!(all_dirs(&refs, &Names::default()).len(), 5);
     }
 }

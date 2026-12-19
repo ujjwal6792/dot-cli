@@ -1821,16 +1821,13 @@ fn no_change_text(app: &App) -> String {
         let mut text = format!(
             "{path}/ holds {files} changed file(s) · Space stages them · Enter opens or closes\n\n"
         );
+        let names = app.repository_names();
         for c in app
             .change_rows()
             .into_iter()
-            .filter(|c| super::tree::tree_path(c).starts_with(&below))
+            .filter(|c| super::tree::tree_path(c, &names).starts_with(&below))
         {
-            let name = match c.place {
-                crate::changes::Place::Home => c.path.clone(),
-                crate::changes::Place::Repository => crate::repo::what(&c.path),
-            };
-            text.push_str(&format!("  {}  {name}\n", change_letter(c)));
+            text.push_str(&format!("  {}  {}\n", change_letter(c), names.shown(c)));
         }
         return text;
     }
@@ -1919,14 +1916,9 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             match app.selected_row() {
                 Some(super::tree::Row::Dir { path, .. }) => format!(" {path}/ "),
-                _ => app
-                    .selected_change()
-                    .map_or(" Diff ".to_string(), |c| match c.place {
-                        crate::changes::Place::Home => format!(" {} ", c.path),
-                        crate::changes::Place::Repository => {
-                            format!(" {} ", crate::repo::what(&c.path))
-                        }
-                    }),
+                _ => app.selected_change().map_or(" Diff ".to_string(), |c| {
+                    format!(" {} ", app.repository_names().shown(&c))
+                }),
             }
         };
         let title = match app.commit_files.get(app.commit_file_selected) {

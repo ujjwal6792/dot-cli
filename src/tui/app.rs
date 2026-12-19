@@ -2169,9 +2169,19 @@ impl App {
     pub fn change_tree(&self) -> Vec<super::tree::Row> {
         super::tree::build(
             &self.change_rows(),
+            &self.repository_names(),
             &self.closed,
             !self.changes_filter.is_empty(),
         )
+    }
+
+    /// How every repository file among the changes is named on screen, decided
+    /// from all of them so a filter does not rename a row.
+    pub fn repository_names(&self) -> super::tree::Names {
+        match &self.status {
+            Load::Ready(s) => super::tree::Names::of(s.changes.all()),
+            _ => super::tree::Names::default(),
+        }
     }
 
     pub fn selected_row(&self) -> Option<super::tree::Row> {
@@ -2344,7 +2354,7 @@ impl App {
                 return true;
             }
             Act::CollapseAll => {
-                self.closed = super::tree::all_dirs(&self.change_rows());
+                self.closed = super::tree::all_dirs(&self.change_rows(), &self.repository_names());
                 self.changes_selected = 0;
             }
             Act::ExpandAll => self.closed.clear(),
@@ -4834,6 +4844,53 @@ mod tests {
             push_pending: false,
             stop: None,
         })
+    }
+
+    #[test]
+    fn repository_files_of_one_name_keep_a_row_each() {
+        let (mut a, _rx, _h) = app();
+        let mut s = status::collect(&a.store, None).unwrap();
+        let repository = |path: &str| Change {
+            path: path.into(),
+            place: Place::Repository,
+            state: State::Staged,
+            kind: changes::ChangeKind::Modified,
+        };
+        let paths = [
+            "hide",
+            "home/.dotwarden/vault/files/a/x",
+            "home/.dotwarden/vault/files/b/x",
+            "home/.dotwarden/vault/identity.age",
+        ];
+        s.changes.list = paths.iter().map(|p| repository(p)).collect();
+        a.status = Load::Ready(s);
+        let mut shown = Vec::new();
+        for (at, row) in a.change_tree().into_iter().enumerate() {
+            if let super::super::tree::Row::File { name, .. } = row {
+                a.changes_selected = at;
+                shown.push((name, a.selected_change().unwrap().path));
+            }
+        }
+        assert_eq!(
+            shown,
+            [
+                ("hide rules".to_string(), paths[0].to_string()),
+                ("vault (a/x)".into(), paths[1].into()),
+                ("vault (b/x)".into(), paths[2].into()),
+                ("vault (identity.age)".into(), paths[3].into()),
+            ]
+        );
+        // A filter does not rename a row.
+        a.changes_filter = "a/x".into();
+        let names: Vec<String> = a
+            .change_tree()
+            .into_iter()
+            .filter_map(|r| match r {
+                super::super::tree::Row::File { name, .. } => Some(name),
+                super::super::tree::Row::Dir { .. } => None,
+            })
+            .collect();
+        assert_eq!(names, ["vault (a/x)"]);
     }
 
     /// Put the app where `scope`'s table takes the keys.
