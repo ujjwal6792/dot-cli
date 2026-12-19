@@ -200,6 +200,7 @@ Agreed order after T13. Each milestone ends with the full suite green.
    checkout, in that order; T37 beside them in the second worktree from T32 on.
    The owner merges each after its report. The counts in these tickets come from
    the audit; a ticket's first step recounts its own and reports any difference.
+   T39 follows T38 (owner, 2026-12-20).
 7. **Release**: T15 (tags `v1.0.0-rc.1`).
 8. **After rc.1**: T20b. After v1.0.0: the desktop app (ADR 0010).
 
@@ -844,6 +845,32 @@ Acceptance: a TUI test per operation that ends in the same state as its CLI
 command; each appears in its footer and in `?`.
 
 Blocked by T36.
+
+## T39: The TUI's background, solid or see-through (owner, 2026-12-20)
+
+Spec §12. The TUI paints no background, so the terminal's own shows through
+whatever the theme: `light` on a dark terminal reads badly.
+
+- A preference `theme.background = "theme" | "terminal"`, stored as
+  `[theme] background` beside `[theme] name` and `[theme.colors]`. `terminal` is
+  the default and keeps today's look. `theme` fills the whole screen, dialogs
+  and the diff pane included, with the theme's background colour.
+- Each palette gains a `background` role, which `[theme.colors]` may override.
+  `dark` and `light` get colours that suit their others; the first commit
+  proposes them for the owner's review. `terminal` has no colour of its own, so
+  with that theme both values look the same and Settings says so.
+- `dw settings list/get/set/unset` know the key; the TUI Settings screen switches
+  it and the next draw shows it, with no restart.
+- delta's diffs keep following the theme's light/dark; on a solid background no
+  stripe of the terminal's colour shows between or after styled spans.
+- Spec §12's Themes bullet names the key and the role.
+
+Acceptance: a TUI test that draws on a test backend with each value and checks
+every cell's background, a dialog and the diff pane included; a test that the
+Settings switch changes the next draw; `dw settings set theme.background theme`
+then `get` round trips.
+
+Blocked by T38.
 
 ## T15: Distribution and multi-machine acceptance
 
