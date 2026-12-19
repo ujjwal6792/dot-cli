@@ -52,7 +52,7 @@ impl Saved {
     /// Save what `scope` covers. Reads only; the caller holds the lock.
     pub fn take(store: &Store, scope: Scope) -> Result<Saved> {
         let repo = if scope.repo() {
-            Some((head(store), index_tree(store)?))
+            Some((head(store)?, index_tree(store)?))
         } else {
             None
         };
@@ -96,9 +96,12 @@ impl Saved {
         let Some((saved_head, tree)) = &self.repo else {
             return;
         };
-        if head(store) != *saved_head {
-            let moved = match saved_head {
-                Some(h) => git_literal(
+        // A HEAD that cannot be read now is never taken for "no commit": with
+        // a saved commit the reset runs anyway; without one nothing is deleted.
+        let current = head(store);
+        if current.as_ref().ok() != Some(saved_head) {
+            let moved = match (saved_head, current) {
+                (Some(h), _) => git_literal(
                     store,
                     &[
                         "reset".as_ref(),
@@ -107,10 +110,11 @@ impl Saved {
                         OsStr::new(h),
                     ],
                 ),
-                None => git_literal(
+                (None, Ok(_)) => git_literal(
                     store,
                     &["update-ref".as_ref(), "-d".as_ref(), "HEAD".as_ref()],
                 ),
+                (None, Err(e)) => Err(e),
             };
             if let Err(error) = moved {
                 failures.push(Failure {
@@ -186,18 +190,17 @@ fn list(failures: &[Failure]) -> String {
         .join("; ")
 }
 
-fn head(store: &Store) -> Option<String> {
-    git_literal(
-        store,
-        &[
-            "rev-parse".as_ref(),
-            "--verify".as_ref(),
-            "--quiet".as_ref(),
-            "HEAD".as_ref(),
-        ],
-    )
-    .ok()
-    .map(|o| o.stdout.trim().to_string())
+/// The commit HEAD names; `None` only when git answers that there is none
+/// (exit 1, no output). Any other failure is an error.
+fn head(store: &Store) -> Result<Option<String>> {
+    let mut cmd = store.git_command(&store.repo());
+    cmd.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let out = crate::exec::run(cmd, None)?;
+    match out.status.code() {
+        Some(0) => Ok(Some(out.stdout.trim().to_string())),
+        Some(1) if out.stdout.trim().is_empty() && out.stderr.trim().is_empty() => Ok(None),
+        _ => anyhow::bail!("reading HEAD failed: {}", out.stderr.trim()),
+    }
 }
 
 /// The tree the index holds now.

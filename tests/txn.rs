@@ -76,6 +76,28 @@ fn a_failing_change_puts_index_head_and_state_back_exactly() {
 }
 
 #[test]
+fn a_head_that_cannot_be_read_is_not_taken_for_no_commit() {
+    let t = base();
+    let store = t.store();
+    let lock = store.lock().unwrap();
+    let branch = t.git(&repo(&t), &["symbolic-ref", "HEAD"]);
+    let before = point(&t);
+    t.git(&repo(&t), &["pack-refs", "--all"]);
+    let packed = repo(&t).join(".git/packed-refs");
+    fs::set_permissions(&packed, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = Txn::already_clean(&store, &lock, Scope::Repo).map(|txn| {
+        txn.run(|| -> anyhow::Result<()> {
+            fs::set_permissions(&packed, fs::Permissions::from_mode(0o644)).unwrap();
+            Err(anyhow!("boom"))
+        })
+    });
+    fs::set_permissions(&packed, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(r.is_err(), "the transaction began: {r:?}");
+    assert_eq!(t.git(&repo(&t), &["rev-parse", &branch]), before.1);
+    assert_eq!(point(&t), before);
+}
+
+#[test]
 fn a_failing_index_put_back_still_restores_the_state_and_keeps_the_first_error() {
     let t = base();
     let store = t.store();
