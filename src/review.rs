@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use crate::engine::{self, Entry, not_applied};
 use crate::error::Kind;
@@ -15,41 +15,13 @@ use crate::guard::stale_reason;
 use crate::kinds;
 use crate::lock::Lock;
 use crate::pending::{self, Item, Request};
-use crate::repo::DATA_FILE;
 use crate::source;
-use crate::staging::{ensure_repo_clean, verify_and_stage};
+use crate::staging::ensure_repo_clean;
 use crate::store::Store;
 use crate::track::Ctx;
 use crate::txn::{Scope, Txn};
 
 pub use crate::engine::{ItemResult, Outcome};
-
-fn exec_item(store: &Store, item: &Item) -> Result<Vec<String>> {
-    match &item.request {
-        Request::Discard(_)
-        | Request::StashDrop(_)
-        | Request::BranchDelete(_)
-        | Request::Resolve(_)
-        | Request::RemoteAdd(_)
-        | Request::RemoteRemove(_)
-        | Request::Push(_) => {
-            unreachable!("run by apply_items")
-        }
-        Request::Assign(_)
-        | Request::MachineAdd(_)
-        | Request::MachineRename(_)
-        | Request::MachineRetire(_) => {
-            let expected = crate::machines::exec(store, &item.request)?;
-            let staged = verify_and_stage(store, &expected, &[DATA_FILE])?;
-            crate::machines::finish(store, &item.request)?;
-            Ok(staged)
-        }
-        _ => bail!(
-            "{} items are carried out by the engine",
-            item.request.kind_name()
-        ),
-    }
-}
 
 /// Apply `items` in order, each all-or-nothing. A stale item is skipped and a
 /// failed one is put back (repository and chezmoi state); the others still
@@ -130,7 +102,10 @@ pub(crate) fn apply_old(
                 crate::remote::exec_action(store, &item.request)
                     .map(|note| (Vec::new(), Some(note)))
             }
-            _ => exec_item(store, item).map(|staged| (staged, None)),
+            _ => Err(anyhow::anyhow!(
+                "{} items are carried out by the engine",
+                item.request.kind_name()
+            )),
         });
         match outcome {
             Ok((staged, note)) => {

@@ -75,3 +75,32 @@ impl Step for VariantRemove {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_variant_turns_the_template_back_into_a_plain_file() {
+        let (_home, store) = crate::kinds::sandbox();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = VariantRemove {
+            path: ".a".into(),
+            target: "platform:darwin".into(),
+            file: ".a.darwin".into(),
+            last: true,
+            source: "home/dot_a.tmpl".into(),
+        };
+        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let files: Vec<(&str, &str)> = plan
+            .change
+            .files
+            .iter()
+            .map(|f| (f.action.as_str(), f.source.as_str()))
+            .collect();
+        assert_eq!(files[0], ("remove", "home/dot_a.tmpl"));
+        assert_eq!(files[2], ("add", "home/dot_a"));
+        assert_eq!(plan.said.data, ["remove variant platform:darwin of ~/.a"]);
+        assert!(plan.guard.repo.contains_key("tracked:.a"));
+    }
+}

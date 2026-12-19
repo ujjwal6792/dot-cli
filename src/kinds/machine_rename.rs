@@ -1,4 +1,15 @@
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::lock::Lock;
+use crate::machines;
+use crate::pending::Guard;
+use crate::plan::{Change, Done, Plan, Step};
+use crate::repo::DATA_FILE;
+use crate::store::Store;
+use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -31,5 +42,53 @@ impl Kind for MachineRename {
 
     fn alone(&self) -> bool {
         true
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+        Ok(Some(Plan {
+            change: Change::default(),
+            guard: Guard {
+                repo: machines::guard(store, &[&self.old, &self.new], true)?,
+                ..Guard::default()
+            },
+            said: machines::rename_words(store, &self.old, &self.new)?,
+            step: Some(Arc::new(self.clone())),
+        }))
+    }
+}
+
+impl Step for MachineRename {
+    fn run(&self, store: &Store, _lock: &Lock, _requester: &str) -> Result<Done> {
+        Ok(Done {
+            expected: Some(machines::rename(store, &self.old, &self.new)?),
+            optional: vec![DATA_FILE],
+            ..Done::default()
+        })
+    }
+
+    /// When the renamed machine is this one, its registration follows.
+    fn after(&self, store: &Store) -> Result<()> {
+        machines::finish_rename(store, &self.old, &self.new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rename_guards_both_names_and_the_data_file() {
+        let (_home, store) = crate::kinds::sandbox();
+        machines::add(&store, &crate::kinds::machine_add::laptop()).unwrap();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = MachineRename {
+            old: "laptop".into(),
+            new: "work".into(),
+        };
+        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        assert_eq!(plan.said.data, ["machine registry: laptop → work"]);
+        let keys: Vec<&str> = plan.guard.repo.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["data:file", "registry:laptop", "registry:work"]);
+        assert_ne!(plan.guard.repo["registry:laptop"], "-");
     }
 }

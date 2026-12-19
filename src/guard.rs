@@ -169,12 +169,6 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
                 crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
             );
         }
-        Request::Assign(_)
-        | Request::MachineAdd(_)
-        | Request::MachineRename(_)
-        | Request::MachineRetire(_) => {
-            g.repo.extend(crate::machines::guard(store, action)?);
-        }
         _ => anyhow::bail!("{} items guard through their plan", action.kind_name()),
     }
     Ok(g)

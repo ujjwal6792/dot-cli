@@ -15,10 +15,11 @@ use crate::assign::{self, Assignment, Assignments, Known, Side};
 use crate::error::DwError;
 use crate::kinds;
 use crate::machine::{self, Machine};
-use crate::pending::{AssignChange, Item as Pending, Preview, Request};
+use crate::pending::{AssignChange, Item as Pending, Request};
+use crate::plan::Said;
 use crate::repo::{self, DATA_FILE, MACHINES_DIR};
 use crate::store::Store;
-use crate::track::{Ctx, HomePath, new_item_old, refuse};
+use crate::track::{Ctx, HomePath, new_item, refuse};
 
 fn registry_file(name: &str) -> String {
     format!("{MACHINES_DIR}/{name}.toml")
@@ -97,7 +98,6 @@ pub fn plan_assign(
         }
     }
     let before = assign::read_assignments(&repo)?;
-    let mut after = before.clone();
     let mut changes: Vec<AssignChange> = Vec::new();
     let mut errors = Vec::new();
     for hp in paths {
@@ -128,11 +128,6 @@ pub fn plan_assign(
         if new == cur {
             continue;
         }
-        if new.is_empty() {
-            after.remove(rel);
-        } else {
-            after.insert(rel.clone(), new.clone());
-        }
         changes.push(AssignChange {
             path: rel.clone(),
             include: new.include,
@@ -148,23 +143,60 @@ pub fn plan_assign(
         ));
     }
     let changed: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
-    let data: Vec<String> = changes
+    let shown = if changed.len() == 1 {
+        tilde(&changed[0])
+    } else {
+        format!("{} paths", changed.len())
+    };
+    let summary = format!("Assign {shown} ({})", describe_edits(edits, clear));
+    let key = changes
         .iter()
         .map(|c| {
-            let was = before.get(&c.path).cloned().unwrap_or_default();
-            let now = Assignment {
+            let a = Assignment {
                 include: c.include.clone(),
                 exclude: c.exclude.clone(),
             };
-            format!(
-                "{}: {} → {}",
-                tilde(&c.path),
-                was.describe(),
-                now.describe()
-            )
+            format!("{}={}", c.path, a.fingerprint())
         })
-        .collect();
-    for c in &changes {
+        .collect::<Vec<_>>()
+        .join("\n");
+    new_item(
+        store,
+        requester,
+        Request::Assign(kinds::Assign { key, changes }),
+        summary,
+        notes,
+        ctx,
+    )
+}
+
+/// What the assignment `r` changes, as a preview lists it.
+pub fn assign_words(store: &Store, ctx: &Ctx, r: &kinds::Assign) -> Result<Said> {
+    let repo = store.repo();
+    let registry = repo::read_registry(&repo)?;
+    let before = assign::read_assignments(&repo)?;
+    let mut after = before.clone();
+    let mut data = Vec::new();
+    let mut notes = Vec::new();
+    for c in &r.changes {
+        let now = Assignment {
+            include: c.include.clone(),
+            exclude: c.exclude.clone(),
+        };
+        let was = before.get(&c.path).cloned().unwrap_or_default();
+        data.push(format!(
+            "{}: {} → {}",
+            tilde(&c.path),
+            was.describe(),
+            now.describe()
+        ));
+        if now.is_empty() {
+            after.remove(&c.path);
+        } else {
+            after.insert(c.path.clone(), now);
+        }
+    }
+    for c in &r.changes {
         let mut up = c.path.as_str();
         while let Some((parent, _)) = up.rsplit_once('/') {
             if before.contains_key(parent) {
@@ -184,37 +216,12 @@ pub fn plan_assign(
             ));
         }
     }
-    let preview = Preview {
+    let changed: Vec<String> = r.changes.iter().map(|c| c.path.clone()).collect();
+    Ok(Said {
         data,
         notes,
         effects: assign::effects(&ctx.tracked, &registry, &before, &after, &changed),
-        ..Preview::default()
-    };
-    let shown = if changed.len() == 1 {
-        tilde(&changed[0])
-    } else {
-        format!("{} paths", changed.len())
-    };
-    let summary = format!("Assign {shown} ({})", describe_edits(edits, clear));
-    let key = changes
-        .iter()
-        .map(|c| {
-            let a = Assignment {
-                include: c.include.clone(),
-                exclude: c.exclude.clone(),
-            };
-            format!("{}={}", c.path, a.fingerprint())
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    new_item_old(
-        store,
-        requester,
-        Request::Assign(kinds::Assign { key, changes }),
-        summary,
-        preview,
-        ctx,
-    )
+    })
 }
 
 // ---- add, rename, retire -------------------------------------------------
@@ -248,7 +255,20 @@ pub fn plan_add(store: &Store, ctx: &Ctx, machine: Machine, requester: &str) -> 
             machine.name
         )));
     }
-    let preview = Preview {
+    let summary = format!("Register machine {}", machine.name);
+    new_item(
+        store,
+        requester,
+        Request::MachineAdd(kinds::MachineAdd { machine }),
+        summary,
+        Vec::new(),
+        ctx,
+    )
+}
+
+/// What registering `machine` changes, as a preview lists it.
+pub fn add_words(machine: &Machine) -> Said {
+    Said {
         data: vec![format!(
             "register {} ({}/{}, families: {})",
             machine.name,
@@ -261,17 +281,8 @@ pub fn plan_add(store: &Store, ctx: &Ctx, machine: Machine, requester: &str) -> 
             }
         )],
         notes: vec!["recorded in the machine registry".to_string()],
-        ..Preview::default()
-    };
-    let summary = format!("Register machine {}", machine.name);
-    new_item_old(
-        store,
-        requester,
-        Request::MachineAdd(kinds::MachineAdd { machine }),
-        summary,
-        preview,
-        ctx,
-    )
+        ..Said::default()
+    }
 }
 
 /// Replace the string `machine:<old>` (and keys of that name) everywhere in
@@ -381,6 +392,27 @@ pub fn plan_rename(
     }
     let mut doc = data_doc(store)?;
     let refs = rename_refs(&mut doc, old, new);
+    let summary = format!(
+        "Rename machine {old} to {new} ({} reference(s))",
+        refs.len()
+    );
+    new_item(
+        store,
+        requester,
+        Request::MachineRename(kinds::MachineRename {
+            old: old.into(),
+            new: new.into(),
+        }),
+        summary,
+        Vec::new(),
+        ctx,
+    )
+}
+
+/// What renaming the machine `old` to `new` changes, as a preview lists it.
+pub fn rename_words(store: &Store, old: &str, new: &str) -> Result<Said> {
+    let mut doc = data_doc(store).unwrap_or_default();
+    let refs = rename_refs(&mut doc, old, new);
     let mut data = vec![format!("machine registry: {old} → {new}")];
     data.extend(
         refs.iter()
@@ -393,26 +425,11 @@ pub fn plan_rename(
             "the computer registered as {old} no longer finds itself in the registry after it pulls; it must be registered again under {new}"
         )
     };
-    let preview = Preview {
+    Ok(Said {
         data,
         notes: vec![note],
-        ..Preview::default()
-    };
-    let summary = format!(
-        "Rename machine {old} to {new} ({} reference(s))",
-        refs.len()
-    );
-    new_item_old(
-        store,
-        requester,
-        Request::MachineRename(kinds::MachineRename {
-            old: old.into(),
-            new: new.into(),
-        }),
-        summary,
-        preview,
-        ctx,
-    )
+        ..Said::default()
+    })
 }
 
 /// The assignments with `machine:<name>` taken out of every list, except that
@@ -447,6 +464,26 @@ pub fn plan_retire(store: &Store, ctx: &Ctx, name: &str, requester: &str) -> Res
             "{name:?} is this machine; retire it from another machine"
         )));
     }
+    let before = assign::read_assignments(&store.repo())?;
+    let target = format!("machine:{name}");
+    let touched = before
+        .values()
+        .filter(|a| a.include.contains(&target) || a.exclude.contains(&target))
+        .count();
+    let summary = format!("Retire machine {name} ({touched} assignment(s) change)");
+    new_item(
+        store,
+        requester,
+        Request::MachineRetire(kinds::MachineRetire { name: name.into() }),
+        summary,
+        Vec::new(),
+        ctx,
+    )
+}
+
+/// What retiring the machine `name` changes, as a preview lists it.
+pub fn retire_words(store: &Store, ctx: &Ctx, name: &str) -> Result<Said> {
+    let registry = repo::read_registry(&store.repo())?;
     let before = assign::read_assignments(&store.repo())?;
     let after = without_machine(&before, name);
     let target = format!("machine:{name}");
@@ -485,7 +522,7 @@ pub fn plan_retire(store: &Store, ctx: &Ctx, name: &str, requester: &str) -> Res
     data.push(format!(
         "machine registry: {name} is marked retired and kept"
     ));
-    let mut doc = data_doc(store)?;
+    let mut doc = data_doc(store).unwrap_or_default();
     let notes = rename_refs(&mut doc, name, name)
         .into_iter()
         .filter(|r| !r.contains("assignments / "))
@@ -506,24 +543,11 @@ pub fn plan_retire(store: &Store, ctx: &Ctx, name: &str, requester: &str) -> Res
         .filter(|m| m.name != name)
         .cloned()
         .collect();
-    let preview = Preview {
+    Ok(Said {
         data,
         notes,
         effects: assign::effects(&ctx.tracked, &active, &before, &after, &touched),
-        ..Preview::default()
-    };
-    let summary = format!(
-        "Retire machine {name} ({} assignment(s) change)",
-        touched.len()
-    );
-    new_item_old(
-        store,
-        requester,
-        Request::MachineRetire(kinds::MachineRetire { name: name.into() }),
-        summary,
-        preview,
-        ctx,
-    )
+    })
 }
 
 // ---- guards and execution -------------------------------------------------
@@ -552,103 +576,105 @@ fn data_hash(store: &Store) -> String {
         .collect()
 }
 
-/// The guard entries (repository side) of the machine and assignment actions.
-pub fn guard(store: &Store, action: &Request) -> Result<BTreeMap<String, String>> {
-    let repo = store.repo();
-    let registry = repo::read_registry(&repo)?;
-    let mut g = BTreeMap::new();
-    let reg = |name: &str, g: &mut BTreeMap<String, String>| {
-        g.insert(format!("registry:{name}"), registry_state(&registry, name));
-    };
-    match action {
-        Request::Assign(kinds::Assign { changes, .. }) => {
-            let now = assign::read_assignments(&repo)?;
-            for c in changes {
-                g.insert(
-                    format!("assigned:{}", c.path),
-                    now.get(&c.path).map_or("-".into(), Assignment::fingerprint),
-                );
-                for t in c.include.iter().chain(&c.exclude) {
-                    if let Some(m) = t.strip_prefix("machine:") {
-                        reg(m, &mut g);
-                    }
-                }
-            }
-        }
-        Request::MachineAdd(kinds::MachineAdd { machine }) => reg(&machine.name, &mut g),
-        Request::MachineRename(kinds::MachineRename { old, new }) => {
-            reg(old, &mut g);
-            reg(new, &mut g);
-            g.insert("data:file".into(), data_hash(store));
-        }
-        Request::MachineRetire(kinds::MachineRetire { name }) => {
-            reg(name, &mut g);
-            g.insert("data:file".into(), data_hash(store));
-        }
-        _ => {}
+/// The guard entries of the registry entries of `names`, and of the data file
+/// when `data`.
+pub fn guard(store: &Store, names: &[&str], data: bool) -> Result<BTreeMap<String, String>> {
+    let registry = repo::read_registry(&store.repo())?;
+    let mut g: BTreeMap<String, String> = names
+        .iter()
+        .map(|n| (format!("registry:{n}"), registry_state(&registry, n)))
+        .collect();
+    if data {
+        g.insert("data:file".into(), data_hash(store));
     }
     Ok(g)
 }
 
-/// Make the repository change of a machine or assignment action. Returns the
-/// repository files that must change (the data file may also).
-pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
+/// The guard entries of the assignment `r`: each path's assignment and the
+/// registry entries of the machines it names.
+pub fn assign_guard(store: &Store, r: &kinds::Assign) -> Result<BTreeMap<String, String>> {
+    let now = assign::read_assignments(&store.repo())?;
+    let mut names = Vec::new();
+    let mut g = BTreeMap::new();
+    for c in &r.changes {
+        g.insert(
+            format!("assigned:{}", c.path),
+            now.get(&c.path).map_or("-".into(), Assignment::fingerprint),
+        );
+        names.extend(
+            c.include
+                .iter()
+                .chain(&c.exclude)
+                .filter_map(|t| t.strip_prefix("machine:")),
+        );
+    }
+    g.extend(guard(store, &names, false)?);
+    Ok(g)
+}
+
+/// Write the assignments of `r`; returns the files changed.
+pub fn assign(store: &Store, r: &kinds::Assign) -> Result<BTreeSet<String>> {
+    let repo = store.repo();
+    for c in &r.changes {
+        assign::set_assignment(&repo, &c.path, &c.include, &c.exclude)?;
+    }
+    Ok(BTreeSet::from([DATA_FILE.to_string()]))
+}
+
+/// Register `machine`; returns the files changed.
+pub fn add(store: &Store, machine: &Machine) -> Result<BTreeSet<String>> {
     let repo = store.repo();
     let mut registry = repo::read_registry(&repo)?;
-    match action {
-        Request::Assign(kinds::Assign { changes, .. }) => {
-            for c in changes {
-                assign::set_assignment(&repo, &c.path, &c.include, &c.exclude)?;
-            }
-            Ok(BTreeSet::from([DATA_FILE.to_string()]))
+    registry.push(machine.clone());
+    repo::write_registry(&repo, &registry)?;
+    Ok(BTreeSet::from([registry_file(&machine.name)]))
+}
+
+/// Rename the machine `old` to `new` in the registry, the data file and the
+/// overrides; returns the files changed (the data file may also).
+pub fn rename(store: &Store, old: &str, new: &str) -> Result<BTreeSet<String>> {
+    let repo = store.repo();
+    let mut registry = repo::read_registry(&repo)?;
+    let m = registry
+        .iter_mut()
+        .find(|m| m.name == old)
+        .with_context(|| format!("machine {old:?} is no longer in the registry"))?;
+    m.name = new.to_string();
+    repo::write_registry(&repo, &registry)?;
+    repo::edit_data(&repo, |doc| {
+        rename_refs(doc, old, new);
+        Ok(())
+    })?;
+    let mut files = crate::values::rename_machine(&repo, old, new)?;
+    files.extend([registry_file(old), registry_file(new)]);
+    Ok(files)
+}
+
+/// Mark the machine `name` retired and take it out of the assignments;
+/// returns the files changed (the data file may also).
+pub fn retire(store: &Store, name: &str) -> Result<BTreeSet<String>> {
+    let repo = store.repo();
+    let mut registry = repo::read_registry(&repo)?;
+    let m = registry
+        .iter_mut()
+        .find(|m| m.name == name)
+        .with_context(|| format!("machine {name:?} is no longer in the registry"))?;
+    m.retired = true;
+    repo::write_registry(&repo, &registry)?;
+    let before = assign::read_assignments(&repo)?;
+    let after = without_machine(&before, name);
+    for (p, b) in &before {
+        if after.get(p) != Some(b) {
+            let a = after.get(p).cloned().unwrap_or_default();
+            assign::set_assignment(&repo, p, &a.include, &a.exclude)?;
         }
-        Request::MachineAdd(kinds::MachineAdd { machine }) => {
-            registry.push(machine.clone());
-            repo::write_registry(&repo, &registry)?;
-            Ok(BTreeSet::from([registry_file(&machine.name)]))
-        }
-        Request::MachineRename(kinds::MachineRename { old, new }) => {
-            let m = registry
-                .iter_mut()
-                .find(|m| m.name == *old)
-                .with_context(|| format!("machine {old:?} is no longer in the registry"))?;
-            m.name = new.clone();
-            repo::write_registry(&repo, &registry)?;
-            let (from, to) = (old.clone(), new.clone());
-            repo::edit_data(&repo, |doc| {
-                rename_refs(doc, &from, &to);
-                Ok(())
-            })?;
-            let mut files = crate::values::rename_machine(&repo, old, new)?;
-            files.extend([registry_file(old), registry_file(new)]);
-            Ok(files)
-        }
-        Request::MachineRetire(kinds::MachineRetire { name }) => {
-            let m = registry
-                .iter_mut()
-                .find(|m| m.name == *name)
-                .with_context(|| format!("machine {name:?} is no longer in the registry"))?;
-            m.retired = true;
-            repo::write_registry(&repo, &registry)?;
-            let before = assign::read_assignments(&repo)?;
-            let after = without_machine(&before, name);
-            for (p, b) in &before {
-                if after.get(p) != Some(b) {
-                    let a = after.get(p).cloned().unwrap_or_default();
-                    assign::set_assignment(&repo, p, &a.include, &a.exclude)?;
-                }
-            }
-            Ok(BTreeSet::from([registry_file(name)]))
-        }
-        _ => unreachable!("not a machine action"),
     }
+    Ok(BTreeSet::from([registry_file(name)]))
 }
 
 /// After the change is staged: a renamed machine that is this one follows.
-pub fn finish(store: &Store, action: &Request) -> Result<()> {
-    if let Request::MachineRename(kinds::MachineRename { old, new }) = action
-        && store.local_machine_name()?.as_deref() == Some(old.as_str())
-    {
+pub fn finish_rename(store: &Store, old: &str, new: &str) -> Result<()> {
+    if store.local_machine_name()?.as_deref() == Some(old) {
         store.write_local_machine(new)?;
         store.write_chezmoi_config(new)?;
     }

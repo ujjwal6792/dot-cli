@@ -1,4 +1,15 @@
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::lock::Lock;
+use crate::machines;
+use crate::pending::Guard;
+use crate::plan::{Change, Done, Plan, Step};
+use crate::repo::DATA_FILE;
+use crate::store::Store;
+use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -32,5 +43,48 @@ impl Kind for MachineRetire {
 
     fn alone(&self) -> bool {
         true
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+        Ok(Some(Plan {
+            change: Change::default(),
+            guard: Guard {
+                repo: machines::guard(store, &[&self.name], true)?,
+                ..Guard::default()
+            },
+            said: machines::retire_words(store, ctx, &self.name)?,
+            step: Some(Arc::new(self.clone())),
+        }))
+    }
+}
+
+impl Step for MachineRetire {
+    fn run(&self, store: &Store, _lock: &Lock, _requester: &str) -> Result<Done> {
+        Ok(Done {
+            expected: Some(machines::retire(store, &self.name)?),
+            optional: vec![DATA_FILE],
+            ..Done::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retired_machine_is_kept_in_the_registry() {
+        let (_home, store) = crate::kinds::sandbox();
+        machines::add(&store, &crate::kinds::machine_add::laptop()).unwrap();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = MachineRetire {
+            name: "laptop".into(),
+        };
+        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        assert_eq!(
+            plan.said.data,
+            ["machine registry: laptop is marked retired and kept"]
+        );
+        assert!(plan.guard.repo.contains_key("data:file"));
     }
 }

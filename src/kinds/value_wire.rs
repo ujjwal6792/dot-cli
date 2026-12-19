@@ -97,3 +97,25 @@ impl Step for ValueWire {
         crate::detect::prune(store)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wire_that_can_no_longer_be_made_still_guards_the_file() {
+        let (_home, store) = crate::kinds::sandbox();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = ValueWire {
+            key: ".a@EDITOR".into(),
+            path: ".a".into(),
+            name: "EDITOR".into(),
+            literal: None,
+        };
+        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        assert!(plan.change.files.is_empty());
+        assert!(plan.said.notes.is_empty());
+        assert_eq!(plan.guard.repo["value:EDITOR"], "-");
+        assert!(plan.step.is_some());
+    }
+}
