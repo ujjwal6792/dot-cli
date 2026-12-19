@@ -207,16 +207,17 @@ fn apply_run(
                 None => bail!("{} items cannot share a transaction yet", entry.kind.name()),
             }
         }
-        if live.len() >= 2 && !clash(store, live.iter().map(|(_, p)| &p.change))? {
-            let parts: Vec<(&Change, &Preview)> = live
-                .iter()
-                .map(|(n, p)| (&p.change, run[*n].preview))
-                .collect();
-            let txn = Txn::already_clean(store, lock, scope(parts.iter().map(|(c, _)| *c)))?;
-            match txn.run(|| carry_out(store, &ctx, &parts)) {
-                Ok(staged) => {
-                    for ((n, plan), staged) in live.iter().zip(staged) {
-                        slots[*n] = Some(applied(&run[*n], &plan.change, staged, &mut tracked_now));
+        if live.len() >= 2
+            && live.iter().all(|(_, p)| p.step.is_none())
+            && !clash(store, live.iter().map(|(_, p)| &p.change))?
+        {
+            let parts: Vec<(&Plan, &Preview)> =
+                live.iter().map(|(n, p)| (p, run[*n].preview)).collect();
+            let txn = Txn::already_clean(store, lock, scope(parts.iter().map(|(p, _)| *p)))?;
+            match txn.run(|| carry_out(store, lock, &ctx, &parts, run[0].requester)) {
+                Ok(done) => {
+                    for ((n, plan), done) in live.iter().zip(done) {
+                        slots[*n] = Some(applied(&run[*n], &plan.change, done, &mut tracked_now));
                     }
                 }
                 Err(e) if e.restored() => {}
@@ -245,13 +246,13 @@ fn apply_run(
         slots[n] = Some(match entry.plan(store, &ctx)? {
             Some((_, Some(reason))) => entry.result(Outcome::Stale, Some(reason), vec![]),
             Some((plan, None)) => {
-                let parts = [(&plan.change, entry.preview)];
-                let txn = Txn::already_clean(store, lock, scope([&plan.change]))?;
-                match txn.run(|| carry_out(store, &ctx, &parts)) {
-                    Ok(mut staged) => applied(
+                let parts = [(&plan, entry.preview)];
+                let txn = Txn::already_clean(store, lock, scope([&plan]))?;
+                match txn.run(|| carry_out(store, lock, &ctx, &parts, entry.requester)) {
+                    Ok(mut done) => applied(
                         entry,
                         &plan.change,
-                        staged.pop().unwrap_or_default(),
+                        done.pop().unwrap_or_default(),
                         &mut tracked_now,
                     ),
                     Err(e) => {
@@ -283,7 +284,7 @@ fn apply_run(
 fn applied(
     entry: &Entry,
     change: &Change,
-    staged: Vec<String>,
+    (staged, note): (Vec<String>, Option<String>),
     tracked_now: &mut Vec<String>,
 ) -> ItemResult {
     tracked_now.extend(
@@ -293,13 +294,15 @@ fn applied(
             .filter(|f| !f.symlink)
             .map(|f| f.path.clone()),
     );
-    let mut r = entry.result(Outcome::Applied, None, staged);
+    let mut r = entry.result(Outcome::Applied, note, staged);
     r.forgotten = change.remove.clone();
     r
 }
 
-fn scope<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Scope {
-    if changes.into_iter().any(Change::writes_state) {
+fn scope<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Scope {
+    let writes_state =
+        |p: &Plan| p.change.writes_state() || p.step.as_ref().is_some_and(|s| s.writes_state());
+    if plans.into_iter().any(writes_state) {
         Scope::RepoAndState
     } else {
         Scope::Repo
@@ -311,11 +314,18 @@ fn expected_sources(preview: &Preview) -> BTreeSet<String> {
     preview.files.iter().map(|f| f.source.clone()).collect()
 }
 
-/// Carry out `parts` (each a change with the preview it was shown in) as one
-/// change: one chezmoi `add` run, one write of the data file and one `git
-/// add`. Returns the repository paths staged for each part. Any error leaves a
-/// partial state for the caller to put back.
-fn carry_out(store: &Store, ctx: &Ctx, parts: &[(&Change, &Preview)]) -> Result<Vec<Vec<String>>> {
+/// Carry out `parts` (each a plan with the preview it was shown in) as one
+/// change: one chezmoi `add` run, one write of the data file, the kinds' own
+/// steps and one `git add`. Returns the repository paths staged and the note
+/// for each part. Any error leaves a partial state for the caller to put back.
+fn carry_out(
+    store: &Store,
+    lock: &Lock,
+    ctx: &Ctx,
+    plans: &[(&Plan, &Preview)],
+    requester: &str,
+) -> Result<Vec<(Vec<String>, Option<String>)>> {
+    let parts: Vec<(&Change, &Preview)> = plans.iter().map(|(p, v)| (&p.change, *v)).collect();
     let repo = store.repo();
     let home = &store.dirs.home;
     let mut rels: BTreeSet<&str> = BTreeSet::new();
@@ -371,7 +381,7 @@ fn carry_out(store: &Store, ctx: &Ctx, parts: &[(&Change, &Preview)]) -> Result<
     let mut folders = source::read_folders(&repo)?;
     let before = folders.clone();
     let root = repo.join(source::source_root(&repo));
-    for (change, _) in parts {
+    for (change, _) in &parts {
         folders.extend(change.record_folders.iter().cloned());
         for f in &change.forget_folders {
             folders.remove(f);
@@ -419,15 +429,36 @@ fn carry_out(store: &Store, ctx: &Ctx, parts: &[(&Change, &Preview)]) -> Result<
         })?;
     }
 
-    let mut want: BTreeSet<String> = expected.iter().flatten().cloned().collect();
-    if parts.iter().any(|(c, _)| c.writes_rules()) {
-        want.insert(hide::HIDE_FILE.to_string());
-    }
+    // A step's own files replace what its preview lists: the preview may name
+    // HOME files and files the step does not write as such.
+    let mut notes: Vec<Option<String>> = vec![None; parts.len()];
+    let mut stages = !plans.iter().any(|(p, _)| p.step.is_some());
     let mut optional: Vec<&str> = vec![DATA_FILE];
-    optional.extend(extras.iter().flatten().map(String::as_str));
-    let staged = verify_and_stage(store, &want, &optional)?;
+    for (n, (plan, _)) in plans.iter().enumerate() {
+        if let Some(step) = &plan.step {
+            let done = step.run(store, lock, requester)?;
+            notes[n] = done.note;
+            expected[n] = done.expected.clone().unwrap_or_default();
+            stages |= done.expected.is_some();
+            optional.extend(done.optional);
+        }
+    }
+
+    let staged = if stages {
+        let mut want: BTreeSet<String> = expected.iter().flatten().cloned().collect();
+        if parts.iter().any(|(c, _)| c.writes_rules()) {
+            want.insert(hide::HIDE_FILE.to_string());
+        }
+        optional.extend(extras.iter().flatten().map(String::as_str));
+        verify_and_stage(store, &want, &optional)?
+    } else {
+        Vec::new()
+    };
+    for step in plans.iter().filter_map(|(p, _)| p.step.as_ref()) {
+        step.after(store)?;
+    }
     if parts.len() == 1 {
-        return Ok(vec![staged]);
+        return Ok(vec![(staged, notes.pop().flatten())]);
     }
     let staged: BTreeSet<String> = staged.into_iter().collect();
     Ok(parts
@@ -442,7 +473,8 @@ fn carry_out(store: &Store, ctx: &Ctx, parts: &[(&Change, &Preview)]) -> Result<
             if change.writes_rules() {
                 mine.insert(hide::HIDE_FILE.to_string());
             }
-            mine.into_iter().filter(|p| staged.contains(p)).collect()
+            let mine = mine.into_iter().filter(|p| staged.contains(p)).collect();
+            (mine, notes[n].take())
         })
         .collect())
 }

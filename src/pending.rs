@@ -40,6 +40,18 @@ pub struct FileChange {
     pub kind: String,
 }
 
+impl FileChange {
+    /// A change to a plain file.
+    pub fn file(action: &str, target: &str, source: &str) -> Self {
+        FileChange {
+            action: action.into(),
+            target: target.into(),
+            source: source.into(),
+            kind: "file".into(),
+        }
+    }
+}
+
 /// Exactly what applying an item changes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Preview {

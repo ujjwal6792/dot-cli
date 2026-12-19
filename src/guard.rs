@@ -116,7 +116,6 @@ pub(crate) fn yes_no(b: bool) -> String {
 
 /// Everything the outcome of `action` depends on, as it is right now.
 pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard> {
-    let repo = store.repo();
     let home = &store.dirs.home;
     if let Some(plan) = action.kind().plan(store, ctx)? {
         return Ok(plan.guard);
@@ -148,22 +147,6 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
         }
         Request::ValueWire(_) => {
             g.repo.extend(crate::values::guard(store, ctx, action)?);
-        }
-        Request::UpgradeTemplates(_) => {
-            for (rel, _) in crate::templates::FILES {
-                g.repo
-                    .insert(format!("template:{rel}"), repo_fingerprint(&repo, rel));
-            }
-            g.repo.insert(
-                "templates:version".into(),
-                crate::templates::recorded(&repo).to_string(),
-            );
-        }
-        Request::Encrypt(kinds::Encrypt { path, .. })
-        | Request::SecretMove(kinds::SecretMove { path, .. }) => {
-            g.home
-                .insert(path.clone(), home_fingerprint(&home.join(path)));
-            g.repo.extend(crate::detect::guard(store, ctx, action));
         }
         Request::StashDrop(kinds::StashDrop { stash }) => {
             g.repo.insert(
@@ -209,8 +192,7 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
         | Request::MachineRetire(_) => {
             g.repo.extend(crate::machines::guard(store, action)?);
         }
-        Request::SettingSet(_) => g.repo.extend(crate::settings::guard(store, action)),
-        Request::Track(_) | Request::Untrack(_) | Request::HideAdd(_) | Request::HideRemove(_) => {}
+        _ => anyhow::bail!("{} items guard through their plan", action.kind_name()),
     }
     Ok(g)
 }

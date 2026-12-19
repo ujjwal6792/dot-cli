@@ -26,12 +26,6 @@ pub use crate::engine::{ItemResult, Outcome};
 
 fn exec_item(store: &Store, item: &Item) -> Result<Vec<String>> {
     match &item.request {
-        Request::Track(_) | Request::Untrack(_) | Request::HideAdd(_) | Request::HideRemove(_) => {
-            bail!(
-                "{} items are carried out by the engine",
-                item.request.kind_name()
-            )
-        }
         Request::Discard(_)
         | Request::StashDrop(_)
         | Request::BranchDelete(_)
@@ -63,26 +57,6 @@ fn exec_item(store: &Store, item: &Item) -> Result<Vec<String>> {
             }
             Ok(staged)
         }
-        Request::UpgradeTemplates(_) => {
-            let expected = crate::encfile::upgrade_templates(store)?;
-            verify_and_stage(store, &expected, &[])
-        }
-        Request::Encrypt(_) => {
-            let expected = crate::encfile::exec(store, &item.request)?;
-            let staged = verify_and_stage(store, &expected, &[])?;
-            crate::detect::prune(store)?;
-            Ok(staged)
-        }
-        Request::SecretMove(_) => {
-            let expected = crate::detect::exec(store, &item.request)?;
-            let staged = verify_and_stage(store, &expected, &[])?;
-            crate::detect::prune(store)?;
-            Ok(staged)
-        }
-        Request::SettingSet(_) => {
-            let expected = crate::settings::exec(store, &item.request)?;
-            verify_and_stage(store, &expected, &[])
-        }
         Request::Assign(_)
         | Request::MachineAdd(_)
         | Request::MachineRename(_)
@@ -92,6 +66,10 @@ fn exec_item(store: &Store, item: &Item) -> Result<Vec<String>> {
             crate::machines::finish(store, &item.request)?;
             Ok(staged)
         }
+        _ => bail!(
+            "{} items are carried out by the engine",
+            item.request.kind_name()
+        ),
     }
 }
 

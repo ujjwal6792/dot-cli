@@ -102,6 +102,7 @@ impl Kind for Untrack {
             change,
             guard,
             said,
+            ..Plan::default()
         }))
     }
 }

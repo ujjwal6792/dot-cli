@@ -8,7 +8,6 @@
 //! - repository-wide: [`plan`] gives the pending item (apply or store it as any
 //!   other item).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -17,10 +16,10 @@ use serde::Serialize;
 
 use crate::error::DwError;
 use crate::kinds;
-use crate::pending::{FileChange, Item, Preview, Request};
+use crate::pending::{Item, Request};
 use crate::prefs::{self, Def, Place, Prefs, Problem, SETTINGS};
 use crate::store::Store;
-use crate::track::{Ctx, new_item_old};
+use crate::track::{Ctx, new_item};
 use crate::tui::actions::{Key, Keymap, Scope, table};
 use crate::tui::keymap;
 
@@ -372,22 +371,6 @@ pub fn plan(store: &Store, d: &'static Def, value: Option<&str>, requester: &str
         })
         .into());
     }
-    let shown = |v: &Option<String>| v.clone().unwrap_or_else(|| "(not set)".into());
-    let mut notes = vec!["Repository-wide: every machine gets it with the next sync".to_string()];
-    if git_key(d.key).is_some() && value.is_none() {
-        notes.push("the global git config's value applies again".into());
-    }
-    let preview = Preview {
-        files: vec![FileChange {
-            action: "change".into(),
-            target: String::new(),
-            source: REPO_FILE.into(),
-            kind: "file".into(),
-        }],
-        data: vec![format!("{}: {} → {}", d.key, shown(&before), shown(&value))],
-        notes,
-        ..Preview::default()
-    };
     let summary = match &value {
         Some(v) => format!("Set {} to {v} (repository-wide)", d.key),
         None => format!("Unset {} (repository-wide)", d.key),
@@ -397,40 +380,12 @@ pub fn plan(store: &Store, d: &'static Def, value: Option<&str>, requester: &str
         name: d.key.into(),
         value,
     });
-    new_item_old(
+    new_item(
         store,
         requester,
         action,
         summary,
-        preview,
+        Vec::new(),
         &Ctx::load(store)?,
     )
-}
-
-/// What a setting item depends on: the setting's value now.
-pub fn guard(store: &Store, action: &Request) -> BTreeMap<String, String> {
-    let Request::SettingSet(kinds::SettingSet { name, .. }) = action else {
-        return BTreeMap::new();
-    };
-    let now = prefs::def(name)
-        .and_then(|d| repo_value(&store.repo(), d))
-        .unwrap_or_else(|| "-".into());
-    BTreeMap::from([(format!("setting:{name}"), now)])
-}
-
-/// Write the setting into `dotwarden.toml`; the repository paths it changes.
-pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
-    let Request::SettingSet(kinds::SettingSet { name, value, .. }) = action else {
-        unreachable!("not a setting item")
-    };
-    let d = find(name)?;
-    let path = prefs::file_path(d);
-    let value = value.as_deref().map(|v| parse(d, v)).transpose()?;
-    prefs::edit_toml(&store.repo().join(REPO_FILE), |doc| match value {
-        Some(v) => prefs::set_path(doc, &path, v),
-        None => {
-            prefs::remove_path(doc, &path);
-        }
-    })?;
-    Ok(BTreeSet::from([REPO_FILE.to_string()]))
 }

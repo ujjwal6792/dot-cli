@@ -13,9 +13,9 @@ use anyhow::{Context, Result};
 use regex::Regex;
 
 use crate::kinds;
-use crate::pending::{FileChange, Item, Preview, Request};
+use crate::pending::{Item, Request};
 use crate::store::Store;
-use crate::track::{self, Ctx, new_item_old, refuse};
+use crate::track::{self, Ctx, new_item, refuse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -441,11 +441,9 @@ pub fn plan_move(
     requester: &str,
 ) -> Result<Item> {
     crate::values::check_name(name)?;
-    let entry = ctx
-        .tracked
-        .files
-        .get(rel)
-        .ok_or_else(|| refuse(format!("{} is not a tracked file", tilde(rel))))?;
+    if !ctx.tracked.files.contains_key(rel) {
+        return Err(refuse(format!("{} is not a tracked file", tilde(rel))));
+    }
     let action = Request::SecretMove(kinds::SecretMove {
         key: format!("{rel}@{}:{}-{}", h.line + 1, h.start, h.end),
         path: rel.into(),
@@ -454,30 +452,7 @@ pub fn plan_move(
         start: h.start,
         end: h.end,
     });
-    let change = |a: &str, src: &str| FileChange {
-        action: a.into(),
-        target: rel.into(),
-        source: src.into(),
-        kind: "file".into(),
-    };
-    let preview = Preview {
-        files: vec![
-            change("change", &entry.source),
-            change("add", &crate::secrets::file_of(name)),
-            change("add", &crate::values::file_of(name)),
-        ],
-        notes: vec![
-            format!(
-                "line {} of {} holds a value that looks like a secret (hidden); it becomes secret {name} in the vault and the file keeps a reference",
-                h.line + 1,
-                tilde(rel)
-            ),
-            "the value is encrypted to the vault recipient (no unlock needed); HOME is not changed"
-                .into(),
-        ],
-        ..Preview::default()
-    };
-    new_item_old(
+    new_item(
         store,
         requester,
         action,
@@ -486,59 +461,25 @@ pub fn plan_move(
             tilde(rel),
             h.line + 1
         ),
-        preview,
+        Vec::new(),
         ctx,
     )
 }
 
-pub fn guard(store: &Store, ctx: &Ctx, action: &Request) -> BTreeMap<String, String> {
-    let repo = store.repo();
-    let mut g = BTreeMap::new();
-    match action {
-        Request::SecretMove(kinds::SecretMove { path, name, .. }) => {
-            g.insert(
-                format!("value:{name}"),
-                track::repo_fingerprint(&repo, &crate::values::file_of(name)),
-            );
-            if let Some(e) = ctx.tracked.files.get(path) {
-                g.insert(
-                    format!("tracked:{path}"),
-                    track::repo_fingerprint(&repo, &e.source),
-                );
-            }
-        }
-        Request::Encrypt(kinds::Encrypt { path, .. }) => {
-            if let Some(e) = ctx.tracked.files.get(path) {
-                g.insert(
-                    format!("tracked:{path}"),
-                    track::repo_fingerprint(&repo, &e.source),
-                );
-            }
-        }
-        _ => {}
-    }
-    g
-}
-
-/// Make the repository change of a `SecretMove`; returns the files that change.
-pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
-    let Request::SecretMove(kinds::SecretMove {
-        path,
-        name,
-        line,
-        start,
-        end,
-        ..
-    }) = action
-    else {
-        unreachable!("not a secret move");
-    };
+/// Move the value at `line`, bytes `start..end` of the HOME file `path`, into
+/// the vault as `name`; returns the repository files that change.
+pub fn move_secret(
+    store: &Store,
+    path: &str,
+    name: &str,
+    (line, start, end): (usize, usize, usize),
+) -> Result<BTreeSet<String>> {
     let text = fs::read_to_string(store.dirs.home.join(path))
         .with_context(|| format!("reading ~/{path}"))?;
     let hit = Hit {
-        line: *line,
-        start: *start,
-        end: *end,
+        line,
+        start,
+        end,
         hint: String::new(),
         strong: false,
         generic: false,
@@ -547,7 +488,7 @@ pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
         .filter(|_| {
             scan_text(&text)
                 .iter()
-                .any(|h| (h.line, h.start, h.end) == (*line, *start, *end))
+                .any(|h| (h.line, h.start, h.end) == (line, start, end))
         })
         .ok_or_else(|| {
             refuse(format!(

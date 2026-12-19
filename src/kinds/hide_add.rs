@@ -75,6 +75,7 @@ impl Kind for HideAdd {
             change,
             guard,
             said,
+            ..Plan::default()
         }))
     }
 }

@@ -2,10 +2,12 @@
 //! (spec §8). The engine carries out plans and knows no kind by name.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use anyhow::Result;
 
 use crate::hide::{self, HideRules};
+use crate::lock::Lock;
 use crate::pending::{FileChange, Guard, TrackFile};
 use crate::store::Store;
 
@@ -13,11 +15,44 @@ use crate::store::Store;
 /// stale guard (the fingerprints of everything the change depends on) and
 /// what the kind says about it. The preview is drawn from it
 /// ([`crate::preview::draw`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub change: Change,
     pub guard: Guard,
     pub said: Said,
+    /// The kind's own step, for what the typed change does not express.
+    pub step: Option<Arc<dyn Step>>,
+}
+
+/// A kind's own step: writes to the repository that the typed change does not
+/// express, or effects outside it (a push, a dropped stash). The engine runs it
+/// in the item's transaction without knowing the kind.
+pub trait Step: std::fmt::Debug {
+    /// Carry out the step under `lock`. An error leaves a partial state for the
+    /// engine to put back.
+    fn run(&self, store: &Store, lock: &Lock, requester: &str) -> Result<Done>;
+
+    /// Runs after the step's files are staged, still in the transaction.
+    fn after(&self, _store: &Store) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether the step writes chezmoi's state too.
+    fn writes_state(&self) -> bool {
+        false
+    }
+}
+
+/// What a step did.
+#[derive(Debug, Default)]
+pub struct Done {
+    /// The repository files the step changed, checked and staged by the
+    /// engine; `None` when it leaves the working tree to itself.
+    pub expected: Option<BTreeSet<String>>,
+    /// Files that may change too.
+    pub optional: Vec<&'static str>,
+    /// Shown with the item's result.
+    pub note: Option<String>,
 }
 
 /// What a kind says about its plan in a preview, in its own words, from the
