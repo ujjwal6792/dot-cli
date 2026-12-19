@@ -228,10 +228,7 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
 
 /// Items a review can apply together: plain file tracking, untracking and hide rules.
 fn batchable(item: &Item) -> bool {
-    matches!(
-        item.request,
-        Request::Track(_) | Request::Untrack(_) | Request::HideAdd(_) | Request::HideRemove(_)
-    )
+    !item.request.kind().alone()
 }
 
 /// Apply the effects of `items` with one chezmoi `add` run, one write of the
@@ -521,15 +518,19 @@ fn apply_review(
         .zip(&out[first..])
         .filter(|(_, r)| r.status == Outcome::Applied);
     crate::import::record_applied(store, imported.map(|(i, _)| i));
-    let applied: Vec<&ItemResult> = out[first..]
+    let applied: Vec<(&Item, &ItemResult)> = items
         .iter()
-        .filter(|r| r.status == Outcome::Applied)
+        .zip(&out[first..])
+        .filter(|(_, r)| r.status == Outcome::Applied)
         .collect();
-    if let Some(head) = applied.first() {
+    if let Some((item, head)) = applied.first() {
+        let kind = item.request.kind();
         let (kind, summary) = if applied.len() == 1 {
             (head.kind, head.summary.clone())
-        } else if applied.iter().all(|r| r.kind == head.kind) {
-            (head.kind, journal_summary(head.kind, applied.len()))
+        } else if applied.iter().all(|(i, _)| {
+            std::mem::discriminant(&i.request) == std::mem::discriminant(&item.request)
+        }) {
+            (kind.name(), journal_summary(kind.words(), applied.len()))
         } else {
             ("pending", format!("{} pending items", applied.len()))
         };
@@ -543,34 +544,8 @@ fn apply_review(
 }
 
 /// How the journal describes `n` applied items of one kind: "2 files tracked".
-fn journal_summary(kind: &str, n: usize) -> String {
-    let (one, many, done) = match kind {
-        "track" => ("file", "files", "tracked"),
-        "untrack" => ("file", "files", "untracked"),
-        "discard" => ("file", "files", "discarded"),
-        "encrypt" => ("file", "files", "encrypted"),
-        "resolve" => ("conflict", "conflicts", "resolved"),
-        "assign" => ("assignment", "assignments", "changed"),
-        "hide_add" => ("hide rule", "hide rules", "added"),
-        "hide_remove" => ("hide rule", "hide rules", "removed"),
-        "remote_add" => ("remote", "remotes", "added"),
-        "remote_remove" => ("remote", "remotes", "removed"),
-        "push" => ("push", "pushes", "approved"),
-        "machine_add" => ("machine", "machines", "registered"),
-        "machine_rename" => ("machine", "machines", "renamed"),
-        "machine_retire" => ("machine", "machines", "retired"),
-        "variant_add" => ("variant", "variants", "added"),
-        "variant_remove" => ("variant", "variants", "removed"),
-        "value_set" => ("value", "values", "set"),
-        "value_unset" => ("value", "values", "unset"),
-        "value_wire" => ("file", "files", "wired to values"),
-        "value_remove" => ("value", "values", "removed"),
-        "secret_move" => ("secret", "secrets", "moved"),
-        "stash_drop" => ("stash", "stashes", "dropped"),
-        "branch_delete" => ("branch", "branches", "deleted"),
-        _ => ("pending item", "pending items", "applied"),
-    };
-    format!("{} {done}", plural(n, one, many))
+fn journal_summary(words: kinds::Words, n: usize) -> String {
+    format!("{} {}", plural(n, words.one, words.many), words.done)
 }
 
 fn apply_review_items(

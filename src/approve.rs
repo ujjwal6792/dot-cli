@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::changes;
-use crate::kinds;
+use crate::kinds::{self, Human};
 use crate::pending::{Item, Request};
 use crate::remote;
 use crate::store::Store;
@@ -92,14 +92,16 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
             format!("{}?", title(item))
         }
     };
-    let covered = matches!(
-        item.request,
-        Request::Push(_) | Request::RemoteAdd(_) | Request::Discard(_) | Request::Resolve(_)
+    let yes = matches!(
+        item.request.kind().human(),
+        Human::Approval {
+            yes_by_default: true
+        }
     );
     Ok(Preview {
         lines,
         question,
-        default_yes: item.requester == "human" && covered,
+        default_yes: item.requester == "human" && yes,
         nothing_left,
     })
 }

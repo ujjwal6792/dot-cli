@@ -87,84 +87,83 @@ pub enum Request {
     SecretMove(SecretMove),
 }
 
+/// What a kind says about itself, once, in its own module.
+pub trait Kind {
+    /// The item's `kind` in `pending.json` and `--json`.
+    fn name(&self) -> &'static str;
+    /// What the item is about; two items of a kind with the same key request
+    /// the same thing.
+    fn key(&self) -> &str;
+    /// What applying it needs from a human (spec §8).
+    fn human(&self) -> Human;
+    /// How the journal counts applied items of this kind.
+    fn words(&self) -> Words;
+    /// Whether it applies in a transaction of its own rather than together
+    /// with the items next to it in a review.
+    fn alone(&self) -> bool;
+}
+
+/// What applying an item needs from a human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Human {
+    /// Nothing: an agent may apply it.
+    Nothing,
+    /// A human's approval; when the human asked for it themselves, the
+    /// question's default answer is `yes_by_default`.
+    Approval { yes_by_default: bool },
+}
+
+/// How the journal names `n` applied items of one kind: "2 files tracked".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Words {
+    pub one: &'static str,
+    pub many: &'static str,
+    pub done: &'static str,
+}
+
 impl Request {
-    pub fn kind_name(&self) -> &'static str {
+    /// The kind's own facts.
+    pub fn kind(&self) -> &dyn Kind {
         match self {
-            Request::StashDrop(_) => "stash_drop",
-            Request::BranchDelete(_) => "branch_delete",
-            Request::Track(_) => "track",
-            Request::Untrack(_) => "untrack",
-            Request::Discard(_) => "discard",
-            Request::Resolve(_) => "resolve",
-            Request::HideAdd(_) => "hide_add",
-            Request::HideRemove(_) => "hide_remove",
-            Request::RemoteAdd(_) => "remote_add",
-            Request::RemoteRemove(_) => "remote_remove",
-            Request::Push(_) => "push",
-            Request::Assign(_) => "assign",
-            Request::MachineAdd(_) => "machine_add",
-            Request::MachineRename(_) => "machine_rename",
-            Request::MachineRetire(_) => "machine_retire",
-            Request::VariantAdd(_) => "variant_add",
-            Request::VariantRemove(_) => "variant_remove",
-            Request::ValueSet(_) => "value_set",
-            Request::ValueUnset(_) => "value_unset",
-            Request::ValueWire(_) => "value_wire",
-            Request::ValueRemove(_) => "value_remove",
-            Request::Encrypt(_) => "encrypt",
-            Request::UpgradeTemplates(_) => "upgrade_templates",
-            Request::SecretMove(_) => "secret_move",
-            Request::SettingSet(_) => "setting_set",
+            Request::StashDrop(k) => k,
+            Request::BranchDelete(k) => k,
+            Request::Track(k) => k,
+            Request::Untrack(k) => k,
+            Request::Discard(k) => k,
+            Request::Resolve(k) => k,
+            Request::HideAdd(k) => k,
+            Request::HideRemove(k) => k,
+            Request::RemoteAdd(k) => k,
+            Request::RemoteRemove(k) => k,
+            Request::Push(k) => k,
+            Request::Assign(k) => k,
+            Request::MachineAdd(k) => k,
+            Request::MachineRename(k) => k,
+            Request::MachineRetire(k) => k,
+            Request::VariantAdd(k) => k,
+            Request::VariantRemove(k) => k,
+            Request::ValueSet(k) => k,
+            Request::ValueUnset(k) => k,
+            Request::ValueWire(k) => k,
+            Request::ValueRemove(k) => k,
+            Request::UpgradeTemplates(k) => k,
+            Request::Encrypt(k) => k,
+            Request::SettingSet(k) => k,
+            Request::SecretMove(k) => k,
         }
     }
 
-    /// Whether only a human may apply this item (spec §8): agents cannot approve
-    /// their own requests: discard, push and remote changes.
+    pub fn kind_name(&self) -> &'static str {
+        self.kind().name()
+    }
+
+    /// Whether only a human may apply this item (spec §8).
     pub fn needs_approval(&self) -> bool {
-        matches!(self, Request::ValueRemove(ValueRemove { force: true, .. }))
-            || matches!(
-                self,
-                Request::Discard(_)
-                    | Request::StashDrop(_)
-                    | Request::BranchDelete(_)
-                    | Request::Resolve(_)
-                    | Request::RemoteAdd(_)
-                    | Request::RemoteRemove(_)
-                    | Request::Push(_)
-                    | Request::MachineRetire(_)
-            )
+        self.kind().human() != Human::Nothing
     }
 
     /// Two items with the same key request the same thing.
     pub fn key(&self) -> (&'static str, &str) {
-        let what = match self {
-            Request::StashDrop(StashDrop { stash }) => stash,
-            Request::BranchDelete(BranchDelete { name, .. }) => name,
-            Request::Track(Track { path, .. })
-            | Request::Untrack(Untrack { path, .. })
-            | Request::Discard(Discard { path, .. })
-            | Request::Resolve(Resolve { path, .. }) => path,
-            Request::HideAdd(HideAdd { pattern }) | Request::HideRemove(HideRemove { pattern }) => {
-                pattern
-            }
-            Request::RemoteAdd(RemoteAdd { name, .. })
-            | Request::RemoteRemove(RemoteRemove { name }) => name,
-            Request::Push(Push { remotes, .. }) => remotes.first().map_or("", String::as_str),
-            Request::Assign(Assign { key, .. }) => key,
-            Request::MachineAdd(MachineAdd { machine }) => &machine.name,
-            Request::MachineRename(MachineRename { old, .. }) => old,
-            Request::MachineRetire(MachineRetire { name }) => name,
-            Request::VariantAdd(VariantAdd { file, .. })
-            | Request::VariantRemove(VariantRemove { file, .. }) => file,
-            Request::ValueSet(ValueSet { key, .. })
-            | Request::ValueUnset(ValueUnset { key, .. })
-            | Request::ValueWire(ValueWire { key, .. })
-            | Request::ValueRemove(ValueRemove { key, .. })
-            | Request::UpgradeTemplates(UpgradeTemplates { key })
-            | Request::Encrypt(Encrypt { key, .. })
-            | Request::SecretMove(SecretMove { key, .. })
-            | Request::SettingSet(SettingSet { key, .. }) => key,
-        };
-        (self.kind_name(), what)
+        (self.kind_name(), self.kind().key())
     }
 }

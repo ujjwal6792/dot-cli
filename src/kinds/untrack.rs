@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::{Human, Kind, Words};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Untrack {
     pub path: String,
@@ -14,4 +16,30 @@ pub struct Untrack {
     /// Tracked paths whose variants (data and files) are removed too.
     #[serde(default)]
     pub variants: Vec<String>,
+}
+
+impl Kind for Untrack {
+    fn name(&self) -> &'static str {
+        "untrack"
+    }
+
+    fn key(&self) -> &str {
+        &self.path
+    }
+
+    fn human(&self) -> Human {
+        Human::Nothing
+    }
+
+    fn words(&self) -> Words {
+        Words {
+            one: "file",
+            many: "files",
+            done: "untracked",
+        }
+    }
+
+    fn alone(&self) -> bool {
+        false
+    }
 }

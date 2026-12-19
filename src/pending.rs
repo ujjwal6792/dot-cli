@@ -650,6 +650,8 @@ mod tests {
                 import: None,
             };
             let text = serde_json::to_string(&item).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let flat: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(flat["kind"], kind, "the kind's name is its stored tag");
             let back: Item = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
             assert_eq!(back, item, "{kind}");
         }
