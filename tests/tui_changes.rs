@@ -855,3 +855,47 @@ fn a_loading_dialog_names_each_step_until_the_first_status_is_read() {
         "the first read leaves its steps in the log:\n{log}"
     );
 }
+
+impl Tui {
+    fn screen_at(&mut self, w: u16, h: u16) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
+    }
+}
+
+#[test]
+fn a_diff_asked_again_for_a_new_pane_width_keeps_the_readers_place() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    let long = |tag: &str| (0..200).map(|i| format!("{tag} {i}\n")).collect::<String>();
+    write(&t, ".a", &long("one"));
+    t.dw_ok(&["track", ".a", "--apply"]);
+    t.dw_ok(&["commit", "-m", "base"]);
+    write(&t, ".a", &long("two"));
+    let mut tui = open(t);
+    tui.screen_at(110, 30);
+    tui.app.fit_diff();
+    tui.settle();
+    for _ in 0..3 {
+        tui.app
+            .handle_event(Event::Input(TermEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 60,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            })));
+    }
+    let place = tui.app.main_scroll;
+    assert!(place > 0, "the wheel scrolled the diff");
+
+    tui.screen_at(90, 30);
+    tui.app.fit_diff();
+    assert!(
+        matches!(tui.app.diff, Load::Ready(_)),
+        "the old diff stays until the new one arrives"
+    );
+    tui.settle();
+    tui.screen_at(90, 30);
+    assert_eq!(tui.app.main_scroll, place);
+}

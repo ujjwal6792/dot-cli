@@ -148,6 +148,87 @@ fn remotes_are_added_listed_and_removed() {
 }
 
 #[test]
+fn a_local_remote_is_written_strictly_and_must_be_a_git_repository() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let r = dw(&t, &["remote", "add", "origin", "nonsense", "--yes"]);
+    assert_eq!(r.code, 2, "{}{}", r.out, r.err);
+    assert!(
+        r.err.contains("neither a URL nor a local path"),
+        "{}",
+        r.err
+    );
+    let empty = t.root.path().join("not-a-repo");
+    fs::create_dir(&empty).unwrap();
+    let r = dw(
+        &t,
+        &["remote", "add", "origin", empty.to_str().unwrap(), "--yes"],
+    );
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert!(r.err.contains("is not a git repository"), "{}", r.err);
+    assert!(remotes(&t).is_empty());
+}
+
+#[test]
+fn a_dot_slash_remote_is_where_the_command_runs_and_stored_absolute() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let b = bare(&t, "r.git");
+    fs::rename(&b, t.home.join("r.git")).unwrap();
+    // A queued request carries the absolute path, so approving it elsewhere adds the same remote.
+    let queued = run_with(&t, true, &["remote", "add", "q", "./r.git", "--yes"]);
+    assert_eq!(queued.code, 3, "{}{}", queued.out, queued.err);
+    let want = format!("{}/r.git", t.home.display());
+    let items = t.dw_json(&["pending", "list"]);
+    assert!(
+        items["items"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains(&want),
+        "{items}"
+    );
+    let r = dw(&t, &["remote", "add", "origin", "./r.git", "--yes"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let list = t.dw_json(&["remote", "list"]);
+    let urls: Vec<&str> = list["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, [want.as_str()]);
+}
+
+#[test]
+fn a_rejected_push_keeps_its_fetch_first_line_and_not_the_command_line() {
+    let (a, remote) = machine_a();
+    let b = machine_b(&remote);
+    edit_commit_push(&b, ".a", "from b\n");
+    write(&a, ".b", "from a\n");
+    a.dw_ok(&["stage", ".b"]);
+    a.dw_ok(&["commit", "-m", "from a"]);
+    let r = dw(&a, &["push", "--yes"]);
+    assert_eq!(r.code, 1, "{}{}", r.out, r.err);
+    assert!(r.err.contains("(fetch first)"), "{}", r.err);
+    assert!(r.err.contains("git push failed"), "{}", r.err);
+    assert!(!r.err.contains("--quiet"), "{}", r.err);
+}
+
+#[test]
+fn a_remote_under_the_home_directory_is_stored_with_its_path() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let b = bare(&t, "r.git");
+    fs::rename(&b, t.home.join("r.git")).unwrap();
+    t.dw_ok(&["remote", "add", "origin", "~/r.git", "--yes"]);
+    let url = t.dw_json(&["remote", "list"])["remotes"][0]["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(url, format!("{}/r.git", t.home.display()));
+}
+
+#[test]
 fn a_public_remote_is_refused_and_the_probe_gets_the_https_url() {
     let mut t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);

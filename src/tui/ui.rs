@@ -1788,6 +1788,7 @@ fn draw_scrolled(
     let width = usize::from(inner.width).max(1);
     let height = usize::from(inner.height);
     app.main_page = inner.height;
+    app.main_width = inner.width;
     let (_, total) = rows_of(&text, width, 0, 0);
     let scroll = usize::from(app.main_scroll).min(total.saturating_sub(height));
     app.main_scroll = scroll as u16;

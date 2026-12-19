@@ -5,7 +5,6 @@
 //! need a one-time human confirmation stored in `machine.toml`.
 
 use std::process::Command;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -16,6 +15,7 @@ use crate::exec::{self, CancelToken};
 use crate::fsutil;
 use crate::pending::{Action, Item, Preview};
 use crate::store::Store;
+use crate::tool::{self, Failure};
 use crate::track::{self, Ctx};
 
 /// Asks a human whether a remote is private.
@@ -79,17 +79,6 @@ pub enum Visibility {
     Unreachable(String),
 }
 
-const OFFLINE_SIGNS: [&str; 8] = [
-    "could not resolve",
-    "failed to connect",
-    "timed out",
-    "network is unreachable",
-    "connection refused",
-    "couldn't connect",
-    "name or service not known",
-    "temporary failure in name resolution",
-];
-
 /// The anonymous `git ls-remote` of the probe: no credential helpers from the
 /// user's config, no prompts.
 pub fn probe_command(store: &Store, https_url: &str) -> Command {
@@ -114,37 +103,26 @@ pub fn probe_command(store: &Store, https_url: &str) -> Command {
 pub fn probe(store: &Store, https_url: &str) -> Visibility {
     #[cfg(debug_assertions)]
     if let Some(fake) = store.env().get(std::ffi::OsStr::new(PROBE_ENV)) {
-        return match Command::new(fake).arg(https_url).output() {
+        let mut hook = Command::new(fake);
+        hook.arg(https_url);
+        return match exec::run(hook, None) {
             Ok(o) => match o.status.code() {
                 Some(0) => Visibility::Public,
                 Some(1) => Visibility::NotPublic,
                 _ => Visibility::Unreachable("probe command failed".into()),
             },
-            Err(e) => Visibility::Unreachable(e.to_string()),
+            Err(e) => Visibility::Unreachable(format!("{e:#}")),
         };
     }
-    let cmd = probe_command(store, https_url);
-    let cancel = CancelToken::new();
-    let (done, wait) = mpsc::channel::<()>();
-    let timer = cancel.clone();
-    std::thread::spawn(move || {
-        if wait.recv_timeout(PROBE_TIMEOUT).is_err() {
-            timer.cancel();
-        }
-    });
-    let out = exec::run(cmd, Some(&cancel));
-    let _ = done.send(());
-    match out {
+    match exec::run_within(probe_command(store, https_url), PROBE_TIMEOUT, None) {
         Err(e) => Visibility::Unreachable(format!("{e:#}")),
         Ok(o) if o.success() => Visibility::Public,
-        Ok(o) => {
-            let err = o.stderr.to_lowercase();
-            if OFFLINE_SIGNS.iter().any(|s| err.contains(s)) {
+        Ok(o) => match Failure::from_stderr(&o.stderr) {
+            Failure::Offline => {
                 Visibility::Unreachable(o.stderr.trim().lines().last().unwrap_or("").to_string())
-            } else {
-                Visibility::NotPublic
             }
-        }
+            _ => Visibility::NotPublic,
+        },
     }
 }
 
@@ -309,6 +287,63 @@ pub fn plan_add(store: &Store, name: &str, url: &str) -> Result<()> {
     if let Some(old) = remote_url(store, name)? {
         bail!("remote {name} already exists ({old})");
     }
+    check_local_form(url)
+}
+
+/// Whether `url` names a local repository the strict way: an absolute path, a
+/// path starting with `~` or `./`, or a `file://` URL.
+pub fn is_local_path(url: &str) -> bool {
+    url.starts_with(['/', '~']) || url.starts_with("./") || url.starts_with("file://")
+}
+
+/// The remote as it is stored: a leading `~` is the home directory (git does
+/// not expand it itself) and a leading `./` is the directory the command runs
+/// in, so the same remote results wherever it is approved.
+pub fn expand_local(store: &Store, url: &str) -> String {
+    if host_of(url) != Host::Local {
+        return url.to_string();
+    }
+    if let Some(rest) = url.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return format!("{}{rest}", store.dirs.home.display());
+    }
+    if let Some(rest) = url.strip_prefix("./")
+        && let Ok(here) = std::env::current_dir()
+    {
+        return here.join(rest).display().to_string();
+    }
+    url.to_string()
+}
+
+/// A local remote must be written strictly (checked when a request is made).
+fn check_local_form(url: &str) -> Result<()> {
+    if host_of(url) == Host::Local && !is_local_path(url) {
+        return Err(DwError::usage(format!(
+            "{url:?} is neither a URL nor a local path: write a URL, or a path that is absolute, \
+             starts with ~ or ./, or is a file:// URL"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// A local remote must be a git repository (checked when it is added).
+fn check_local_repository(store: &Store, url: &str) -> Result<()> {
+    if host_of(url) != Host::Local {
+        return Ok(());
+    }
+    let mut cmd = store.git_command(&store.repo());
+    cmd.args(["ls-remote", "--quiet", "--"])
+        .arg(expand_local(store, url));
+    let out = exec::run(cmd, None)?;
+    if !out.success() {
+        return Err(DwError::usage(format!(
+            "{url} is not a git repository: {}",
+            tool::relevant(&out.stderr)
+        ))
+        .into());
+    }
     Ok(())
 }
 
@@ -320,8 +355,9 @@ pub fn add_locked(
     confirm: Option<Confirm<'_>>,
 ) -> Result<Option<String>> {
     plan_add(store, name, url)?;
+    check_local_repository(store, url)?;
     let warning = ensure_not_public(store, url, confirm)?;
-    store.git(&["remote", "add", name, url])?;
+    store.git(&["remote", "add", name, &expand_local(store, url)])?;
     Ok(match (warning, https_warning(store, url)) {
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
         (a, b) => a.or(b),
@@ -393,6 +429,7 @@ fn refuse_public(store: &Store, url: &str) -> Result<()> {
 }
 
 pub fn plan_add_item(store: &Store, name: &str, url: &str, requester: &str) -> Result<Item> {
+    let url = &expand_local(store, url);
     plan_add(store, name, url)?;
     refuse_public(store, url)?;
     let notes = match host_of(url) {
@@ -535,7 +572,7 @@ fn net_run(
         let ssh = remote_url(store, remote)
             .ok()
             .flatten()
-            .filter(|_| is_auth_failure(&format!("{e:#}")))
+            .filter(|_| tool::failure_of(&e) == Some(Failure::Authentication))
             .and_then(|url| ssh_url(&url));
         match ssh {
             Some(ssh) => e.context(format!(
@@ -546,24 +583,6 @@ fn net_run(
             None => e,
         }
     })
-}
-
-/// Whether git's error output says the server wanted credentials.
-fn is_auth_failure(stderr: &str) -> bool {
-    let e = stderr.to_lowercase();
-    [
-        "authentication failed",
-        "could not read username",
-        "could not read password",
-        "terminal prompts disabled",
-        "invalid username or password",
-        "returned error: 401",
-        "returned error: 403",
-        "http 401",
-        "http 403",
-    ]
-    .iter()
-    .any(|s| e.contains(s))
 }
 
 /// The SSH form (`git@host:owner/repo.git`) of an HTTPS URL on a known host.
@@ -1171,6 +1190,7 @@ pub fn drop_satisfied(
 /// Remove pending requests to add exactly this remote, now that a human added
 /// it directly; the lines say what was removed. The caller holds the lock.
 pub fn forget_added(store: &Store, lock: &crate::lock::Lock, name: &str, url: &str) -> Vec<String> {
+    let url = &expand_local(store, url);
     let ids: Vec<u64> = match crate::pending::load(store) {
         Ok(list) => list
             .items
@@ -1307,20 +1327,52 @@ mod tests {
     #[test]
     fn auth_failures_are_told_from_other_git_errors() {
         for e in [
-            "`git fetch` failed (exit status: 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
             "fatal: Authentication failed for 'https://github.com/me/dots.git/'",
             "fatal: unable to access 'https://gitlab.com/me/d.git/': The requested URL returned error: 403",
             "remote: Invalid username or password.",
         ] {
-            assert!(is_auth_failure(e), "{e}");
+            assert_eq!(Failure::from_stderr(e), Failure::Authentication, "{e}");
         }
         for e in [
             "fatal: unable to access 'https://github.com/x': Could not resolve host: github.com",
             "! [rejected] main -> main (fetch first)",
             "fatal: repository 'https://github.com/me/nope.git/' not found",
         ] {
-            assert!(!is_auth_failure(e), "{e}");
+            assert_ne!(Failure::from_stderr(e), Failure::Authentication, "{e}");
         }
+    }
+
+    #[test]
+    fn the_visibility_probe_answers_public_private_or_unreachable_with_no_network() {
+        use crate::paths::Dirs;
+        use crate::scripted::{Reply, Script};
+        use crate::toolchain::Toolchain;
+        let home = tempfile::tempdir().unwrap();
+        let env = [("HOME", home.path().to_str().unwrap())]
+            .iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let dirs = Dirs::from_env(&env).unwrap();
+        let store = Store::new(dirs, Toolchain::at("/nonexistent"), env);
+        let url = "https://github.com/me/dots.git";
+        let answer = |reply: Reply| {
+            let script = Script::new().on(&["ls-remote"], reply);
+            exec::with_runner(script, || probe(&store, url))
+        };
+        assert_eq!(answer(Reply::ok("abc\tHEAD\n")), Visibility::Public);
+        assert_eq!(
+            answer(Reply::fail(
+                128,
+                "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+            )),
+            Visibility::NotPublic
+        );
+        let offline = "fatal: unable to access 'https://github.com/me/dots.git/': Could not resolve host: github.com";
+        assert_eq!(
+            answer(Reply::fail(128, offline)),
+            Visibility::Unreachable(offline.into())
+        );
     }
 
     #[test]

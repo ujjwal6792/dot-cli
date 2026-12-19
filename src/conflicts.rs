@@ -828,7 +828,7 @@ impl Drop for EditSession {
 /// Edit the merge in `$EDITOR` (CLI, interactive) and return the result.
 pub fn edit(store: &Store, loaded: &Loaded) -> Result<String> {
     let s = EditSession::new(store, loaded, &vec![None; loaded.hunk_count()])?;
-    let status = s.command(store).status().context("starting the editor")?;
+    let status = crate::exec::hand_off(s.command(store)).context("starting the editor")?;
     if !status.success() {
         bail!("the editor exited with {status}; nothing was written");
     }

@@ -740,6 +740,11 @@ pub struct App {
     pub main_scroll: u16,
     /// Rows the main view shows, for page scrolling (set when drawn).
     pub main_page: u16,
+    /// Columns the main view shows (set when drawn); diffs are laid out for it.
+    pub main_width: u16,
+    /// The width the current diff was asked for, and whether one was asked.
+    diff_width: u16,
+    diff_asked: bool,
     /// Typing a `/` filter in the focused panel (Files or Changes).
     pub filtering: bool,
     /// The `/` filter of the Changes panel (Files keeps its own).
@@ -846,6 +851,9 @@ impl App {
             commit_file_selected: 0,
             main_scroll: 0,
             main_page: 0,
+            main_width: 0,
+            diff_width: 0,
+            diff_asked: false,
             filtering: false,
             changes_filter: String::new(),
             commit_limit: 50,
@@ -2218,15 +2226,46 @@ impl App {
     }
 
     fn request_diff(&mut self) {
-        self.main_scroll = 0;
+        self.ask_diff(false);
+    }
+
+    /// Ask for the selected change's diff. `refit`: the same diff laid out again
+    /// for a new pane width, so the reader's place and the old diff stay.
+    fn ask_diff(&mut self, refit: bool) {
+        if !refit {
+            self.main_scroll = 0;
+        }
         let Some(c) = self.selected_change() else {
             self.diff = Load::Ready(ratatui::text::Text::default());
             return;
         };
         let store = Arc::clone(&self.store);
+        let width = self.diff_asked_at();
         self.jobs.spawn(KEY_DIFF, move |cancel| {
-            Payload::Diff(render_diff(&store, &c, cancel).map_err(|e| format!("{e:#}")))
+            Payload::Diff(render_diff(&store, &c, width, cancel).map_err(|e| format!("{e:#}")))
         });
+    }
+
+    /// Note that a diff is being asked for now, and the width of the pane it is
+    /// laid out for (`None` before the first draw).
+    fn diff_asked_at(&mut self) -> Option<u16> {
+        self.diff_asked = true;
+        self.diff_width = self.main_width;
+        (self.main_width > 0).then_some(self.main_width)
+    }
+
+    /// Ask again for the diff when the pane it is shown in changed width (the
+    /// terminal was resized, or the screen mode changed); called after a draw.
+    pub fn fit_diff(&mut self) {
+        if !self.diff_asked || self.main_width == 0 || self.main_width == self.diff_width {
+            return;
+        }
+        match self.focus {
+            Panel::Changes => self.ask_diff(true),
+            Panel::Git => self.ask_commit_diff(true),
+            _ => {}
+        }
+        self.diff_width = self.main_width;
     }
 
     /// Keys on a folder row: Enter opens or closes it, Space stages everything
@@ -2694,6 +2733,11 @@ impl App {
     }
 
     fn commit_diff(&mut self) {
+        self.ask_commit_diff(false);
+    }
+
+    /// See [`App::ask_diff`].
+    fn ask_commit_diff(&mut self, refit: bool) {
         if self.git_tab != 0 {
             return;
         }
@@ -2707,8 +2751,11 @@ impl App {
             .flatten()
             .map(|f| f.1.clone());
         let store = Arc::clone(&self.store);
-        self.diff = Load::Loading;
-        self.main_scroll = 0;
+        if !refit {
+            self.diff = Load::Loading;
+            self.main_scroll = 0;
+        }
+        let width = self.diff_asked_at();
         self.jobs.spawn(KEY_DIFF, move |cancel| {
             use ansi_to_tui::IntoText;
             let shown = match &file {
@@ -2717,7 +2764,8 @@ impl App {
             };
             let result = shown.and_then(|plain| {
                 let plain = readable_paths(&store, &hash, plain);
-                let shown = changes::through_delta(&store, &plain, Some(cancel)).unwrap_or(plain);
+                let shown =
+                    crate::diffview::styled(&store, &plain, width, Some(cancel)).unwrap_or(plain);
                 Ok(shown.into_text()?)
             });
             Payload::Diff(result.map_err(|e| format!("{e:#}")))
@@ -3862,18 +3910,19 @@ fn incoming_diff(store: &Store, rel: &str) -> anyhow::Result<String> {
 fn render_diff(
     store: &Store,
     c: &Change,
+    width: Option<u16>,
     cancel: &crate::exec::CancelToken,
 ) -> anyhow::Result<ratatui::text::Text<'static>> {
     use ansi_to_tui::IntoText;
     if c.kind == "restore" {
         let plain = crate::restores::preview(store, &c.path)?;
-        return Ok(changes::through_delta(store, &plain, Some(cancel))
+        return Ok(crate::diffview::styled(store, &plain, width, Some(cancel))
             .unwrap_or(plain)
             .into_text()?);
     }
     if c.state == State::Incoming && !matches!(c.kind, "repo" | "merge") {
         let plain = incoming_diff(store, &c.path)?;
-        return match changes::through_delta(store, &plain, Some(cancel)) {
+        return match crate::diffview::styled(store, &plain, width, Some(cancel)) {
             Some(styled) => styled.into_text().or_else(|_| Ok(plain.clone().into())),
             None => Ok(plain.into()),
         };
@@ -3904,7 +3953,7 @@ fn render_diff(
             .to_string()
             .into());
     }
-    match changes::through_delta(store, &plain, Some(cancel)) {
+    match crate::diffview::styled(store, &plain, width, Some(cancel)) {
         Some(styled) => styled.into_text().or_else(|_| Ok(plain.clone().into())),
         None => Ok(plain.into()),
     }

@@ -3,12 +3,15 @@
 
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+
+use crate::tool::{self, ToolError};
 
 /// Cooperative cancellation flag shared between a job and its owner.
 #[derive(Debug, Clone, Default)]
@@ -152,6 +155,47 @@ impl Drop for Trace {
     }
 }
 
+/// One run of a tool, as the seam hands it to an adapter.
+pub struct Call<'a> {
+    pub cmd: Command,
+    /// Fed to the child's stdin; `None` closes it.
+    pub input: Option<Vec<u8>>,
+    pub cancel: Option<&'a CancelToken>,
+    /// The run is stopped, and fails as [`crate::tool::Failure::TimedOut`], after this long.
+    pub timeout: Option<Duration>,
+}
+
+/// The seam every bundled tool runs through (T37). [`Process`] starts the real
+/// program; a test installs a scripted adapter with [`with_runner`].
+pub trait Runner {
+    fn run(&self, call: Call<'_>) -> Result<Output>;
+}
+
+thread_local! {
+    static RUNNER: std::cell::RefCell<Option<Rc<dyn Runner>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with `runner` answering every tool run on this thread.
+pub fn with_runner<R>(runner: impl Runner + 'static, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Rc<dyn Runner>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RUNNER.with(|r| *r.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(RUNNER.with(|r| r.borrow_mut().replace(Rc::new(runner))));
+    f()
+}
+
+fn dispatch(call: Call<'_>) -> Result<Output> {
+    let _trace = Trace::start(&call.cmd);
+    record(&call.cmd);
+    match RUNNER.with(|r| r.borrow().clone()) {
+        Some(runner) => runner.run(call),
+        None => Process.run(call),
+    }
+}
+
 /// Run `cmd` to completion, capturing output. When `cancel` fires the child is
 /// killed and an error is returned. stdin is closed. Returns shortly after the
 /// child exits even if a grandchild keeps its output pipes open.
@@ -162,66 +206,101 @@ pub fn run(cmd: Command, cancel: Option<&CancelToken>) -> Result<Output> {
 /// Like [`run`] but feeds `input` to the child's stdin (from its own thread, so
 /// a child that writes before it has read everything cannot deadlock).
 pub fn run_with_input(
-    mut cmd: Command,
+    cmd: Command,
     input: Option<Vec<u8>>,
     cancel: Option<&CancelToken>,
 ) -> Result<Output> {
-    let desc = format!("{:?}", cmd.get_program());
-    let _trace = Trace::start(&cmd);
-    record(&cmd);
-    let mut child = cmd
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("starting {desc}"))?;
-    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-        thread::spawn(move || {
-            use std::io::Write;
-            let _ = stdin.write_all(&bytes);
-        });
-    }
-    let out = drain(child.stdout.take().expect("piped"));
-    let err = drain(child.stderr.take().expect("piped"));
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("cancelled");
-        }
-        thread::sleep(Duration::from_millis(5));
-    };
-    let deadline = Instant::now() + PIPE_GRACE;
-    Ok(Output {
-        status,
-        stdout: out.finish(deadline),
-        stderr: err.finish(deadline),
+    dispatch(Call {
+        cmd,
+        input,
+        cancel,
+        timeout: None,
     })
 }
 
-/// Like [`run`] but turns a non-zero exit into an error carrying stderr.
+/// Like [`run`], stopped after `limit`: the error is a [`ToolError`] of kind
+/// [`crate::tool::Failure::TimedOut`].
+pub fn run_within(cmd: Command, limit: Duration, cancel: Option<&CancelToken>) -> Result<Output> {
+    dispatch(Call {
+        cmd,
+        input: None,
+        cancel,
+        timeout: Some(limit),
+    })
+}
+
+/// The real adapter: starts the program.
+pub struct Process;
+
+impl Runner for Process {
+    fn run(&self, call: Call<'_>) -> Result<Output> {
+        let Call {
+            mut cmd,
+            input,
+            cancel,
+            timeout,
+        } = call;
+        let desc = format!("{:?}", cmd.get_program());
+        let mut child = cmd
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("starting {desc}"))?;
+        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+            thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&bytes);
+            });
+        }
+        let out = drain(child.stdout.take().expect("piped"));
+        let err = drain(child.stderr.take().expect("piped"));
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("cancelled");
+            }
+            if let Some(limit) = timeout.filter(|l| started.elapsed() >= *l) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ToolError::timed_out(tool::what(&cmd), limit).into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let deadline = Instant::now() + PIPE_GRACE;
+        Ok(Output {
+            status,
+            stdout: out.finish(deadline),
+            stderr: err.finish(deadline),
+        })
+    }
+}
+
+/// Like [`run`] but turns a non-zero exit into a [`ToolError`] naming what
+/// failed and the relevant lines of its error output.
 pub fn run_ok(cmd: Command, cancel: Option<&CancelToken>) -> Result<Output> {
-    let desc = describe(&cmd);
+    let what = tool::what(&cmd);
     let out = run(cmd, cancel)?;
     if !out.success() {
-        bail!(
-            "`{desc}` failed ({}): {}",
-            out.status,
-            out.stderr
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("no error output")
-        );
+        return Err(ToolError::exited(what, &out.stderr).into());
     }
     Ok(out)
+}
+
+/// Hand the terminal to a program and wait for it: the editor, lazygit. The
+/// one place a bundled program runs without the seam, because it needs the
+/// terminal itself, not captured pipes.
+pub fn hand_off(mut cmd: Command) -> std::io::Result<ExitStatus> {
+    cmd.status()
 }
 
 pub fn describe(cmd: &Command) -> String {
@@ -256,6 +335,52 @@ mod tests {
         c.args(["-c", "echo boom >&2; exit 1"]);
         let e = run_ok(c, None).unwrap_err().to_string();
         assert!(e.contains("boom"), "{e}");
+    }
+
+    fn git(args: &[&str]) -> Command {
+        let mut c = Command::new("git");
+        c.args(args);
+        c
+    }
+
+    #[test]
+    fn a_failing_tool_is_a_typed_error_naming_what_failed() {
+        use crate::scripted::{Reply, Script};
+        use crate::tool::{Failure, failure_of};
+        let script = Script::new().on(
+            &["push"],
+            Reply::fail(
+                1,
+                "To /srv/r.git\n ! [rejected]  main -> main (fetch first)\nhint: pull first\n",
+            ),
+        );
+        let e = with_runner(script.clone(), || {
+            run_ok(git(&["-c", "k=v", "push", "origin"]), None).unwrap_err()
+        });
+        assert_eq!(failure_of(&e), Some(Failure::RejectedPush));
+        assert_eq!(
+            e.to_string(),
+            "git push failed: ! [rejected] main -> main (fetch first)"
+        );
+        assert_eq!(script.calls(), ["git -c k=v push origin"]);
+    }
+
+    #[test]
+    fn a_slow_tool_times_out_and_a_cancelled_one_stops() {
+        use crate::scripted::{Reply, Script};
+        use crate::tool::{Failure, failure_of};
+        let slow = Script::new().on(&["fetch"], Reply::ok("").after(Duration::from_secs(30)));
+        let start = Instant::now();
+        let e = with_runner(slow.clone(), || {
+            run_within(git(&["fetch"]), Duration::from_millis(50), None).unwrap_err()
+        });
+        assert_eq!(failure_of(&e), Some(Failure::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(3));
+
+        let token = CancelToken::new();
+        token.cancel();
+        let e = with_runner(slow, || run(git(&["fetch"]), Some(&token)).unwrap_err());
+        assert_eq!(e.to_string(), "cancelled");
     }
 
     #[test]
