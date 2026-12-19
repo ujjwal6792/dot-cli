@@ -16,7 +16,8 @@ use crate::error::{DwError, Kind};
 use crate::fsutil;
 use crate::pending::now_rfc3339;
 use crate::store::Store;
-use crate::track::{ensure_repo_clean, index_tree, refuse, rollback};
+use crate::track::{ensure_repo_clean, refuse};
+use crate::txn::{Saved, Scope, Txn};
 
 /// How many actions the journal remembers.
 pub const KEEP: usize = 20;
@@ -47,12 +48,6 @@ pub struct Entry {
     /// when absent). Undo is stale when one of them changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<Vec<(String, Option<String>)>>,
-}
-
-/// The repository, and chezmoi's state, before an action.
-pub struct Mark {
-    span: Span,
-    state: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -96,28 +91,35 @@ fn span(store: &Store) -> Result<Span> {
     let head = store.git(&["rev-parse", "HEAD"])?.stdout.trim().to_string();
     Ok(Span {
         head,
-        tree: index_tree(store)?,
+        tree: crate::txn::index_tree(store)?,
     })
 }
 
-/// The state before an action; call with the mutation lock held.
-pub fn mark(store: &Store) -> Option<Mark> {
-    Some(Mark {
-        span: span(store).ok()?,
-        state: crate::track::state_backup(store).ok()?,
-    })
+/// The repository, and chezmoi's state, before an action; call with the
+/// mutation lock held. Before the first commit there is nothing to journal.
+pub fn mark(store: &Store) -> Option<Saved> {
+    let saved = Saved::take(store, Scope::RepoAndState).ok()?;
+    saved.head()?;
+    Some(saved)
 }
 
 /// Journal the action that began at `before`. Nothing is recorded when the
 /// repository did not change.
-pub fn record(store: &Store, before: Option<Mark>, kind: &str, summary: String, actor: &str) {
+pub fn record(store: &Store, before: Option<Saved>, kind: &str, summary: String, actor: &str) {
     let (Some(before), Ok(after)) = (before, span(store)) else {
         return;
     };
-    if before.span == after {
+    let (Some(head), Some(tree)) = (before.head(), before.tree()) else {
+        return;
+    };
+    let span = Span {
+        head: head.into(),
+        tree: tree.into(),
+    };
+    if span == after {
         return;
     }
-    let state = before.state.and_then(|bytes| {
+    let state = before.state().flatten().and_then(|bytes| {
         let name = format!("{}.state", crate::snapshot::now_unix_nanos());
         fs::create_dir_all(blob_dir(store)).ok()?;
         fsutil::write_atomic(&blob_dir(store).join(&name), bytes).ok()?;
@@ -130,7 +132,7 @@ pub fn record(store: &Store, before: Option<Mark>, kind: &str, summary: String, 
             summary,
             actor: actor.into(),
             created: now_rfc3339(),
-            before: Some(before.span),
+            before: Some(span),
             after: Some(after),
             snapshot: None,
             state,
@@ -220,7 +222,7 @@ fn stale(why: String) -> anyhow::Error {
 
 /// Take back the newest journalled action.
 pub fn undo(store: &Store, dry_run: bool) -> Result<Undone> {
-    let _lock = if dry_run { None } else { Some(store.lock()?) };
+    let lock = if dry_run { None } else { Some(store.lock()?) };
     let mut journal = load(store);
     let Some(entry) = journal.entries.last().cloned() else {
         return Err(refuse("there is nothing to undo".into()));
@@ -251,18 +253,15 @@ pub fn undo(store: &Store, dry_run: bool) -> Result<Undone> {
             if before.tree != after.tree {
                 effects.push("restore the repository and index to how they were".into());
             }
-            if !dry_run {
-                if commit {
-                    store.git(&["reset", "--soft", "--quiet", before.head.as_str()])?;
-                }
-                if before.tree != after.tree {
-                    rollback(store, &before.tree)?;
-                }
-                if let Some(name) = &entry.state
-                    && let Ok(bytes) = fs::read(blob_dir(store).join(name))
-                {
-                    crate::track::state_restore(store, Some(bytes))?;
-                }
+            if let Some(lock) = &lock {
+                let state = entry
+                    .state
+                    .as_ref()
+                    .and_then(|name| fs::read(blob_dir(store).join(name)).ok());
+                let point = Saved::at(before.head.clone(), before.tree.clone(), state);
+                Txn::already_clean(store, lock, Scope::RepoAndState)?
+                    .run(|| point.restore(store, lock))
+                    .map_err(|e| e.into_error())?;
             }
         }
         (_, _, Some(snapshot)) => {

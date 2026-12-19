@@ -21,12 +21,14 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{DwError, Kind};
 use crate::exec;
+use crate::lock::Lock;
 use crate::pending::{Action, FileChange, Item, Preview};
 use crate::snapshot;
 use crate::source::{self, decode_source_path};
 use crate::statcache::{Inputs, Memo};
 use crate::store::Store;
 use crate::track::{self, Ctx, git_literal, refuse};
+use crate::txn::{Scope, Txn};
 
 const CHUNK: usize = 400;
 const VAULT_FIRST: &str = "run `dw vault init` first: the secret then moves to the vault";
@@ -896,11 +898,10 @@ pub(crate) fn stage_with(
         bail!("nothing to stage");
     }
     if !(dry_run || nothing) {
-        track::ensure_repo_clean(store)?;
-        let tree = track::index_tree(store)?;
-        let backup = track::state_backup(store)?;
+        let locked = lock.expect("held outside dry runs");
+        let txn = Txn::begin(store, locked, Scope::RepoAndState)?;
         let mut results = Vec::new();
-        let mut run = || -> Result<()> {
+        let run = || -> Result<()> {
             for chunk in files.chunks(CHUNK) {
                 let mut args: Vec<std::ffi::OsString> =
                     vec!["add".into(), "--secrets=ignore".into()];
@@ -956,8 +957,7 @@ pub(crate) fn stage_with(
                     rel: rel.clone(),
                 };
                 let item = track::plan_untrack(store, &Ctx::load(store)?, &hp, "human")?;
-                let lock = lock.expect("held outside dry runs");
-                let done = track::apply_items(store, lock, &[item])?;
+                let done = track::apply_items(store, locked, &[item])?;
                 if let Some(r) = done.iter().find(|r| r.status != track::Outcome::Applied) {
                     bail!(
                         "~/{rel}: {}",
@@ -968,11 +968,8 @@ pub(crate) fn stage_with(
             }
             Ok(())
         };
-        if let Err(e) = run() {
-            track::rollback(store, &tree)?;
-            track::state_restore(store, backup)?;
-            return Err(e.context("staging failed; the repository was left as before"));
-        }
+        txn.run(run)
+            .map_err(|e| e.context("staging failed; the repository was left as before"))?;
         let staged: Vec<String> = files
             .iter()
             .cloned()
@@ -1055,9 +1052,9 @@ fn prune_empty_dirs(repo: &Path, file: &Path) {
 /// `None` selects everything staged, including repository files that are not
 /// HOME files (such as a staged untrack's data changes).
 pub fn unstage(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<Done> {
-    let _lock = if dry_run { None } else { Some(store.lock()?) };
+    let lock = if dry_run { None } else { Some(store.lock()?) };
     let mark = (!dry_run).then(|| crate::undo::mark(store)).flatten();
-    let done = unstage_locked(store, sel, dry_run)?;
+    let done = unstage_locked(store, lock.as_ref(), sel, dry_run)?;
     if !dry_run {
         let summary = crate::undo::describe("unstage", &done.paths);
         crate::undo::record(store, mark, "unstage", summary, &crate::undo::actor(store));
@@ -1065,7 +1062,12 @@ pub fn unstage(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<D
     Ok(done)
 }
 
-fn unstage_locked(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<Done> {
+fn unstage_locked(
+    store: &Store,
+    lock: Option<&Lock>,
+    sel: Option<&[String]>,
+    dry_run: bool,
+) -> Result<Done> {
     let repo = store.repo();
     let ctx = Ctx::load(store)?;
     let vars = crate::variants::Variants::read(&repo)?;
@@ -1108,9 +1110,8 @@ fn unstage_locked(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Resul
     if dry_run {
         return Ok(done);
     }
-    track::ensure_repo_clean(store)?;
-    let tree = track::index_tree(store)?;
-    let backup = track::state_backup(store)?;
+    let lock = lock.expect("held outside dry runs");
+    let txn = Txn::begin(store, lock, Scope::RepoAndState)?;
     let run = || -> Result<()> {
         let in_head = head_paths(store, &sources);
         let (present, gone): (Vec<&String>, Vec<&String>) =
@@ -1143,11 +1144,8 @@ fn unstage_locked(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Resul
         }
         restore_last_written(store, &selected_targets)
     };
-    if let Err(e) = run() {
-        track::rollback(store, &tree)?;
-        track::state_restore(store, backup)?;
-        return Err(e.context("unstaging failed; the repository was left as before"));
-    }
+    txn.run(run)
+        .map_err(|e| e.context("unstaging failed; the repository was left as before"))?;
     Ok(done)
 }
 
@@ -1334,8 +1332,8 @@ pub struct Applied {
 /// after the scan is refused by chezmoi instead of overwritten. A Conflict named
 /// exactly is refused (exit 5); with `--all` or a folder it is skipped and listed.
 pub fn apply_incoming(store: &Store, paths: Option<&[String]>, dry_run: bool) -> Result<Applied> {
-    let _lock = (!dry_run).then(|| store.lock()).transpose()?;
-    let restored = crate::restores::apply(store, paths, dry_run)?;
+    let lock = (!dry_run).then(|| store.lock()).transpose()?;
+    let restored = crate::restores::apply(store, lock.as_ref(), paths, dry_run)?;
     let ctx = Ctx::load(store)?;
     let found = scan(store, &ctx)?;
     let pick = |state: State| -> Vec<String> {

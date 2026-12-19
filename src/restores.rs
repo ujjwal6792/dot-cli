@@ -2,8 +2,10 @@
 use crate::{
     changes::{self, Change, State},
     git_state::{HomeFile, SourceView},
+    lock::Lock,
     store::Store,
     track,
+    txn::{Scope, Txn},
 };
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -152,7 +154,12 @@ pub fn preview(store: &Store, path: &str) -> Result<String> {
     ))
 }
 /// Applies only candidates; caller holds the mutation lock. Forward entries remain.
-pub fn apply(store: &Store, paths: Option<&[String]>, dry: bool) -> Result<Vec<String>> {
+pub fn apply(
+    store: &Store,
+    lock: Option<&Lock>,
+    paths: Option<&[String]>,
+    dry: bool,
+) -> Result<Vec<String>> {
     let all = list(store)?;
     let chosen: Vec<_> = all.iter().filter(|c| selected(paths, &c.path)).collect();
     if chosen.is_empty() {
@@ -205,8 +212,14 @@ pub fn apply(store: &Store, paths: Option<&[String]>, dry: bool) -> Result<Vec<S
         return Ok(affected);
     }
     crate::git_state::safety_snapshot(store, &affected, "restore-at")?;
-    let backup = track::state_backup(store)?;
-    let result = (|| -> Result<()> {
+    let mut txn = Txn::begin(store, lock.expect("held outside dry runs"), Scope::State)?;
+    txn.also_undo("HOME's files", move || {
+        for (p, f) in before {
+            f.write(store, &p)?;
+        }
+        Ok(())
+    });
+    txn.run(|| -> Result<()> {
         for (p, f) in &rendered {
             f.write(store, p)?;
         }
@@ -220,13 +233,7 @@ pub fn apply(store: &Store, paths: Option<&[String]>, dry: bool) -> Result<Vec<S
             .cloned()
             .collect();
         save(store, &keep)
-    })();
-    if let Err(e) = result {
-        for (p, f) in before {
-            f.write(store, &p)?;
-        }
-        track::state_restore(store, backup)?;
-        return Err(e);
-    }
+    })
+    .map_err(|e| e.into_error())?;
     Ok(affected)
 }
