@@ -16,10 +16,11 @@ use toml_edit::{ArrayOfTables, Item, Table, value};
 use crate::assign::{self, Known};
 use crate::kinds;
 use crate::machine::Machine;
-use crate::pending::{FileChange, Item as Pending, Preview, Request};
+use crate::pending::{FileChange, Item as Pending, Request};
+use crate::plan::Said;
 use crate::repo::{self, DATA_FILE};
 use crate::store::Store;
-use crate::track::{self, Ctx, HomePath, new_item_old, refuse};
+use crate::track::{self, Ctx, HomePath, new_item, refuse};
 
 /// Variant contents, relative to the repository root.
 pub const DIR: &str = "home/.dotwarden/variants";
@@ -324,11 +325,7 @@ pub fn plan_add(
     requester: &str,
 ) -> Result<Pending> {
     let repo = store.repo();
-    let registry = repo::read_registry(&repo)?;
-    let mut notes = Vec::new();
-    if let Some(w) = Known::from_registry(&registry).check(target)? {
-        notes.push(format!("warning: {w}"));
-    }
+    Known::from_registry(&repo::read_registry(&repo)?).check(target)?;
     let entry = variant_entry(ctx, hp)?;
     let path = hp.rel.as_str();
     if entry.symlink {
@@ -362,36 +359,6 @@ pub fn plan_add(
         return Err(refuse(format!("{} is not a regular file", tilde(path))));
     }
     let file = unique_file(&repo, path, target);
-    let mut files = Vec::new();
-    let mut data = Vec::new();
-    if first {
-        files.push(change("remove", path, &entry.source));
-        files.push(change("add", path, &format!("{}.tmpl", entry.source)));
-        files.push(change("add", path, &repo_path(&default_file(path))));
-        notes.push(format!(
-            "the stored content of {} becomes its default variant",
-            tilde(path)
-        ));
-    }
-    files.push(change("add", path, &repo_path(&file)));
-    data.push(format!("add variant {target} for {}", tilde(path)));
-    notes.push(format!(
-        "the content of {} in HOME becomes the variant for {target}",
-        tilde(path)
-    ));
-    let mut after = existing.to_vec();
-    after.push(Variant {
-        target: target.into(),
-        file: file.clone(),
-    });
-    let effects = effects(&registry, path, existing, &after);
-    let preview = Preview {
-        files,
-        data,
-        notes,
-        effects,
-        ..Preview::default()
-    };
     let summary = format!("Add variant {target} for {}", tilde(path));
     let action = Request::VariantAdd(kinds::VariantAdd {
         path: path.into(),
@@ -400,7 +367,46 @@ pub fn plan_add(
         first,
         source: entry.source.clone(),
     });
-    new_item_old(store, requester, action, summary, preview, ctx)
+    new_item(store, requester, action, summary, Vec::new(), ctx)
+}
+
+/// What adding the variant `r` changes, as a preview lists it.
+pub fn add_words(store: &Store, r: &kinds::VariantAdd) -> Result<(Vec<FileChange>, Said)> {
+    let repo = store.repo();
+    let registry = repo::read_registry(&repo)?;
+    let (path, target) = (r.path.as_str(), r.target.as_str());
+    let mut notes = Vec::new();
+    if let Some(w) = Known::from_registry(&registry).check(target)? {
+        notes.push(format!("warning: {w}"));
+    }
+    let vars = Variants::read(&repo)?;
+    let existing = vars.get(path);
+    let mut files = Vec::new();
+    if r.first {
+        files.push(change("remove", path, &r.source));
+        files.push(change("add", path, &format!("{}.tmpl", r.source)));
+        files.push(change("add", path, &repo_path(&default_file(path))));
+        notes.push(format!(
+            "the stored content of {} becomes its default variant",
+            tilde(path)
+        ));
+    }
+    files.push(change("add", path, &repo_path(&r.file)));
+    notes.push(format!(
+        "the content of {} in HOME becomes the variant for {target}",
+        tilde(path)
+    ));
+    let mut after = existing.to_vec();
+    after.push(Variant {
+        target: target.into(),
+        file: r.file.clone(),
+    });
+    let said = Said {
+        data: vec![format!("add variant {target} for {}", tilde(path))],
+        notes,
+        effects: effects(&registry, path, existing, &after),
+    };
+    Ok((files, said))
 }
 
 /// Plan removing the variant of `hp` for `target`.
@@ -431,34 +437,6 @@ pub fn plan_remove(
             tilde(path)
         )));
     }
-    let mut files = Vec::new();
-    if repo.join(repo_path(&v.file)).is_file() {
-        files.push(change("remove", path, &repo_path(&v.file)));
-    }
-    let mut notes = Vec::new();
-    if last {
-        let plain = entry.source.strip_suffix(".tmpl").unwrap_or(&entry.source);
-        files.push(change("remove", path, &entry.source));
-        files.push(change("remove", path, &default));
-        files.push(change("add", path, plain));
-        notes.push(format!(
-            "the last variant: {} becomes a plain file with its default content",
-            tilde(path)
-        ));
-    }
-    let registry = repo::read_registry(&repo)?;
-    let after: Vec<Variant> = existing
-        .iter()
-        .filter(|e| e.target != target)
-        .cloned()
-        .collect();
-    let preview = Preview {
-        files,
-        data: vec![format!("remove variant {target} of {}", tilde(path))],
-        notes,
-        effects: effects(&registry, path, existing, &after),
-        ..Preview::default()
-    };
     let action = Request::VariantRemove(kinds::VariantRemove {
         path: path.into(),
         target: target.into(),
@@ -466,31 +444,63 @@ pub fn plan_remove(
         last,
         source: entry.source.clone(),
     });
-    new_item_old(
+    new_item(
         store,
         requester,
         action,
         format!("Remove variant {target} of {}", tilde(path)),
-        preview,
+        Vec::new(),
         ctx,
     )
 }
 
-/// The repository side of the guard of variant items.
-pub fn guard(store: &Store, action: &Request) -> Result<BTreeMap<String, String>> {
+/// What removing the variant `r` changes, as a preview lists it.
+pub fn remove_words(store: &Store, r: &kinds::VariantRemove) -> Result<(Vec<FileChange>, Said)> {
+    let repo = store.repo();
+    let (path, target) = (r.path.as_str(), r.target.as_str());
+    let mut files = Vec::new();
+    if repo.join(repo_path(&r.file)).is_file() {
+        files.push(change("remove", path, &repo_path(&r.file)));
+    }
+    let mut notes = Vec::new();
+    if r.last {
+        let plain = r.source.strip_suffix(".tmpl").unwrap_or(&r.source);
+        files.push(change("remove", path, &r.source));
+        files.push(change("remove", path, &repo_path(&default_file(path))));
+        files.push(change("add", path, plain));
+        notes.push(format!(
+            "the last variant: {} becomes a plain file with its default content",
+            tilde(path)
+        ));
+    }
+    let registry = repo::read_registry(&repo)?;
+    let vars = Variants::read(&repo)?;
+    let existing = vars.get(path);
+    let after: Vec<Variant> = existing
+        .iter()
+        .filter(|e| e.target != target)
+        .cloned()
+        .collect();
+    let said = Said {
+        data: vec![format!("remove variant {target} of {}", tilde(path))],
+        notes,
+        effects: effects(&registry, path, existing, &after),
+    };
+    Ok((files, said))
+}
+
+/// The repository side of the guard of a variant item of `path` whose
+/// tracked source is `source`.
+pub fn guard(store: &Store, path: &str, source: &str) -> Result<BTreeMap<String, String>> {
     let repo = store.repo();
     let vars = Variants::read(&repo)?;
-    let mut g = BTreeMap::new();
-    if let Request::VariantAdd(kinds::VariantAdd { path, source, .. })
-    | Request::VariantRemove(kinds::VariantRemove { path, source, .. }) = action
-    {
-        g.insert(format!("variants:{path}"), vars.fingerprint(path));
-        g.insert(
+    Ok(BTreeMap::from([
+        (format!("variants:{path}"), vars.fingerprint(path)),
+        (
             format!("tracked:{path}"),
             track::repo_fingerprint(&repo, source),
-        );
-    }
-    Ok(g)
+        ),
+    ]))
 }
 
 fn prune(repo: &Path, file: &Path) {
@@ -532,72 +542,74 @@ fn variants_table(doc: &mut toml_edit::DocumentMut) -> Result<&mut Table> {
         .context("`dotwarden.variants` is not a table")
 }
 
-/// Make the repository change of a variant item; returns the repository files
-/// that must change (the data file also does).
-pub fn exec(store: &Store, action: &Request) -> Result<BTreeSet<String>> {
+/// Add the variant `r`; returns the repository files that must change (the
+/// data file also does).
+pub fn add_variant(store: &Store, r: &kinds::VariantAdd) -> Result<BTreeSet<String>> {
+    let kinds::VariantAdd {
+        path,
+        target,
+        file,
+        first,
+        source,
+    } = r;
     let repo = store.repo();
     let mut expected = BTreeSet::new();
-    match action {
-        Request::VariantAdd(kinds::VariantAdd {
-            path,
-            target,
-            file,
-            first,
-            source,
-        }) => {
-            let content = fs::read(store.dirs.home.join(path))
-                .with_context(|| format!("reading {} in HOME", tilde(path)))?;
-            let safe = crate::detect::sanitize_copy(store, path, content)?;
-            crate::detect::write_extra(store, &safe.extra)?;
-            expected.extend(safe.extra.into_iter().map(|(rel, _)| rel));
-            let content = safe.bytes;
-            if *first {
-                let old = repo.join(source);
-                let default =
-                    fs::read(&old).with_context(|| format!("reading {}", old.display()))?;
-                let (dp, tp) = (repo_path(&default_file(path)), format!("{source}.tmpl"));
-                write(&repo.join(&dp), default)?;
-                write(&repo.join(&tp), template(path))?;
-                fs::remove_file(&old)?;
-                expected.extend([dp, tp, source.clone()]);
-            }
-            write(&repo.join(repo_path(file)), content)?;
-            expected.insert(repo_path(file));
-            let (p, t, f) = (path.clone(), target.clone(), file.clone());
-            repo::edit_data(&repo, |doc| {
-                let list = variants_table(doc)?
-                    .entry(&p)
-                    .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
-                    .as_array_of_tables_mut()
-                    .context("variants of this path are not a list of tables")?;
-                let mut e = Table::new();
-                e["target"] = value(t);
-                e["file"] = value(f);
-                list.push(e);
-                Ok(())
-            })?;
-        }
-        Request::VariantRemove(kinds::VariantRemove {
-            path,
-            target,
-            file,
-            last,
-            source,
-        }) => {
-            drop_entry(&repo, path, Some(target))?;
-            remove(&repo, &repo_path(file))?;
-            expected.insert(repo_path(file));
-            if *last {
-                let dp = repo_path(&default_file(path));
-                let default = fs::read(repo.join(&dp)).with_context(|| format!("reading {dp}"))?;
-                let plain = source.strip_suffix(".tmpl").unwrap_or(source);
-                write(&repo.join(plain), default)?;
-                remove(&repo, source)?;
-                remove(&repo, &dp)?;
-                expected.extend([dp, plain.to_string(), source.clone()]);
-            }
-        }
-        _ => unreachable!("not a variant action"),
+    let content = fs::read(store.dirs.home.join(path))
+        .with_context(|| format!("reading {} in HOME", tilde(path)))?;
+    let safe = crate::detect::sanitize_copy(store, path, content)?;
+    crate::detect::write_extra(store, &safe.extra)?;
+    expected.extend(safe.extra.into_iter().map(|(rel, _)| rel));
+    let content = safe.bytes;
+    if *first {
+        let old = repo.join(source);
+        let default = fs::read(&old).with_context(|| format!("reading {}", old.display()))?;
+        let (dp, tp) = (repo_path(&default_file(path)), format!("{source}.tmpl"));
+        write(&repo.join(&dp), default)?;
+        write(&repo.join(&tp), template(path))?;
+        fs::remove_file(&old)?;
+        expected.extend([dp, tp, source.clone()]);
+    }
+    write(&repo.join(repo_path(file)), content)?;
+    expected.insert(repo_path(file));
+    let (p, t, f) = (path.clone(), target.clone(), file.clone());
+    repo::edit_data(&repo, |doc| {
+        let list = variants_table(doc)?
+            .entry(&p)
+            .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .context("variants of this path are not a list of tables")?;
+        let mut e = Table::new();
+        e["target"] = value(t);
+        e["file"] = value(f);
+        list.push(e);
+        Ok(())
+    })?;
+    Ok(expected)
+}
+
+/// Remove the variant `r`; returns the repository files that must change (the
+/// data file also does).
+pub fn remove_variant(store: &Store, r: &kinds::VariantRemove) -> Result<BTreeSet<String>> {
+    let kinds::VariantRemove {
+        path,
+        target,
+        file,
+        last,
+        source,
+    } = r;
+    let repo = store.repo();
+    let mut expected = BTreeSet::new();
+    drop_entry(&repo, path, Some(target))?;
+    remove(&repo, &repo_path(file))?;
+    expected.insert(repo_path(file));
+    if *last {
+        let dp = repo_path(&default_file(path));
+        let default = fs::read(repo.join(&dp)).with_context(|| format!("reading {dp}"))?;
+        let plain = source.strip_suffix(".tmpl").unwrap_or(source);
+        write(&repo.join(plain), default)?;
+        remove(&repo, source)?;
+        remove(&repo, &dp)?;
+        expected.extend([dp, plain.to_string(), source.clone()]);
     }
     Ok(expected)
 }

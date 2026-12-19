@@ -131,14 +131,6 @@ pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard
             g.home
                 .insert(path.clone(), home_fingerprint(&home.join(path)));
         }
-        Request::VariantAdd(kinds::VariantAdd { path, .. }) => {
-            g.home
-                .insert(path.clone(), home_fingerprint(&home.join(path)));
-            g.repo.extend(crate::variants::guard(store, action)?);
-        }
-        Request::VariantRemove(_) => {
-            g.repo.extend(crate::variants::guard(store, action)?);
-        }
         Request::StashDrop(kinds::StashDrop { stash }) => {
             g.repo.insert(
                 format!("stash:{stash}"),

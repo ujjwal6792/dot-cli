@@ -1,4 +1,15 @@
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::lock::Lock;
+use crate::pending::Guard;
+use crate::plan::{Change, Done, Plan, Step};
+use crate::repo::DATA_FILE;
+use crate::store::Store;
+use crate::track::Ctx;
+use crate::variants;
 
 use super::{Human, Kind, Words};
 
@@ -35,5 +46,32 @@ impl Kind for VariantRemove {
 
     fn alone(&self) -> bool {
         true
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+        let guard = Guard {
+            repo: variants::guard(store, &self.path, &self.source)?,
+            ..Guard::default()
+        };
+        let (files, said) = variants::remove_words(store, self)?;
+        Ok(Some(Plan {
+            change: Change {
+                files,
+                ..Change::default()
+            },
+            guard,
+            said,
+            step: Some(Arc::new(self.clone())),
+        }))
+    }
+}
+
+impl Step for VariantRemove {
+    fn run(&self, store: &Store, _lock: &Lock, _requester: &str) -> Result<Done> {
+        Ok(Done {
+            expected: Some(variants::remove_variant(store, self)?),
+            optional: vec![DATA_FILE],
+            ..Done::default()
+        })
     }
 }

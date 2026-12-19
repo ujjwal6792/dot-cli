@@ -35,16 +35,6 @@ fn exec_item(store: &Store, item: &Item) -> Result<Vec<String>> {
         | Request::Push(_) => {
             unreachable!("run by apply_items")
         }
-        Request::VariantAdd(kinds::VariantAdd { path, target, .. }) => {
-            let expected = crate::variants::exec(store, &item.request)?;
-            let staged = verify_and_stage(store, &expected, &[DATA_FILE])?;
-            crate::variants::after_add(store, path, target)?;
-            Ok(staged)
-        }
-        Request::VariantRemove(_) => {
-            let expected = crate::variants::exec(store, &item.request)?;
-            verify_and_stage(store, &expected, &[DATA_FILE])
-        }
         Request::Assign(_)
         | Request::MachineAdd(_)
         | Request::MachineRename(_)
