@@ -39,8 +39,7 @@ Decisions
   limits): the last part of T37 should make the old one call the new one.
 
 Tests (48 binaries, 630 passed, 0 failed)
-- `exec`: a failing tool is a typed error with the message above; a slow tool times out and a
-  cancelled one stops (scripted, in process).
+- `exec`: a failing tool is a typed error; a slow tool times out, a cancelled one stops (scripted).
 - `tool`: table of captured git output (nothing spawned); the message keeps the fetch-first
   line, drops the command line and git's advice lines; chezmoi is named by its subcommand.
 - `remote`: the probe's three answers (public, not public, unreachable) with no network.
@@ -53,8 +52,7 @@ Tests (48 binaries, 630 passed, 0 failed)
 Changed messages
 - Every failed tool: "`git push -- origin main` failed (exit status: 1): <last line>" is now
   "git push failed: <relevant lines>".
-- New refusals: "\"nonsense\" is neither a URL nor a local path: ...", "<path> is not a git
-  repository: <git's reason>".
+- New refusals: "... is neither a URL nor a local path: ..."; "<path> is not a git repository: ...".
 
 Gaps
 - `changes.rs`/`cmds.rs` direct spawns and `changes::through_delta` (T35); `vault.rs` credential
