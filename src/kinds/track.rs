@@ -78,7 +78,11 @@ impl Kind for Track {
             record_folders,
             ..Change::default()
         };
-        Ok(Some(Plan { change, guard }))
+        Ok(Some(Plan {
+            change,
+            guard,
+            ..Plan::default()
+        }))
     }
 }
 

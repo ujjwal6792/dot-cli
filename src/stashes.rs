@@ -302,7 +302,7 @@ pub fn drop_locked(store: &Store, id: &str) -> Result<()> {
 }
 pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item> {
     let stash = get(store, id)?;
-    track::new_item(
+    track::new_item_old(
         store,
         &crate::pending::requester(store),
         crate::pending::Request::StashDrop(kinds::StashDrop {

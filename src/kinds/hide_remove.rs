@@ -49,7 +49,11 @@ impl Kind for HideRemove {
             remove_rules: vec![self.pattern.clone()],
             ..Change::default()
         };
-        Ok(Some(Plan { change, guard }))
+        Ok(Some(Plan {
+            change,
+            guard,
+            ..Plan::default()
+        }))
     }
 }
 

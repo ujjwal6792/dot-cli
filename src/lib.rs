@@ -38,6 +38,7 @@ pub mod pending;
 pub mod pins;
 pub mod plan;
 pub mod prefs;
+pub mod preview;
 pub mod progress;
 pub mod remote;
 pub mod render;

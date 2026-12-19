@@ -728,7 +728,7 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
         path: rel.to_string(),
         merge,
     });
-    track::new_item(store, requester, action, summary, preview, &ctx)
+    track::new_item_old(store, requester, action, summary, preview, &ctx)
 }
 
 // ---- editor -----------------------------------------------------------------

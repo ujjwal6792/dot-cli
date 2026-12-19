@@ -18,7 +18,7 @@ use crate::machine::{self, Machine};
 use crate::pending::{AssignChange, Item as Pending, Preview, Request};
 use crate::repo::{self, DATA_FILE, MACHINES_DIR};
 use crate::store::Store;
-use crate::track::{Ctx, HomePath, new_item, refuse};
+use crate::track::{Ctx, HomePath, new_item_old, refuse};
 
 fn registry_file(name: &str) -> String {
     format!("{MACHINES_DIR}/{name}.toml")
@@ -207,7 +207,7 @@ pub fn plan_assign(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    new_item(
+    new_item_old(
         store,
         requester,
         Request::Assign(kinds::Assign { key, changes }),
@@ -264,7 +264,7 @@ pub fn plan_add(store: &Store, ctx: &Ctx, machine: Machine, requester: &str) -> 
         ..Preview::default()
     };
     let summary = format!("Register machine {}", machine.name);
-    new_item(
+    new_item_old(
         store,
         requester,
         Request::MachineAdd(kinds::MachineAdd { machine }),
@@ -402,7 +402,7 @@ pub fn plan_rename(
         "Rename machine {old} to {new} ({} reference(s))",
         refs.len()
     );
-    new_item(
+    new_item_old(
         store,
         requester,
         Request::MachineRename(kinds::MachineRename {
@@ -516,7 +516,7 @@ pub fn plan_retire(store: &Store, ctx: &Ctx, name: &str, requester: &str) -> Res
         "Retire machine {name} ({} assignment(s) change)",
         touched.len()
     );
-    new_item(
+    new_item_old(
         store,
         requester,
         Request::MachineRetire(kinds::MachineRetire { name: name.into() }),

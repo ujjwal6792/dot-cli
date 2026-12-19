@@ -20,7 +20,7 @@ use crate::kinds;
 use crate::pending::{FileChange, Item, Preview, Request};
 use crate::prefs::{self, Def, Place, Prefs, Problem, SETTINGS};
 use crate::store::Store;
-use crate::track::{Ctx, new_item};
+use crate::track::{Ctx, new_item_old};
 use crate::tui::actions::{Key, Keymap, Scope, table};
 use crate::tui::keymap;
 
@@ -397,7 +397,7 @@ pub fn plan(store: &Store, d: &'static Def, value: Option<&str>, requester: &str
         name: d.key.into(),
         value,
     });
-    new_item(
+    new_item_old(
         store,
         requester,
         action,

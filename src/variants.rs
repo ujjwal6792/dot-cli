@@ -19,7 +19,7 @@ use crate::machine::Machine;
 use crate::pending::{FileChange, Item as Pending, Preview, Request};
 use crate::repo::{self, DATA_FILE};
 use crate::store::Store;
-use crate::track::{self, Ctx, HomePath, new_item, refuse};
+use crate::track::{self, Ctx, HomePath, new_item_old, refuse};
 
 /// Variant contents, relative to the repository root.
 pub const DIR: &str = "home/.dotwarden/variants";
@@ -400,7 +400,7 @@ pub fn plan_add(
         first,
         source: entry.source.clone(),
     });
-    new_item(store, requester, action, summary, preview, ctx)
+    new_item_old(store, requester, action, summary, preview, ctx)
 }
 
 /// Plan removing the variant of `hp` for `target`.
@@ -466,7 +466,7 @@ pub fn plan_remove(
         last,
         source: entry.source.clone(),
     });
-    new_item(
+    new_item_old(
         store,
         requester,
         action,

@@ -2,10 +2,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::guard::yes_no;
+use crate::hide::{HIDE_FILE, HideRules};
 use crate::pending::Guard;
-use crate::plan::{Change, Plan};
+use crate::plan::{Change, Plan, Said};
 use crate::store::Store;
-use crate::track::Ctx;
+use crate::track::{Ctx, plural};
 
 use super::{Human, Kind, Words};
 
@@ -39,24 +40,48 @@ impl Kind for HideAdd {
         false
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+        let repo = store.repo();
+        let home = &store.dirs.home;
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("rule:{}", self.pattern),
-            yes_no(crate::hide::has_rule(&store.repo(), &self.pattern)?),
+            yes_no(crate::hide::has_rule(&repo, &self.pattern)?),
         );
+        let mut text = std::fs::read_to_string(repo.join(HIDE_FILE)).unwrap_or_default();
+        text.push_str(&format!("\n{}\n", self.pattern));
+        let rules = HideRules::parse(home, &text)?;
+        let matching: Vec<&String> = ctx
+            .tracked
+            .files
+            .keys()
+            .filter(|t| rules.is_hidden(&home.join(t), false))
+            .collect();
+        let mut said = Said::default();
+        if !matching.is_empty() {
+            let shown: Vec<String> = matching.iter().take(5).map(|t| format!("~/{t}")).collect();
+            said.notes.push(format!(
+                "{} tracked by this rule stay tracked ({}{}); hiding only keeps new paths from being tracked",
+                plural(matching.len(), "file", "files"),
+                shown.join(", "),
+                if matching.len() > 5 { ", …" } else { "" }
+            ));
+        }
         let change = Change {
             add_rules: vec![self.pattern.clone()],
             ..Change::default()
         };
-        Ok(Some(Plan { change, guard }))
+        Ok(Some(Plan {
+            change,
+            guard,
+            said,
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hide::{HIDE_FILE, HideRules};
     use crate::source::Tracked;
 
     #[test]

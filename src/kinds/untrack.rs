@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::{assignments, repo_fingerprint, yes_no};
 use crate::pending::Guard;
-use crate::plan::{Change, Plan};
+use crate::plan::{Change, Plan, Said};
 use crate::store::Store;
 use crate::track::Ctx;
 
@@ -87,7 +87,22 @@ impl Kind for Untrack {
             drop_assignments: self.assignments.clone(),
             ..Change::default()
         };
-        Ok(Some(Plan { change, guard }))
+        let mut notes =
+            vec!["HOME files are kept on every machine; they just stop syncing".to_string()];
+        if let Some(above) = ctx.tracked.folder_above(&self.path) {
+            notes.push(format!(
+                "~/{above} is a tracked folder: the untracked file shows as New there again"
+            ));
+        }
+        let said = Said {
+            notes,
+            ..Said::default()
+        };
+        Ok(Some(Plan {
+            change,
+            guard,
+            said,
+        }))
     }
 }
 

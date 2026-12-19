@@ -15,7 +15,7 @@ use regex::Regex;
 use crate::kinds;
 use crate::pending::{FileChange, Item, Preview, Request};
 use crate::store::Store;
-use crate::track::{self, Ctx, new_item, refuse};
+use crate::track::{self, Ctx, new_item_old, refuse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -477,7 +477,7 @@ pub fn plan_move(
         ],
         ..Preview::default()
     };
-    new_item(
+    new_item_old(
         store,
         requester,
         action,

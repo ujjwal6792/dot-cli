@@ -82,5 +82,5 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
         path: rel.to_string(),
         files,
     });
-    track::new_item(store, requester, action, summary, preview, &ctx)
+    track::new_item_old(store, requester, action, summary, preview, &ctx)
 }

@@ -68,7 +68,11 @@ impl Kind for Fake {
             remove: self.gone.iter().map(|g| g.to_string()).collect(),
             ..Change::default()
         };
-        Ok(Some(Plan { change, guard }))
+        Ok(Some(Plan {
+            change,
+            guard,
+            ..Plan::default()
+        }))
     }
 }
 
@@ -235,4 +239,29 @@ fn a_hide_rule_and_a_track_of_a_file_it_hides_apply_one_by_one() {
     );
     let tracked = dotwarden::source::load(&store.repo()).unwrap();
     assert!(!tracked.is_tracked(".b"));
+}
+
+#[test]
+fn the_stored_preview_is_the_one_drawn_from_the_plan_carried_out() {
+    let t = base();
+    let store = t.store();
+    let dir = t.home.join(".config/x");
+    std::fs::create_dir_all(dir.join("inner/.git")).unwrap();
+    std::fs::write(dir.join("a.conf"), "a\n").unwrap();
+    std::fs::write(dir.join("inner/.git/HEAD"), "x\n").unwrap();
+    t.dw_ok(&["track", ".config/x"]);
+    let item = dotwarden::pending::load(&store).unwrap().items.remove(0);
+    let ctx = Ctx::load(&store).unwrap();
+    let plan = item.request.kind().plan(&store, &ctx).unwrap().unwrap();
+    let drawn = dotwarden::preview::draw(&store, &ctx, &plan).unwrap();
+    assert!(!drawn.files.is_empty());
+    assert_eq!(plan.guard, item.guard);
+    // The notes on what the folder walk left out of the request (here the
+    // nested .git folder) are not part of the plan: they come first in the
+    // stored preview and are the only difference.
+    let mut stored = item.preview.clone();
+    let left_out = stored.notes.len() - drawn.notes.len();
+    assert!(stored.notes[..left_out].iter().any(|n| n.contains(".git")));
+    stored.notes.drain(..left_out);
+    assert_eq!(stored, drawn);
 }

@@ -22,7 +22,7 @@ use crate::pending::{self, FileChange, Item as Pending, Preview, Request};
 use crate::repo;
 use crate::source::Tracked;
 use crate::store::Store;
-use crate::track::{self, Ctx, HomePath, new_item, refuse};
+use crate::track::{self, Ctx, HomePath, new_item_old, refuse};
 use crate::variants::{self, Pick, Variant, Variants};
 
 /// Variable files, relative to the repository root.
@@ -950,7 +950,7 @@ pub fn plan_set(
         target: target.map(str::to_string),
         value: value.into(),
     });
-    new_item(store, requester, action, summary, preview, ctx)
+    new_item_old(store, requester, action, summary, preview, ctx)
 }
 
 /// Plan removing one override, or (no target) the whole variable.
@@ -1013,7 +1013,7 @@ pub fn plan_unset(
         name: name.into(),
         target: target.map(str::to_string),
     });
-    new_item(store, requester, action, summary, preview, ctx)
+    new_item_old(store, requester, action, summary, preview, ctx)
 }
 
 /// Plan removing a variable or secret. While files reference it this is
@@ -1065,7 +1065,7 @@ pub fn plan_remove(
         force,
         secret,
     });
-    new_item(
+    new_item_old(
         store,
         requester,
         action,
@@ -1305,7 +1305,7 @@ pub fn plan_wire_literal(
         name: name.into(),
         literal: literal.map(str::to_string),
     });
-    new_item(
+    new_item_old(
         store,
         requester,
         action,

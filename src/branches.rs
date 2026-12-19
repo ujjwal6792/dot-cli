@@ -122,7 +122,7 @@ pub fn check_delete(store: &Store, name: &str, force: bool) -> Result<()> {
 }
 pub fn plan_delete(store: &Store, name: &str, force: bool) -> Result<Item> {
     check_delete(store, name, force)?;
-    track::new_item(
+    track::new_item_old(
         store,
         &crate::pending::requester(store),
         Request::BranchDelete(kinds::BranchDelete {

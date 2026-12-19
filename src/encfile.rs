@@ -13,7 +13,7 @@ use crate::kinds;
 use crate::pending::{FileChange, Item, Preview, Request};
 use crate::render;
 use crate::store::Store;
-use crate::track::{Ctx, HomePath, new_item, refuse};
+use crate::track::{Ctx, HomePath, new_item_old, refuse};
 use crate::values::RefStage;
 use crate::vault;
 
@@ -97,7 +97,7 @@ pub fn plan(store: &Store, ctx: &Ctx, hp: &HomePath, requester: &str) -> Result<
         file_id: id,
         source: entry.source.clone(),
     });
-    new_item(
+    new_item_old(
         store,
         requester,
         action,
@@ -189,7 +189,7 @@ pub fn plan_upgrade(store: &Store, ctx: &Ctx, requester: &str) -> Result<Item> {
         ],
         ..Preview::default()
     };
-    new_item(
+    new_item_old(
         store,
         requester,
         Request::UpgradeTemplates(kinds::UpgradeTemplates {

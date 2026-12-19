@@ -6,15 +6,28 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 
 use crate::hide::{self, HideRules};
-use crate::pending::{Guard, TrackFile};
+use crate::pending::{FileChange, Guard, TrackFile};
 use crate::store::Store;
 
-/// What a kind's request turns into: the typed change to the repository and
-/// the stale guard, the fingerprints of everything the change depends on.
+/// What a kind's request turns into: the typed change to the repository, the
+/// stale guard (the fingerprints of everything the change depends on) and
+/// what the kind says about it. The preview is drawn from it
+/// ([`crate::preview::draw`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     pub change: Change,
     pub guard: Guard,
+    pub said: Said,
+}
+
+/// What a kind says about its plan in a preview, in its own words, from the
+/// facts it read to make the plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    pub data: Vec<String>,
+    pub notes: Vec<String>,
+    /// Tracked files that start or stop applying on registry machines.
+    pub effects: Vec<String>,
 }
 
 /// A change to the repository. Changes of several items merge by putting their
@@ -34,6 +47,9 @@ pub struct Change {
     pub drop_assignments: Vec<String>,
     pub add_rules: Vec<String>,
     pub remove_rules: Vec<String>,
+    /// Other repository files and HOME files the kind's own step changes, as
+    /// the preview lists them.
+    pub files: Vec<FileChange>,
 }
 
 impl Change {
