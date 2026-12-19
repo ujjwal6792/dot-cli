@@ -55,6 +55,7 @@ pub mod tool;
 pub mod toolchain;
 pub mod track;
 pub mod tui;
+pub mod txn;
 pub mod undo;
 pub mod values;
 pub mod variants;

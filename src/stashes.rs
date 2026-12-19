@@ -4,6 +4,7 @@ use crate::{
     git_state::{HomeFile, SourceView},
     store::Store,
     track,
+    txn::{Scope, Txn},
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ pub fn get(store: &Store, id: Option<&str>) -> Result<Stash> {
         .context("stash not found")
 }
 pub fn push(store: &Store, dry: bool) -> Result<Stash> {
-    let _lock = store.lock()?;
+    let lock = store.lock()?;
     track::ensure_repo_clean(store)?;
     if !crate::restores::list(store)?.is_empty() {
         bail!("review or clear restore candidates before stashing");
@@ -163,8 +164,12 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
     if dry {
         return Ok(stash);
     }
-    let tree = track::index_tree(store)?;
-    let backup = track::state_backup(store)?;
+    let mut txn = Txn::already_clean(store, &lock, Scope::RepoAndState)?;
+    let tree = txn
+        .saved()
+        .tree()
+        .expect("the scope covers the index")
+        .to_string();
     crate::git_state::safety_snapshot(store, &stash.paths, "stash-push")?;
     let d = dir(store, &stash.id)?;
     fs::create_dir_all(&d)?;
@@ -193,7 +198,13 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
     store.git(&["update-ref", &reference, &stash.index_commit])?;
     // Write recovery metadata before changing either side.
     crate::fsutil::write_atomic(&d.join("meta.json"), serde_json::to_vec(&stash)?)?;
-    let result = (|| -> Result<()> {
+    txn.also_undo("HOME's files", move || {
+        for (p, f) in home {
+            f.write(store, &p)?;
+        }
+        Ok(())
+    });
+    txn.run(|| -> Result<()> {
         store.git(&["read-tree", "--reset", "-u", "HEAD"])?;
         for (p, f) in &clean_home {
             f.write(store, p)?;
@@ -206,19 +217,12 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
         }
         crate::fsutil::write_atomic(&d.join("meta.json"), serde_json::to_vec(&stash)?)?;
         Ok(())
-    })();
-    if let Err(e) = result {
-        track::rollback(store, &tree)?;
-        for (p, f) in home {
-            f.write(store, &p)?;
-        }
-        track::state_restore(store, backup)?;
-        return Err(e.context("stash retained for recovery; push rolled back"));
-    }
+    })
+    .map_err(|e| e.context("stash retained for recovery; push rolled back"))?;
     Ok(stash)
 }
 pub fn pop(store: &Store, id: Option<&str>, dry: bool) -> Result<Stash> {
-    let _lock = store.lock()?;
+    let lock = store.lock()?;
     track::ensure_repo_clean(store)?;
     let stash = get(store, id)?;
     if crate::history::resolve(store, "HEAD")? != stash.base
@@ -264,20 +268,21 @@ pub fn pop(store: &Store, id: Option<&str>, dry: bool) -> Result<Stash> {
         .map(|p| Ok((p.clone(), HomeFile::read(store, p)?)))
         .collect::<Result<_>>()?;
     crate::git_state::safety_snapshot(store, &stash.paths, "stash-pop")?;
-    let result = (|| -> Result<()> {
+    let mut txn = Txn::already_clean(store, &lock, Scope::Repo)?;
+    txn.also_undo("HOME's files", move || {
+        for (p, f) in before {
+            f.write(store, &p)?;
+        }
+        Ok(())
+    });
+    txn.run(|| -> Result<()> {
         store.git(&["read-tree", "--reset", "-u", &stash.index_commit])?;
         for (p, f) in &saved.home {
             f.write(store, p)?;
         }
         Ok(())
-    })();
-    if let Err(e) = result {
-        store.git(&["read-tree", "--reset", "-u", "HEAD"])?;
-        for (p, f) in before {
-            f.write(store, &p)?;
-        }
-        return Err(e.context("pop rolled back; stash retained"));
-    }
+    })
+    .map_err(|e| e.context("pop rolled back; stash retained"))?;
     drop_locked(store, &stash.id)?;
     Ok(stash)
 }

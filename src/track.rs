@@ -26,6 +26,7 @@ use crate::pending::{
 use crate::repo::DATA_FILE;
 use crate::source::{self, TrackState, Tracked};
 use crate::store::Store;
+use crate::txn::{Scope, Txn};
 
 /// Paths handed to one chezmoi or git invocation.
 const CHUNK: usize = 400;
@@ -1626,28 +1627,6 @@ pub(crate) fn stage(store: &Store, paths: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn index_tree(store: &Store) -> Result<String> {
-    Ok(git_literal(store, &["write-tree".as_ref()])?
-        .stdout
-        .trim()
-        .to_string())
-}
-
-/// Return index and working tree to `tree`, discarding whatever the failed item did.
-pub(crate) fn rollback(store: &Store, tree: &str) -> Result<()> {
-    git_literal(store, &["add".as_ref(), "-A".as_ref()])?;
-    git_literal(
-        store,
-        &[
-            "read-tree".as_ref(),
-            "--reset".as_ref(),
-            "-u".as_ref(),
-            OsStr::new(tree),
-        ],
-    )?;
-    Ok(())
-}
-
 /// Check that exactly the previewed repository paths changed, then stage them.
 pub(crate) fn verify_and_stage(
     store: &Store,
@@ -1852,28 +1831,6 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
     }
 }
 
-pub(crate) fn state_backup(store: &Store) -> Result<Option<Vec<u8>>> {
-    match fs::read(store.dirs.chezmoi_state()) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).context("reading chezmoi's state"),
-    }
-}
-
-/// Put chezmoi's persistent state back as it was before a failed track: `add`
-/// records last-written state for every file it touched.
-pub(crate) fn state_restore(store: &Store, backup: Option<Vec<u8>>) -> Result<()> {
-    let _guard = store.chezmoi_guard()?;
-    let path = store.dirs.chezmoi_state();
-    match backup {
-        Some(b) => crate::fsutil::write_atomic(&path, b),
-        None => match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        },
-    }
-}
-
 /// Items a review can apply together: plain file tracking, untracking and hide rules.
 fn batchable(item: &Item) -> bool {
     matches!(
@@ -2058,9 +2015,10 @@ fn exec_batch(store: &Store, ctx: &Ctx, items: &[&Item]) -> Result<Vec<Vec<Strin
         .collect())
 }
 
-/// Apply a run of batchable items as one transaction; when it fails, roll back
+/// Apply a run of batchable items as one transaction; when it fails, put it back
 /// and apply the items one by one so each failure is attributed to its item.
-fn apply_run(store: &Store, lock: &Lock, run: &[Item], out: &mut Vec<ItemResult>) -> Result<()> {
+/// `false` when the run stopped (see [`apply_items`]).
+fn apply_run(store: &Store, lock: &Lock, run: &[Item], out: &mut Vec<ItemResult>) -> Result<bool> {
     ensure_repo_clean(store)?;
     let ctx = Ctx::load(store)?;
     let mut slots: Vec<Option<ItemResult>> = Vec::new();
@@ -2082,9 +2040,8 @@ fn apply_run(store: &Store, lock: &Lock, run: &[Item], out: &mut Vec<ItemResult>
     let mut batched = false;
     if live.len() >= 2 {
         let items: Vec<&Item> = live.iter().map(|n| &run[*n]).collect();
-        let tree = index_tree(store)?;
-        let backup = state_backup(store)?;
-        match exec_batch(store, &ctx, &items) {
+        let txn = Txn::already_clean(store, lock, Scope::RepoAndState)?;
+        match txn.run(|| exec_batch(store, &ctx, &items)) {
             Ok(staged) => {
                 let mut tracked_now: Vec<String> = Vec::new();
                 for ((n, item), staged) in live.iter().zip(&items).zip(staged) {
@@ -2103,25 +2060,38 @@ fn apply_run(store: &Store, lock: &Lock, run: &[Item], out: &mut Vec<ItemResult>
                 }
                 batched = true;
             }
-            Err(_) => {
-                if let Err(re) = rollback(store, &tree) {
-                    bail!(
-                        "ROLLBACK FAILED ({re:#}); run `git reset --hard` and `git clean -fd` in {}",
-                        store.repo().display()
-                    );
+            Err(e) if e.restored() => {}
+            Err(e) => {
+                let message = e.to_string();
+                for n in &live {
+                    slots[*n] = Some(item_result(
+                        &run[*n],
+                        Outcome::Failed,
+                        Some(message.clone()),
+                        vec![],
+                    ));
                 }
-                state_restore(store, backup)
-                    .context("chezmoi's state could not be restored after a failed batch")?;
+                out.extend(slots.into_iter().flatten());
+                return Ok(false);
             }
         }
     }
+    let mut going = true;
     if !batched {
-        for n in live {
-            slots[n] = apply_items(store, lock, std::slice::from_ref(&run[n]))?.pop();
+        for (k, &n) in live.iter().enumerate() {
+            let mut one = Vec::new();
+            going = apply_each(store, lock, std::slice::from_ref(&run[n]), &mut one)?;
+            slots[n] = one.pop();
+            if !going {
+                for m in &live[k + 1..] {
+                    slots[*m] = Some(not_applied(&run[*m]));
+                }
+                break;
+            }
         }
     }
     out.extend(slots.into_iter().flatten());
-    Ok(())
+    Ok(going)
 }
 
 fn item_result(
@@ -2219,25 +2189,42 @@ fn apply_review_items(
     let mut i = 0;
     while i < items.len() {
         let len = items[i..].iter().take_while(|it| batchable(it)).count();
-        if len >= 2 {
-            apply_run(store, lock, &items[i..i + len], out)?;
-            i += len;
+        let n = len.max(1);
+        let going = if len >= 2 {
+            apply_run(store, lock, &items[i..i + n], out)?
         } else {
-            out.extend(apply_items(store, lock, &items[i..=i])?);
-            i += 1;
+            apply_each(store, lock, &items[i..=i], out)?
+        };
+        i += n;
+        if !going {
+            out.extend(items[i..].iter().map(not_applied));
+            break;
         }
     }
     Ok(())
 }
 
 /// Apply `items` in order, each all-or-nothing. A stale item is skipped and a
-/// failed one is rolled back (repository and chezmoi state); the others still
-/// apply. The caller holds the lock.
+/// failed one is put back (repository and chezmoi state); the others still
+/// apply, unless the repository could not be put back: then the run stops and
+/// the rest are reported as not applied. The caller holds the lock.
 pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<ItemResult>> {
-    ensure_repo_clean(store)?;
     let mut results = Vec::new();
+    apply_each(store, lock, items, &mut results)?;
+    Ok(results)
+}
+
+/// [`apply_items`], appending to `results`; `false` when the run stopped.
+fn apply_each(
+    store: &Store,
+    lock: &Lock,
+    items: &[Item],
+    results: &mut Vec<ItemResult>,
+) -> Result<bool> {
+    ensure_repo_clean(store)?;
     let mut tracked_now: Vec<String> = Vec::new();
-    for item in items {
+    let mut stopped = false;
+    for (n, item) in items.iter().enumerate() {
         let result = |status, message: Option<String>, staged| ItemResult {
             id: item.id,
             kind: item.action.kind_name(),
@@ -2252,13 +2239,17 @@ pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<Ite
             results.push(result(Outcome::Stale, Some(reason), vec![]));
             continue;
         }
-        let tree = index_tree(store)?;
         let tracks = matches!(
             item.action,
             Action::Track { .. } | Action::VariantAdd { .. }
         );
-        let backup = if tracks { state_backup(store)? } else { None };
-        let outcome = match &item.action {
+        let scope = if tracks {
+            Scope::RepoAndState
+        } else {
+            Scope::Repo
+        };
+        let txn = Txn::already_clean(store, lock, scope)?;
+        let outcome = txn.run(|| match &item.action {
             Action::Discard { files, .. } => {
                 crate::changes::discard_files(store, files, &item.requester).map(|snap| {
                     crate::undo::record_discard(store, snap.clone(), files, &item.requester);
@@ -2293,7 +2284,7 @@ pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<Ite
                 crate::remote::exec_action(store, &item.action).map(|note| (Vec::new(), Some(note)))
             }
             _ => exec_item(store, &ctx, item).map(|staged| (staged, None)),
-        };
+        });
         match outcome {
             Ok((staged, note)) => {
                 let mut r = result(Outcome::Applied, note, staged);
@@ -2306,17 +2297,12 @@ pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<Ite
                 results.push(r);
             }
             Err(e) => {
-                let mut message = format!("{e:#}");
-                if let Err(re) = rollback(store, &tree) {
-                    message.push_str(&format!(
-                        "; ROLLBACK FAILED ({re:#}); run `git reset --hard` and `git clean -fd` in {}",
-                        store.repo().display()
-                    ));
+                stopped = !e.restored();
+                results.push(result(Outcome::Failed, Some(e.to_string()), vec![]));
+                if stopped {
+                    results.extend(items[n + 1..].iter().map(not_applied));
+                    break;
                 }
-                if tracks && let Err(re) = state_restore(store, backup) {
-                    message.push_str(&format!("; chezmoi's state could not be restored ({re:#})"));
-                }
-                results.push(result(Outcome::Failed, Some(message), vec![]));
             }
         }
     }
@@ -2324,7 +2310,17 @@ pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<Ite
         // Detection only proposes; a failure here must not fail the apply.
         let _ = crate::values::propose_wires(store, lock, &tracked_now);
     }
-    Ok(results)
+    Ok(!stopped)
+}
+
+/// An item the run stopped before.
+fn not_applied(item: &Item) -> ItemResult {
+    item_result(
+        item,
+        Outcome::Failed,
+        Some("not applied: the run stopped because an earlier item could not be put back".into()),
+        vec![],
+    )
 }
 
 /// Delete chezmoi's last-written state of untracked targets (and of folders that

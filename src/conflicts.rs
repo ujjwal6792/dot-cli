@@ -23,6 +23,7 @@ use crate::pending::{Action, FileChange, Item, Preview};
 use crate::snapshot;
 use crate::store::Store;
 use crate::track::{self, Ctx, refuse};
+use crate::txn::{self, Scope, Txn, TxnError};
 
 /// How many commits are searched for the base content.
 const HISTORY: usize = 60;
@@ -585,17 +586,13 @@ fn write_private_keep_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
 /// Make the committed version the last-written content of `rel` (so a HOME
 /// file that differs from it is a plain Local change), then stage HOME.
 fn stage_local(store: &Store, lock: &Lock, rel: &str) -> Result<()> {
-    let backup = track::state_backup(store)?;
     let run = || -> Result<()> {
         changes::restore_last_written(store, &BTreeSet::from([rel]))?;
         changes::stage_with(store, Some(&[rel.to_string()]), false, Some(lock))?;
         Ok(())
     };
-    if let Err(e) = run() {
-        track::state_restore(store, backup)?;
-        return Err(e.context(format!("~/{rel} was not resolved")));
-    }
-    Ok(())
+    txn::transact(store, lock, Scope::State, run)?
+        .map_err(|e| e.context(format!("~/{rel} was not resolved")))
 }
 
 /// Resolve the conflict at `rel` while holding the mutation lock.
@@ -640,7 +637,7 @@ pub fn resolve_locked(
     match how {
         How::Local => stage_local(store, lock, rel)?,
         How::Incoming => {
-            let backup = track::state_backup(store)?;
+            let txn = Txn::begin(store, lock, Scope::State)?;
             out.snapshot =
                 snapshot::take(store, &[rel.to_string()], "resolve", actor)?.map(|s| s.id);
             let args: [&OsStr; 4] = [
@@ -649,10 +646,8 @@ pub fn resolve_locked(
                 "--parent-dirs".as_ref(),
                 abs.as_os_str(),
             ];
-            if let Err(e) = store.chezmoi_locked(&args) {
-                track::state_restore(store, backup)?;
-                return Err(e.context(format!("~/{rel} was not resolved")));
-            }
+            txn.run(|| store.chezmoi_locked(&args))
+                .map_err(|e| e.context(format!("~/{rel} was not resolved")))?;
         }
         How::Text(text) => {
             let (before, mode) = match fs::read(&abs) {
@@ -665,12 +660,14 @@ pub fn resolve_locked(
                 out.snapshot =
                     snapshot::take(store, &[rel.to_string()], "resolve", actor)?.map(|s| s.id);
                 write_private_keep_mode(&abs, text.as_bytes(), mode)?;
-                if let Err(e) = stage_local(store, lock, rel) {
-                    if let Some(b) = &before {
-                        let _ = write_private_keep_mode(&abs, b, mode);
-                    }
-                    return Err(e);
+                let mut txn = Txn::begin(store, lock, Scope::State)?;
+                if let Some(b) = &before {
+                    txn.also_undo(format!("~/{rel}"), || {
+                        write_private_keep_mode(&abs, b, mode)
+                    });
                 }
+                txn.run(|| stage_local(store, lock, rel))
+                    .map_err(TxnError::into_error)?;
             }
         }
         How::Merge => unreachable!("turned into a text above"),

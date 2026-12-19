@@ -16,6 +16,7 @@ use crate::changes::{self, State};
 use crate::error::{DwError, Kind};
 use crate::store::Store;
 use crate::track::{self, Ctx, git_literal, refuse};
+use crate::txn::{Scope, Txn};
 
 const CONTEXT: usize = 3;
 const HIDDEN: &str = "«hidden: possible secret»";
@@ -404,7 +405,7 @@ pub fn apply(
     if dry_run {
         return Ok(out);
     }
-    let _lock = lock;
+    let lock = lock.expect("held outside dry runs");
     let source = g.source.expect("editable ground has a source");
     let text = match side {
         Side::Stage => merge(&g.old, &g.new, &take),
@@ -413,9 +414,7 @@ pub fn apply(
             merge(&g.old, &g.new, &keep)
         }
     };
-    track::ensure_repo_clean(store)?;
-    let tree = track::index_tree(store)?;
-    let backup = track::state_backup(store)?;
+    let txn = Txn::begin(store, &lock, Scope::RepoAndState)?;
     let mark = crate::undo::mark(store);
     let run = || -> Result<()> {
         fs::write(store.repo().join(&source), text)?;
@@ -424,11 +423,8 @@ pub fn apply(
         let changed: Vec<String> = track::unstaged(store)?.into_iter().collect();
         track::stage(store, &changed)
     };
-    if let Err(e) = run() {
-        track::rollback(store, &tree)?;
-        track::state_restore(store, backup)?;
-        return Err(e.context("staging failed; the repository was left as before"));
-    }
+    txn.run(run)
+        .map_err(|e| e.context("staging failed; the repository was left as before"))?;
     let (kind, verb) = match side {
         Side::Stage => ("stage", "stage lines of"),
         Side::Unstage => ("unstage", "unstage lines of"),
