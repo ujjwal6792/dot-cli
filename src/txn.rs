@@ -164,14 +164,26 @@ impl Saved {
         }
     }
 
-    /// Return the repository and chezmoi's state to this point, attempting
-    /// every step; the steps that failed.
-    pub fn put_back(&self, store: &Store, _lock: &Lock) -> Vec<Failure> {
+    /// Return the repository and chezmoi's state to this point (undo does),
+    /// attempting every step; the error names each step that failed.
+    pub fn restore(&self, store: &Store, _lock: &Lock) -> Result<()> {
         let mut failures = Vec::new();
         self.put_back_repo(store, &mut failures);
         self.put_back_state(store, &mut failures);
-        failures
+        if failures.is_empty() {
+            return Ok(());
+        }
+        Err(anyhow::anyhow!("{}", list(&failures)))
     }
+}
+
+/// "the index and working tree (…); chezmoi's state (…)".
+fn list(failures: &[Failure]) -> String {
+    failures
+        .iter()
+        .map(|x| format!("{} ({:#})", x.step, x.error))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn head(store: &Store) -> Option<String> {
@@ -275,12 +287,12 @@ impl fmt::Display for TxnError {
                 failures,
                 recovery,
             } => {
-                write!(f, "{source:#}; NOT PUT BACK: ")?;
-                for (n, x) in failures.iter().enumerate() {
-                    let sep = if n == 0 { "" } else { "; " };
-                    write!(f, "{sep}{} ({:#})", x.step, x.error)?;
-                }
-                write!(f, "; to recover: {}", recovery.join("; "))
+                write!(
+                    f,
+                    "{source:#}; NOT PUT BACK: {}; to recover: {}",
+                    list(failures),
+                    recovery.join("; ")
+                )
             }
         }
     }

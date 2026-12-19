@@ -1627,28 +1627,6 @@ pub(crate) fn stage(store: &Store, paths: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn index_tree(store: &Store) -> Result<String> {
-    Ok(git_literal(store, &["write-tree".as_ref()])?
-        .stdout
-        .trim()
-        .to_string())
-}
-
-/// Return index and working tree to `tree`, discarding whatever the failed item did.
-pub(crate) fn rollback(store: &Store, tree: &str) -> Result<()> {
-    git_literal(store, &["add".as_ref(), "-A".as_ref()])?;
-    git_literal(
-        store,
-        &[
-            "read-tree".as_ref(),
-            "--reset".as_ref(),
-            "-u".as_ref(),
-            OsStr::new(tree),
-        ],
-    )?;
-    Ok(())
-}
-
 /// Check that exactly the previewed repository paths changed, then stage them.
 pub(crate) fn verify_and_stage(
     store: &Store,
@@ -1850,28 +1828,6 @@ fn exec_item(store: &Store, ctx: &Ctx, item: &Item) -> Result<Vec<String>> {
             crate::machines::finish(store, &item.action)?;
             Ok(staged)
         }
-    }
-}
-
-pub(crate) fn state_backup(store: &Store) -> Result<Option<Vec<u8>>> {
-    match fs::read(store.dirs.chezmoi_state()) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).context("reading chezmoi's state"),
-    }
-}
-
-/// Put chezmoi's persistent state back as it was before a failed track: `add`
-/// records last-written state for every file it touched.
-pub(crate) fn state_restore(store: &Store, backup: Option<Vec<u8>>) -> Result<()> {
-    let _guard = store.chezmoi_guard()?;
-    let path = store.dirs.chezmoi_state();
-    match backup {
-        Some(b) => crate::fsutil::write_atomic(&path, b),
-        None => match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        },
     }
 }
 
