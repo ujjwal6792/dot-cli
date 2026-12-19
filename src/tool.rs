@@ -171,14 +171,25 @@ pub fn what(cmd: &Command) -> String {
 
 const RELEVANT_LINES: usize = 4;
 
+/// The fixed advice git prints after "Could not read from remote repository.".
+const ADVICE: [&str; 2] = [
+    "Please make sure you have the correct access rights",
+    "and the repository exists.",
+];
+
 /// The lines of a tool's error output that say what happened: git's advice
 /// (`hint:`) and the `To <url>` line of a push are left out, the rest is kept
-/// (a rejected push keeps its `(fetch first)` line), joined on one line.
+/// (a rejected push keeps its `(fetch first)` line), and so is that fixed advice; joined on one line.
 pub fn relevant(stderr: &str) -> String {
     stderr
         .lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|l| !l.is_empty() && !l.starts_with("hint:") && !l.starts_with("To "))
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("hint:")
+                && !l.starts_with("To ")
+                && !ADVICE.contains(&l.as_str())
+        })
         .take(RELEVANT_LINES)
         .collect::<Vec<_>>()
         .join("; ")
@@ -263,6 +274,16 @@ mod tests {
             e.to_string(),
             "git push failed: ! [rejected] main -> main (fetch first); \
              error: failed to push some refs to '/srv/r.git'"
+        );
+
+        let gone = "fatal: '/nowhere' does not appear to be a git repository\n\
+                    fatal: Could not read from remote repository.\n\n\
+                    Please make sure you have the correct access rights\n\
+                    and the repository exists.\n";
+        assert_eq!(
+            relevant(gone),
+            "fatal: '/nowhere' does not appear to be a git repository; \
+             fatal: Could not read from remote repository."
         );
     }
 

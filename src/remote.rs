@@ -296,15 +296,24 @@ pub fn is_local_path(url: &str) -> bool {
     url.starts_with(['/', '~']) || url.starts_with("./") || url.starts_with("file://")
 }
 
-/// The remote as git will see it: a leading `~` is the home directory (git
-/// does not expand it itself).
+/// The remote as it is stored: a leading `~` is the home directory (git does
+/// not expand it itself) and a leading `./` is the directory the command runs
+/// in, so the same remote results wherever it is approved.
 pub fn expand_local(store: &Store, url: &str) -> String {
-    match url.strip_prefix('~') {
-        Some(rest) if host_of(url) == Host::Local && (rest.is_empty() || rest.starts_with('/')) => {
-            format!("{}{rest}", store.dirs.home.display())
-        }
-        _ => url.to_string(),
+    if host_of(url) != Host::Local {
+        return url.to_string();
     }
+    if let Some(rest) = url.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return format!("{}{rest}", store.dirs.home.display());
+    }
+    if let Some(rest) = url.strip_prefix("./")
+        && let Ok(here) = std::env::current_dir()
+    {
+        return here.join(rest).display().to_string();
+    }
+    url.to_string()
 }
 
 /// A local remote must be written strictly (checked when a request is made).
@@ -420,6 +429,7 @@ fn refuse_public(store: &Store, url: &str) -> Result<()> {
 }
 
 pub fn plan_add_item(store: &Store, name: &str, url: &str, requester: &str) -> Result<Item> {
+    let url = &expand_local(store, url);
     plan_add(store, name, url)?;
     refuse_public(store, url)?;
     let notes = match host_of(url) {
@@ -1180,6 +1190,7 @@ pub fn drop_satisfied(
 /// Remove pending requests to add exactly this remote, now that a human added
 /// it directly; the lines say what was removed. The caller holds the lock.
 pub fn forget_added(store: &Store, lock: &crate::lock::Lock, name: &str, url: &str) -> Vec<String> {
+    let url = &expand_local(store, url);
     let ids: Vec<u64> = match crate::pending::load(store) {
         Ok(list) => list
             .items

@@ -170,6 +170,36 @@ fn a_local_remote_is_written_strictly_and_must_be_a_git_repository() {
 }
 
 #[test]
+fn a_dot_slash_remote_is_where_the_command_runs_and_stored_absolute() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let b = bare(&t, "r.git");
+    fs::rename(&b, t.home.join("r.git")).unwrap();
+    // A queued request carries the absolute path, so approving it elsewhere adds the same remote.
+    let queued = run_with(&t, true, &["remote", "add", "q", "./r.git", "--yes"]);
+    assert_eq!(queued.code, 3, "{}{}", queued.out, queued.err);
+    let want = format!("{}/r.git", t.home.display());
+    let items = t.dw_json(&["pending", "list"]);
+    assert!(
+        items["items"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains(&want),
+        "{items}"
+    );
+    let r = dw(&t, &["remote", "add", "origin", "./r.git", "--yes"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let list = t.dw_json(&["remote", "list"]);
+    let urls: Vec<&str> = list["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, [want.as_str()]);
+}
+
+#[test]
 fn a_rejected_push_keeps_its_fetch_first_line_and_not_the_command_line() {
     let (a, remote) = machine_a();
     let b = machine_b(&remote);

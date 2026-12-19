@@ -567,7 +567,9 @@ one-time human confirmation that the remote is private, stored per remote in
 **Local remotes are strict** (T37). A remote that is not a URL (`https://`,
 `ssh://`, `git://`, or `host:path`) must be an absolute path, start with `~` or
 `./`, or be a `file://` URL: `dw remote add origin nonsense` is refused (exit 2).
-A leading `~` is stored as the home directory. When the remote is added, a local
+A leading `~` is stored as the home directory, and a leading `./` as the
+directory the command is run in (an agent's queued request carries the same
+absolute path). When the remote is added, a local
 path must pass `git ls-remote`, or it is refused (exit 2) with git's reason.
 
 **Clone pushes the registration.** `dw clone` by a human pushes the "Register
