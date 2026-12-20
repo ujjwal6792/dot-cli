@@ -12,10 +12,14 @@ use crate::store::Store;
 
 use super::{Asker, Outcome, Touched, What};
 
+/// A resolved file may hold entries, hide rules, values or machines.
 const RESOLVED: Touched = Touched {
     status: true,
     changes: true,
     tracked: true,
+    hide: true,
+    values: true,
+    machines: true,
     ..Touched::NONE
 };
 

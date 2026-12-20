@@ -125,7 +125,9 @@ pub fn run(store: &Store, step: &Step, guard: &str) -> Result<Outcome<Ran>> {
             status: true,
             changes: true,
             tracked: true,
+            hide: true,
             values: true,
+            machines: true,
             ..Touched::NONE
         },
         Step::StashPush | Step::StashPop(_) => Touched {
@@ -133,6 +135,9 @@ pub fn run(store: &Store, step: &Step, guard: &str) -> Result<Outcome<Ran>> {
             status: true,
             changes: true,
             tracked: true,
+            hide: true,
+            values: true,
+            machines: true,
             ..Touched::NONE
         },
         Step::Restore(..) => Touched {

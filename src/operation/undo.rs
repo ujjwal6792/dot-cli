@@ -36,12 +36,8 @@ pub fn revert(store: &Store, commit: &str) -> Result<Outcome<Done>> {
     Ok(Outcome {
         what: What::Ran(Done::Reverted(c)),
         advice: vec![Advice::Incoming],
-        touched: Touched {
-            status: true,
-            commits: true,
-            changes: true,
-            ..Touched::NONE
-        },
+        // The reverted commit may have changed any of the repository's content.
+        touched: super::pull::PULLED,
     })
 }
 

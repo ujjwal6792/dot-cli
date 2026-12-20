@@ -62,7 +62,8 @@ static JSON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// Print JSON instead of human output (`--json`), for the whole run: set once
 /// as the CLI starts.
 pub fn set_json(on: bool) {
-    let _ = JSON.set(on);
+    let first = *JSON.get_or_init(|| on);
+    debug_assert_eq!(first, on, "--json is set once per run");
 }
 
 /// Whether this run prints JSON (`--json`).

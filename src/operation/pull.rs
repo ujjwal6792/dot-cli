@@ -34,11 +34,16 @@ const FETCHED: Touched = Touched {
     ..Touched::NONE
 };
 
-/// A pull or a merge also brings incoming files.
-const PULLED: Touched = Touched {
+/// A pull or a merge also brings incoming files, and the repository's
+/// tracked entries, hide rules, values and machines.
+pub(crate) const PULLED: Touched = Touched {
     status: true,
     commits: true,
     changes: true,
+    tracked: true,
+    hide: true,
+    values: true,
+    machines: true,
     ..Touched::NONE
 };
 

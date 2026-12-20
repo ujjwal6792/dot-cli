@@ -55,12 +55,7 @@ pub fn plan(store: &Store, opts: &Opts, agreed: bool) -> Result<Outcome<Planned>
         what: What::Ran(Planned::Plan(Box::new(plan))),
         advice: Vec::new(),
         // The pull may have brought commits and incoming files.
-        touched: Touched {
-            status: true,
-            commits: true,
-            changes: true,
-            ..Touched::NONE
-        },
+        touched: super::pull::PULLED,
     })
 }
 

@@ -239,6 +239,10 @@ fn remote_add() {
         let got = one_got(remotes::add(&store, plan, who.agreed(), None));
         assert_eq!(has_remote(&t, "origin"), got.0 != "pending");
         assert_eq!(pending(&t) == ["remote_add"], got.0 == "pending");
+        if matches!(state, Stale) {
+            let now = repo_git(&t, &["remote", "get-url", "origin"]);
+            assert_eq!(now.trim(), "/elsewhere.git", "the remote set by hand stays");
+        }
         got
     });
 }
@@ -543,6 +547,23 @@ fn machine_retire() {
         }
         let got = items_got(run(&store, vec![item], Mode::Apply, who.agreed()));
         assert_eq!(pending(&t) == ["machine_retire"], got.0 == "pending");
+        if matches!(got.0, "pending" | "stale") {
+            let list = t.dw_json(&["machine", "list"]);
+            let name = if matches!(state, Stale) {
+                "gamma"
+            } else {
+                "beta"
+            };
+            let m = list["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == name);
+            assert!(
+                m.is_some_and(|m| m["retired"] != true),
+                "{name} is still there: {list}"
+            );
+        }
         got
     });
 }
