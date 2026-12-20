@@ -443,13 +443,10 @@ apply → changes_incoming.apply, confirm_apply.apply, assign.apply
 apply all → changes_incoming.apply all
 apply checked → review.apply checked
 assign → files.assign, changes_local.assign, changes_staged.assign, changes_incoming.assign, changes_conflicts.assign
-back → files.back, commit_files.back, commit_diff.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
-  ! keys.back: F(12) is back's key in Files; back keeps h / ← / Backspace
-  ! keys.back: F(12) is back's key in Files; back keeps Esc
+back → files.back, files.back, files.back, commit_files.back, commit_diff.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
 bigger view → global.bigger view
 both → conflict.both
-bottom → commit_diff.bottom, log.bottom
-  ! keys.bottom: F(12) is bottom's key in Git · Diff of a commit file; bottom keeps End
+bottom → global.bottom, commit_diff.bottom, log.bottom
 cancel → value_input.cancel, conflict.cancel, conflict_confirm.cancel, review.cancel, commit.cancel, confirm_discard.cancel, confirm_untrack.cancel, confirm_apply.cancel, confirm_push.cancel, confirm_revert.cancel, git_confirm.cancel, sync.cancel, sync_locked.cancel, new_branch.cancel, remote_name.cancel, remote_url.cancel, assign.cancel, variant.cancel, variant_remove.cancel, value_unset.cancel, setting_pick.cancel, setting_input.cancel, setting_confirm.cancel, key_capture.cancel
 changes → global.changes
 check → pending.check, review.check, onboard_pick.check
@@ -474,8 +471,7 @@ edit → values.edit, settings.edit
 editor → files.editor, changes_local.editor, changes_staged.editor, changes_incoming.editor, changes_conflicts.editor, conflict.editor
 encrypt → files.encrypt
 exclude → assign.exclude
-fetch → status.fetch, changes_incoming.fetch
-  ! keys.fetch: F(12) is fetch's key in Status; fetch keeps f
+fetch → global.fetch, status.fetch, changes_incoming.fetch
 files → commits.files
 filter → files.filter, changes_local.filter, changes_dir.filter, changes_staged.filter, changes_incoming.filter, changes_conflicts.filter, settings.filter
 first → files.first
@@ -502,8 +498,7 @@ move → review.move, variant.move, variant_remove.move, value_unset.move, setti
 new line → commit.new line
 next → remote_name.next
 next hunk → conflict.next hunk, staging.next hunk, unstaging.next hunk
-next panel → status.next panel, changes_local.next panel, changes_dir.next panel, changes_staged.next panel, changes_incoming.next panel, changes_conflicts.next panel, commits.next panel, branches.next panel, remotes.next panel, stash.next panel, machines.next panel, pending.next panel
-  ! keys.next panel: F(12) is next panel's key in Status; next panel keeps Tab
+next panel → global.next panel, status.next panel, changes_local.next panel, changes_dir.next panel, changes_staged.next panel, changes_incoming.next panel, changes_conflicts.next panel, commits.next panel, branches.next panel, remotes.next panel, stash.next panel, machines.next panel, pending.next panel
 next tab → commits.next tab, branches.next tab, remotes.next tab, stash.next tab, log.next tab
 none → assign.none
 open → files.open
@@ -511,21 +506,16 @@ open all → changes_local.open all, changes_dir.open all, changes_staged.open a
 open in app → files.open in app, changes_local.open in app, changes_staged.open in app, changes_incoming.open in app, changes_conflicts.open in app
 open/close → changes_dir.open/close
 override → values.override
-page down → files.page down, commit_diff.page down, help.page down, details.page down, log.page down
-  ! keys.page down: F(12) is page down's key in Files; page down keeps PgDn
-page up → files.page up, commit_diff.page up, help.page up, details.page up, log.page up
-  ! keys.page up: F(12) is page up's key in Files; page up keeps PgUp
+page down → global.page down, files.page down, commit_diff.page down, help.page down, details.page down, log.page down
+page up → global.page up, files.page up, commit_diff.page up, help.page up, details.page up, log.page up
 pending → global.pending
 pop → stash.pop
 preview → machines.preview, new_branch.preview, remote_url.preview
 previous hunk → conflict.previous hunk, staging.previous hunk, unstaging.previous hunk
-previous panel → status.previous panel, changes_local.previous panel, changes_dir.previous panel, changes_staged.previous panel, changes_incoming.previous panel, changes_conflicts.previous panel, commits.previous panel, branches.previous panel, remotes.previous panel, stash.previous panel, machines.previous panel, pending.previous panel
-  ! keys.previous panel: F(12) is previous panel's key in Status; previous panel keeps Shift-Tab
+previous panel → global.previous panel, status.previous panel, changes_local.previous panel, changes_dir.previous panel, changes_staged.previous panel, changes_incoming.previous panel, changes_conflicts.previous panel, commits.previous panel, branches.previous panel, remotes.previous panel, stash.previous panel, machines.previous panel, pending.previous panel
 previous tab → commits.previous tab, branches.previous tab, remotes.previous tab, stash.previous tab, log.previous tab
-pull → status.pull, changes_local.pull, changes_dir.pull, changes_staged.pull, commits.pull
-  ! keys.pull: F(12) is pull's key in Status; pull keeps p
-push → status.push, changes_local.push, changes_dir.push, changes_staged.push, commits.push, confirm_push.push
-  ! keys.push: F(12) is push's key in Status; push keeps P
+pull → global.pull, status.pull, changes_local.pull, changes_dir.pull, changes_staged.pull, commits.pull
+push → global.push, status.push, changes_local.push, changes_dir.push, changes_staged.push, commits.push, confirm_push.push
 quit → global.quit, onboard_menu.quit, onboard_done_first.quit
 range → files.range
 refresh → global.refresh
@@ -536,15 +526,12 @@ resolve → changes_conflicts.resolve
 restore → commits.restore
 retry → onboard_retry.retry
 revert → commits.revert, confirm_revert.revert
-review → status.review, pending.review
-  ! keys.review: F(12) is review's key in Status; review keeps W
+review → global.review, status.review, pending.review
 run → menu.run
 save → value_input.save
 scroll → help.scroll, details.scroll
-scroll down → commit_diff.scroll down, log.scroll down
-  ! keys.scroll down: F(12) is scroll down's key in Git · Diff of a commit file; scroll down keeps J
-scroll up → commit_diff.scroll up, help.scroll up, details.scroll up, log.scroll up
-  ! keys.scroll up: F(12) is scroll up's key in Git · Diff of a commit file; scroll up keeps K
+scroll down → global.scroll down, commit_diff.scroll down, log.scroll down
+scroll up → global.scroll up, commit_diff.scroll up, help.scroll up, details.scroll up, log.scroll up
 set → setting_pick.set, setting_input.set
 set variable → values.set variable
 settings → global.settings
@@ -561,17 +548,13 @@ stage lines → changes_local.stage lines
 stash → stash.stash
 status → global.status
 switch → branches.switch
-sync → status.sync, sync.sync
-  ! keys.sync: F(12) is sync's key in Status; sync keeps S
+sync → global.sync, status.sync, sync.sync
 sync without them → sync_locked.sync without them
-top → commit_diff.top, log.top
-  ! keys.top: F(12) is top's key in Git · Diff of a commit file; top keeps Home
-track → status.track, files.track, changes_local.track, changes_dir.track, changes_staged.track
-  ! keys.track: F(12) is track's key in Status; track keeps t
+top → global.top, commit_diff.top, log.top
+track → global.track, status.track, files.track, changes_local.track, changes_dir.track, changes_staged.track
 track all → files.track all
 type a URL → onboard_gh.type a URL
-undo → status.undo, files.undo, changes_local.undo, changes_dir.undo, changes_staged.undo, settings.undo
-  ! keys.undo: F(12) is undo's key in Status; undo keeps z
+undo → global.undo, status.undo, files.undo, changes_local.undo, changes_dir.undo, changes_staged.undo, settings.undo
 unlock → values.unlock, sync_locked.unlock, sync_unlock.unlock
 unset → values.unset, value_unset.unset
 unstage → changes_staged.unstage
@@ -580,8 +563,7 @@ unstage line → unstaging.unstage line
 unstage lines → changes_staged.unstage lines
 untrack → confirm_untrack.untrack
 up → files.up, changes_local.up, changes_dir.up, changes_staged.up, changes_incoming.up, changes_conflicts.up, commits.up, commit_files.up, branches.up, remotes.up, stash.up, machines.up, pending.up, values.up, staging.up, unstaging.up, menu.up, filter.up, review.up, assign.up, variant.up, variant_remove.up, value_unset.up, wire_path.up, onboard_menu.up, onboard_pick.up, settings.up, settings_filter.up, setting_pick.up
-values → files.values
-  ! keys.values: F(12) is values's key in Files; values keeps V
+values → global.values, files.values
 variant → files.variant, changes_local.variant, changes_staged.variant, changes_incoming.variant, changes_conflicts.variant
 wire → values.wire, wire_path.wire
 write → conflict.write, conflict_confirm.write
