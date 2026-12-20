@@ -165,8 +165,9 @@ impl TextInput {
     /// Pasted text at the cursor: an input with lines keeps its line breaks,
     /// a one-line input takes the first line.
     pub fn paste(&mut self, text: &str) -> Edited {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = if self.kind == Kind::Lines {
-            text.replace("\r\n", "\n").replace('\r', "\n")
+            text
         } else {
             text.lines().next().unwrap_or("").to_string()
         };
@@ -198,6 +199,21 @@ impl TextInput {
         match self.before() {
             Some(n) => self.cut(self.at - n, self.at),
             None => Edited::Nothing,
+        }
+    }
+
+    /// The fixed editing keys [`TextInput::key`] takes past characters: a
+    /// row bound to one would take it from the field.
+    pub fn edits(code: KeyCode, mods: KeyModifiers) -> bool {
+        let ctrl = mods.contains(KeyModifiers::CONTROL);
+        let alt = mods.contains(KeyModifiers::ALT);
+        match code {
+            KeyCode::Char('w' | 'u' | 'k') => ctrl,
+            KeyCode::Char('d' | 'b' | 'f') => alt && !ctrl,
+            KeyCode::Backspace => ctrl || alt,
+            KeyCode::Left | KeyCode::Right => true,
+            KeyCode::Home | KeyCode::End | KeyCode::Delete => !ctrl && !alt,
+            _ => false,
         }
     }
 
@@ -395,7 +411,7 @@ mod tests {
     #[test]
     fn a_paste_keeps_line_breaks_only_where_the_input_has_lines() {
         let mut line = TextInput::new("");
-        line.paste("one\r\ntwo");
+        line.paste("one\rtwo");
         let mut lines = TextInput::lines("");
         lines.paste("one\r\ntwo");
         let mut word = TextInput::word("");

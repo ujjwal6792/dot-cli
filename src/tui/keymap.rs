@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::actions::{Key, Keymap, Scope, table};
+use super::input::TextInput;
 use crate::prefs::{Prefs, Problem};
 
 /// A key as written in preferences: one character (`c`, `S`, `?`), a name
@@ -251,23 +252,25 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
         }
     }
     wanted.extend(scoped);
-    // Text fields type the characters no action takes. A flat name leaves
-    // such a row on its default; a scoped entry naming one is refused.
+    // Text fields type the characters no action takes, and edit with fixed
+    // keys. A flat name leaves such a row on its default; a scoped entry
+    // naming one is refused.
     wanted.retain(|r| {
-        let typed = r
-            .keys
-            .iter()
-            .find(|k| matches!(k.code, KeyCode::Char(_)) && k.mods.is_empty());
-        match typed {
+        let field = r.keys.iter().find_map(|k| {
+            if matches!(k.code, KeyCode::Char(_)) && k.mods.is_empty() {
+                Some((k, "is typed into"))
+            } else if TextInput::edits(k.code, k.mods) {
+                Some((k, "is an editing key of"))
+            } else {
+                None
+            }
+        });
+        match field {
             Some(_) if r.scope.is_text_input() && r.flat => false,
-            Some(k) if r.scope.is_text_input() => {
+            Some((k, does)) if r.scope.is_text_input() => {
                 problems.push(Problem::new(
                     &r.pref,
-                    format!(
-                        "{} is typed into the text field of {}",
-                        k.label(),
-                        r.scope.title()
-                    ),
+                    format!("{} {does} the text field of {}", k.label(), r.scope.title()),
                     keeps(r.scope, r.index),
                 ));
                 false
@@ -352,6 +355,7 @@ fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
 mod tests {
     use super::*;
     use crate::tui::actions::Act;
+    use crossterm::event::KeyEvent;
 
     fn ev(c: char) -> crossterm::event::KeyEvent {
         crossterm::event::KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -534,5 +538,18 @@ mod tests {
         let keys: Vec<&str> = problems.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys.len(), 3, "{problems:?}");
         assert!(keys.contains(&"keys.nope") && keys.contains(&"keys.nowhere"));
+    }
+
+    #[test]
+    fn a_text_field_keeps_its_editing_keys() {
+        let (map, problems) = effective(&Prefs::parse(
+            "[keys.commit]
+cancel = \"ctrl-w\"
+",
+        ));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].problem.contains("editing key"), "{problems:?}");
+        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(map.resolve(Scope::Commit, &ctrl_w), None);
     }
 }
