@@ -159,6 +159,7 @@ fn removing_a_value_files_use_asks_first_and_removes_it_with_the_humans_yes() {
     };
     let (t, cli) = (alpha(), alpha());
     set(&t);
+    set(&cli);
     let mut tui = Tui::start(t);
     tui.press('V');
     tui.press('D');
@@ -168,11 +169,39 @@ fn removing_a_value_files_use_asks_first_and_removes_it_with_the_humans_yes() {
         "{s}"
     );
     confirm(&mut tui);
+    // The CLI waits for a human; the TUI's `y` was that human's yes.
+    cli.dw(&["values", "remove", "FONT", "--force", "--apply"]);
+    let (code, out) = cli.dw_tty(&["approve", "1"], "y\n");
+    assert_eq!(code, 0, "{out}");
     assert_eq!(
         tui.t.dw_ok(&["values", "list"]),
         cli.dw_ok(&["values", "list"])
     );
     assert!(tui.t.dw_ok(&["values", "list"]).contains("No values"));
+    assert_eq!(source_files(&tui.t), source_files(&cli));
+}
+
+/// The repository's files and contents, without `.git`.
+fn source_files(t: &TestEnv) -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                walk(&p, root, out);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().display().to_string();
+                out.push((rel, fs::read_to_string(&p).unwrap_or_default()));
+            }
+        }
+    }
+    let root = t.dirs().repo();
+    let mut out = Vec::new();
+    walk(&root, &root, &mut out);
+    out.sort();
+    out
 }
 
 #[test]
