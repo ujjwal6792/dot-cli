@@ -948,6 +948,165 @@ log with two tabs: *Commands* (the bundled tool commands dotwarden ran this
 session; arguments only, values masked) and *Activity* (the records of
 `dw activity`, filterable by actor).
 
+**T38: the nine operations the TUI did not reach (PROPOSAL, for the owner's
+review before any code).** Every row below runs an operation (T35), asks only
+a human (an agent's TUI never gets these; the operation refuses it as the CLI
+does), and ends in the state of the CLI command named. Each key is a row of
+its scope's table with `Show::Footer`, so it is in the footer (as far as the
+width allows) and in `?` and the `x` menu. A dialog has one module under
+`src/tui/layer/`. Text an operation refuses comes back in its field (T36
+`Step::Try`), masked fields still masked; Esc on a plan closes the dialog.
+
+*Shared dialogs (two modules, new scopes `ask` and `plan`).*
+- `ask`: one text field with a prompt line, `Enter` goes on (`preview`),
+  `Esc` cancels, `Backspace` deletes; masked (`•`) where a row says so.
+- `plan`: the operation's own plan lines (from its dry run, never a value),
+  `y` does it (`confirm`), `n`/`Esc` change nothing (`cancel`). `Result`
+  (existing) shows what ran, with the operation's advice.
+
+| # | Operation (CLI) | Lives in | Key (scope) | Name |
+|---|---|---|---|---|
+| 1a | `machine add` | Machines panel; Status when Machines is hidden (D1) | `n` (Machines), `M` (Status) | add machine |
+| 1b | `machine rename` | Machines | `R` | rename machine |
+| 1c | `machine retire` | Machines | `d` | retire machine |
+| 1d | `machine use` | Machines | `u` | use machine |
+| 2 | `snapshot restore` | Snapshots screen, `Z` from any panel (D5) | `Z` (Global); in the screen `Enter` | snapshots; restore snapshot |
+| 3a | `archive export` | Status (it shows the backup line) | `B` | export archive |
+| 3b | `archive import` | Onboarding menu (only a computer without a repository can import) | `a` (OnboardMenu) | import archive |
+| 4a | `vault passwd` | Status (it shows the vault line) (D3) | `c` | change passphrase |
+| 4b | `vault recover` | Status | `R` | recover vault |
+| 5 | `values remove` | Values screen | `D` | remove value |
+| 6 | `values unset-secret` | Values screen | `_` (D2) | unset secret |
+| 7 | `upgrade-templates` | Status (a `templates outdated · U upgrade` line shows only when outdated) | `U` | upgrade templates |
+
+Key clashes checked in every scope where each is live (a panel's table plus
+Global; a screen's or dialog's own table): `n R d u` in Machines (Machines has
+Enter, `j k h l`; Global has none of them); `M c R B U` in Status (Status has
+`t S f p P z W h l`; Global has none; `M`, `R`, `c` are used only in Commits and
+Changes, different scopes, and Global never binds them); `Z` is bound nowhere
+else, so adding it to Global clashes in no panel; `D` and `_` in Values (Values
+has Enter `e` Space `o w - n s u L ? j k`; a screen does not fall back to
+Global); `a` in OnboardMenu (it has `j k` Enter `q`). The golden gains rows
+only; no existing row changes.
+
+*Dialogs.*
+
+1a. **Add machine.** `ask` "New machine: NAME PLATFORM DISTRIBUTION [FAMILY…]"
+(one clear line, as `n` in Values takes `NAME VALUE`; e.g. `laptop linux arch
+arch-like`; `darwin` takes `macos`). `plan`: the pending item's preview
+(`machines::plan_add`: the registry file it adds), "Register NAME (platform/
+distribution)? y/n". After: Result "Machine NAME registered (staged)"; Machines
+appears from the second machine. Operation: `operation::items::run` (Apply),
+the CLI's `machine add --apply`.
+1b. **Rename machine.** `ask` "Rename NAME to:" (empty field). `plan`: the item's
+preview (the registry file, every assignment, variant and override it
+rewrites; "this machine: machine.toml and the chezmoi config are rewritten" when
+it is this one; "another computer under the old name must register again"),
+"Rename NAME to NEW? y/n". Operation: `items::run`, as `machine rename --apply`.
+1c. **Retire machine.** No field. `plan`: `retire_words`, the assignments it
+leaves and every file whose applicability changes, with "applies to no machine
+now" where it is a file's only include; "Retire NAME? y/n (the entry stays,
+marked retired)". This machine is refused on `d` with the CLI's sentence.
+`y` is the human's agreement (`agreed`), as `machine retire --yes`. Operation:
+`items::run`.
+1d. **Use machine.** No field. `plan`: "This computer becomes NAME
+(platform/distribution). Its machine.toml and generated chezmoi config are
+rewritten. Use? y/n"; refused before the plan when platform or distribution
+differ (the dry run of `use_machine` decides). After: Result "This computer is
+now NAME". New operation `operation::machine::use_machine` (CLI moved).
+2. **Snapshots.** `Z` opens a full screen, newest first, one row per snapshot as
+`dw snapshot list` prints it (id, age, reason, actor, files); `j k`, `Esc`
+closes, `?` help. `Enter` opens a checklist of that snapshot's files, all
+checked (`Space` checks, `j k`), each row marked "replaces" when HOME holds the
+path now (`plan_restore`); its last line is the confirmation: "Enter restores
+the checked files; what is in HOME now is snapshotted first · Esc cancels".
+After: Result "restored ~/a …; what was there before is in snapshot ID". New
+operation `operation::snapshot::{list, plan, restore}` (CLI moved; the
+no-file selection and `--dry-run` texts unchanged).
+3a. **Export archive.** `ask` "Archive file:" (default `dotwarden.archive`, a
+relative path is relative to where `dw` started, as the CLI); `ask` "Vault
+passphrase:" masked; `plan` from the dry run: "would write FILE (branch B,
+registry: …)", the "N staged change(s) are not in the archive" warning when
+it applies, and "FILE exists: y replaces it" when it does (that `y` is
+`--force`); "Write it? y/n". After: Result "wrote FILE …". New operation
+`operation::archive::export` (CLI moved; the passphrase is a parameter).
+3b. **Import archive.** Onboarding menu fourth row "Restore from an archive"
+(and `a`). `ask` "Archive file:"; `ask` "Archive (vault) passphrase:" masked;
+`plan` from the dry run: "would restore branch B at HEAD8; this computer is
+machine M" (or "machine M is not in the restored registry; register it with
+`m`/`dw machine add`"); "Restore? y/n". After: the screen goes to the panels
+and the Result says "restored branch B at HEAD8; Incoming lists its files:
+apply them" (the CLI's `dw apply --all`, as keys). New operation
+`operation::archive::import`.
+4a. **Change passphrase.** Three `ask` steps, all masked: "Current passphrase",
+"New passphrase" (8+ characters, the operation's check, shown at once),
+"Repeat the passphrase". No `plan`: typing the current passphrase is the
+agreement. Refusals (wrong passphrase, too short, differ) reopen that field. After:
+Result "Passphrase changed on this machine (identity.age rewritten and
+staged). Other machines and new clones keep using the old passphrase until this
+change is backed up." with advice `S sync`. New operation
+`operation::vault::passwd` (CLI moved; its text unchanged).
+4b. **Recover vault.** Three masked `ask` steps: "Recovery code" (a typed code
+is normalised as the CLI does), "New passphrase", "Repeat the passphrase". After:
+Result "New passphrase set from the recovery code; vault unlocked (identity.age
+rewritten and staged)…", advice `S sync`. Operation `operation::vault::recover`.
+5. **Remove value.** `D` on the selected row. `plan`: `plan_remove`'s preview
+("Remove the variable|secret NAME, its default and N override(s)"; the
+vault file for a secret; for a secret, "needs the vault unlocked"). When
+files use it: "~/a, ~/b use it and stop rendering NAME" and `y` removes anyway
+(`--force`, the human's agreement); an unused value needs only the plain `y`.
+"Remove NAME? y/n". After: Result "Value NAME removed (staged); z undoes".
+Operation: `items::run` with `agreed`, as `values remove [--force] --apply`.
+6. **Unset secret.** `_` on a secret row: a picker of its overrides (as `-` for
+a variable), then `plan`: "Remove the override of NAME for TARGET (staged)? y/n";
+needs the vault unlocked (the operation says so, with `u`). After: Result
+"override of NAME for TARGET removed (staged)". New operation
+`operation::vault::unset_secret` (CLI moved, both texts unchanged).
+7. **Upgrade templates.** `U` in Status, shown in the footer always; when the
+templates are current the message says "the repository templates are up to
+date". `plan`: the item's preview (the fixed templates it rewrites);
+"Upgrade them? y/n". After: Result "Templates upgraded; z undoes". Operation:
+`items::run`, as `upgrade-templates --apply`.
+
+*Operations.* Exist today as pending-item plans run by `operation::items`:
+machine add, rename, retire, values remove, upgrade-templates. Missing, so
+built in this ticket with the CLI moved onto them and its bytes unchanged:
+`machine use`, `snapshot restore`, `archive export` and `import`, `vault
+passwd` and `recover`, `values unset-secret`.
+
+*New `[keys]` names* (all flat-capable; defaults in the table above):
+`add machine`, `rename machine`, `retire machine`, `use machine`, `snapshots`,
+`restore snapshot`, `export archive`, `import archive`, `change passphrase`,
+`recover vault`, `remove value`, `unset secret`, `upgrade templates`. The two
+shared dialogs reuse `preview`, `confirm`, `cancel`, `delete`, `check`, `close`,
+`down` and `up`, so one `[keys]` entry for those remaps them here too.
+
+*Decisions.*
+- D1, Machines hidden with one machine (add could never be reached). (A, recommended)
+  Status `M` adds the first other machine while Machines is hidden, and `n`
+  adds in Machines; same action name. (B) show Machines always (changes every
+  layout and screen golden). (C) leave add to the CLI (fails the ticket).
+- D2, key for unset secret. (A, recommended) `_`, a new row; `-` on a secret says
+  "a secret's override is unset with _". (B) `-` does both, which needs the
+  help text of the existing `values | unset` row edited, one changed golden line
+  and an exception to "gains only the new rows".
+- D3, vault keys on Status or on Values. (A, recommended) Status: that is where
+  `vault: …` is shown, and Values keeps `u` unlock, `L` lock. (B) Values, with
+  the vault state added to its title.
+- D4, footer width. Footers drop entries from the end at narrow widths, and
+  Status would hold 13. (A, recommended) keep the table order, the new keys last,
+  test the footer at a 140-column terminal and `?` and the menu at any width.
+  (B) make `c R B U M` the first entries (pushes `S f p P z` out at 80 columns).
+- D5, where snapshots live. (A, recommended) a screen on global `Z` (the big
+  brother of `z` undo). (B) a Git panel tab. (C) a Status key.
+- D6, TUI wording only: a sync's Done lines and the stale-undo message name
+  `dw snapshot restore`. (A, recommended) say "Z" in the TUI sync lines (a TUI
+  line, no CLI text); leave `guard.rs` as T35 listed. (B) change neither.
+- D7, size: about 2,000 to 2,400 real lines for nine operations, five new
+  operations and a new screen, close to the 2,500 stop. (A, recommended) three
+  commits: operations and CLI moves; machines, values, templates; snapshots,
+  vault, archive. If the size passes the stop I stop and report where.
+
 Requirements: the event loop never blocks on I/O; background jobs (preview,
 refresh, fetch) never block user actions and are cancelled when superseded; an
 editor or lazygit handoff suspends and restores the terminal; theme colours come
