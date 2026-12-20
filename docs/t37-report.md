@@ -45,13 +45,13 @@ Last part
   width, `diffview::styled` delegates (library code does not depend on `tui`).
 - The commit editor runs through `exec::hand_off`. `vault::run_tool` runs through the seam
   (`exec::run_within_input`: stdin plus a 5 s limit); its own poll loop is gone.
+- `dw diff`'s delta pipe (terminal, delta's pager) is `exec::hand_off_with_input`: same command,
+  environment and gitconfig; only spawn, stdin write and wait moved. A missing delta fails as before.
 - Tests: `through_delta` answered by the scripted adapter; a failing delta gives `None`, so
-  callers show the plain diff. Suite 52 binaries, 733 passed.
+  callers show the plain diff; `run_tool` gives a scripted tool's stdout and errors on a failing
+  one (the 5 s time-out is not scripted: it would sleep). Suite 52 binaries, 735 passed.
 - Recount of `Command::new` outside `exec`/`scripted`: builders feeding the seam or a hand-off
   (`store.rs`, `tool.rs`, `changes/commit.rs`, `changes/diff.rs` `diff_tool` shell, `diffview.rs`,
-  `conflicts.rs` merge command, `onboard.rs`, `remote.rs` probe hook, `vault.rs`); the TUI's
-  `ext.rs` hand-offs and openers; the doctor's version probes.
-- Gap: the CLI's `dw diff` pipe (`cmds.rs`) stays a direct spawn. It runs bare delta with
-  the user's own environment and gitconfig, delta's pager and the terminal as stdout; `styled`
-  uses `--no-gitconfig`, a theme, no pager and captured output. Sharing the body would change
-  what a person sees; a hand-off with stdin streaming would be needed to keep it identical.
+  `conflicts.rs` merge command, `onboard.rs`, `remote.rs` probe hook, `vault.rs`, `cmds.rs` delta
+  command); the TUI's `ext.rs` hand-offs and openers; the doctor's version probes.
+- Gap: none known. The seam does not trace or record the credential tool's stdin (the secret).

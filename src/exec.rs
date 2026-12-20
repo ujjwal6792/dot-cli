@@ -318,6 +318,17 @@ pub fn hand_off(mut cmd: Command) -> std::io::Result<ExitStatus> {
     cmd.status()
 }
 
+/// [`hand_off`] with `input` written to the program's stdin, which is closed
+/// after the write: delta's pager reading a diff, the terminal as its stdout.
+pub fn hand_off_with_input(mut cmd: Command, input: &[u8]) -> std::io::Result<ExitStatus> {
+    use std::io::Write;
+    let mut child = cmd.stdin(Stdio::piped()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    child.wait()
+}
+
 pub fn describe(cmd: &Command) -> String {
     let mut parts = vec![
         std::path::Path::new(cmd.get_program())

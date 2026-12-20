@@ -639,6 +639,35 @@ pub mod session {
     pub fn require(store: &Store) -> Result<x25519::Identity> {
         identity(store).ok_or_else(super::locked)
     }
+
+    #[cfg(test)]
+    mod tool_tests {
+        use super::*;
+        use crate::scripted::{Reply, Script};
+
+        #[test]
+        fn the_credential_tool_runs_through_the_seam() {
+            let script = Script::new().on(&["lookup"], Reply::ok("c2VjcmV0\n"));
+            let out = crate::exec::with_runner(script.clone(), || {
+                let mut cmd = Command::new("secret-tool");
+                cmd.args(["lookup", "service", "dotwarden"]);
+                run_tool(cmd, None)
+            });
+            assert_eq!(out.unwrap(), "c2VjcmV0\n");
+            assert!(script.calls()[0].contains("secret-tool"));
+        }
+
+        #[test]
+        fn a_failing_credential_tool_is_an_error() {
+            let script = Script::new().on(&["lookup"], Reply::fail(1, "locked"));
+            let out = crate::exec::with_runner(script, || {
+                let mut cmd = Command::new("secret-tool");
+                cmd.args(["lookup", "service", "dotwarden"]);
+                run_tool(cmd, Some("payload"))
+            });
+            assert!(out.is_err());
+        }
+    }
 }
 
 pub fn is_unlocked(store: &Store) -> bool {

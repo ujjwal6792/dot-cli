@@ -1139,15 +1139,12 @@ pub fn diff_cmd(store: &Store, path: Option<&str>, no_pager: bool) -> Result<Exi
         return print_json(&diffs).map(|_| ExitCode::SUCCESS);
     }
     let text: String = diffs.iter().map(|d| d.diff.as_str()).collect();
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
     if !no_pager && !text.is_empty() && std::io::stdout().is_terminal() {
-        let mut child = std::process::Command::new(store.tools.delta())
-            .stdin(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        child.wait()?;
+        crate::exec::hand_off_with_input(
+            std::process::Command::new(store.tools.delta()),
+            text.as_bytes(),
+        )?;
     } else {
         print!("{text}");
     }
