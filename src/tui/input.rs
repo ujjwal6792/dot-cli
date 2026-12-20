@@ -1,12 +1,29 @@
 //! The one text input every field uses: the text, where the cursor is, and
 //! the keys that edit it. Enter, Esc and Backspace stay actions of the field's
 //! table; the input takes the keys no row binds: characters, ←/→, Home/End
-//! and Delete.
+//! and Delete, and with Ctrl or Alt the word and line keys of [`EDIT_KEYS`].
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// What drawing puts at the cursor.
 pub const CURSOR: char = '█';
+
+/// The editing keys every text field takes, fixed (no `[keys]` name reaches
+/// them), as `?` lists them.
+pub const EDIT_KEYS: [(&str, &str); 6] = [
+    (
+        "←/→  Home/End",
+        "Move by character, to the start or end of the line",
+    ),
+    ("Ctrl-←/→  Alt-b/f", "Move by word"),
+    ("Delete", "Delete the character after the cursor"),
+    ("Ctrl-W  Alt-Backspace", "Delete the word before the cursor"),
+    ("Alt-d", "Delete the word after the cursor"),
+    (
+        "Ctrl-U  Ctrl-K",
+        "Delete to the start or the end of the line",
+    ),
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInput {
@@ -126,14 +143,20 @@ impl TextInput {
 
     /// A key no row of the field's table binds.
     pub fn key(&mut self, key: &KeyEvent) -> Edited {
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return Edited::Nothing;
-        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         let before = self.at;
         match key.code {
+            KeyCode::Char('w') if ctrl => return self.cut(self.word_start(), self.at),
+            KeyCode::Backspace if ctrl || alt => return self.cut(self.word_start(), self.at),
+            KeyCode::Char('d') if alt => return self.cut(self.at, self.word_end()),
+            KeyCode::Char('u') if ctrl => return self.cut(self.line_start(), self.at),
+            KeyCode::Char('k') if ctrl => return self.cut(self.at, self.line_end()),
+            KeyCode::Char('b') if alt => self.at = self.word_start(),
+            KeyCode::Char('f') if alt => self.at = self.word_end(),
+            KeyCode::Left if ctrl || alt => self.at = self.word_start(),
+            KeyCode::Right if ctrl || alt => self.at = self.word_end(),
+            _ if ctrl || alt => return Edited::Nothing,
             KeyCode::Char(c) => return self.insert(c),
             KeyCode::Delete => {
                 if self.at == self.text.len() {
@@ -152,12 +175,8 @@ impl TextInput {
                     self.at += c.len_utf8();
                 }
             }
-            KeyCode::Home => self.at = self.text[..self.at].rfind('\n').map_or(0, |i| i + 1),
-            KeyCode::End => {
-                self.at += self.text[self.at..]
-                    .find('\n')
-                    .unwrap_or(self.text.len() - self.at)
-            }
+            KeyCode::Home => self.at = self.line_start(),
+            KeyCode::End => self.at = self.line_end(),
             _ => {}
         }
         if self.at == before {
@@ -165,6 +184,52 @@ impl TextInput {
         } else {
             Edited::Cursor
         }
+    }
+
+    /// Remove `from..to`, leaving the cursor at `from`.
+    fn cut(&mut self, from: usize, to: usize) -> Edited {
+        if from == to {
+            return Edited::Nothing;
+        }
+        self.text.replace_range(from..to, "");
+        self.at = from;
+        Edited::Text
+    }
+
+    fn line_start(&self) -> usize {
+        self.text[..self.at].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        self.at
+            + self.text[self.at..]
+                .find('\n')
+                .unwrap_or(self.text.len() - self.at)
+    }
+
+    /// The start of the word before the cursor, spaces before it skipped.
+    fn word_start(&self) -> usize {
+        let before = self.text[..self.at].trim_end_matches(|c: char| !c.is_alphanumeric());
+        before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_alphanumeric())
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    }
+
+    /// The end of the word after the cursor, spaces before it skipped.
+    fn word_end(&self) -> usize {
+        let after = &self.text[self.at..];
+        let skipped = after.len()
+            - after
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .len();
+        let rest = &after[skipped..];
+        self.at
+            + skipped
+            + rest
+                .find(|c: char| !c.is_alphanumeric())
+                .unwrap_or(rest.len())
     }
 
     /// `shown` (the text, or the text masked one character for one) with
@@ -180,6 +245,20 @@ impl TextInput {
     /// The text with the cursor.
     pub fn shown(&self) -> String {
         self.with_cursor(&self.text)
+    }
+
+    /// [`TextInput::with_cursor`] cut to `width` columns around the cursor,
+    /// for a line that does not wrap: the end shows while the cursor is
+    /// there, and the window scrolls left as the cursor goes past its start.
+    pub fn fit(&self, shown: &str, width: usize) -> String {
+        let line = self.with_cursor(shown);
+        let total = line.chars().count();
+        if total <= width {
+            return line;
+        }
+        let at = self.text[..self.at].chars().count();
+        let skip = (total - width).min(at);
+        line.chars().skip(skip).take(width).collect()
     }
 }
 
@@ -240,6 +319,32 @@ mod tests {
             (line.text(), lines.text(), word.text()),
             ("one", "one\ntwo", "myorigin")
         );
+    }
+
+    #[test]
+    fn ctrl_w_deletes_the_word_before_and_ctrl_k_the_rest_of_the_line() {
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let mut i = TextInput::new("git commit --amend now");
+        press(&mut i, KeyCode::Home);
+        i.key(&KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        i.key(&KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(i.shown(), "git commit█ --amend now");
+        i.key(&ctrl('w'));
+        assert_eq!(i.shown(), "git █ --amend now");
+        i.key(&ctrl('k'));
+        i.key(&KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        i.key(&ctrl('u'));
+        assert_eq!(i.shown(), "█git ");
+    }
+
+    #[test]
+    fn a_long_line_scrolls_to_keep_the_cursor_in_view() {
+        let mut i = TextInput::new("abcdefghij");
+        assert_eq!(i.fit(&i.clone(), 5), "ghij█");
+        for _ in 0..8 {
+            press(&mut i, KeyCode::Left);
+        }
+        assert_eq!(i.fit(&i.clone(), 5), "█cdef");
     }
 
     #[test]

@@ -220,7 +220,10 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         );
         f.render_widget(
             Paragraph::new(vec![
-                Line::from(i.text.with_cursor(&i.edit.shown(&i.text))),
+                Line::from(i.text.fit(
+                    &i.edit.shown(&i.text),
+                    usize::from(input.width.saturating_sub(2)),
+                )),
                 Line::styled(
                     keys.trim_start().to_string(),
                     Style::default().fg(pal().warning),
@@ -1438,19 +1441,13 @@ fn filter_line(
     width: usize,
 ) -> Line<'static> {
     let count = format!("  {shown}/{total}");
-    let room = width.saturating_sub(count.chars().count() + 2) + usize::from(editing);
-    let text = if editing {
-        text.shown()
+    let room = width.saturating_sub(count.chars().count() + 2);
+    let tail: String = if editing {
+        text.fit(text, room + 1)
     } else {
-        text.to_string()
+        let skip = text.chars().count().saturating_sub(room);
+        text.chars().skip(skip).collect()
     };
-    let skip = text.chars().count().saturating_sub(room);
-    // Moved left of what fits, the cursor's row starts the window.
-    let skip = text
-        .chars()
-        .position(|c| editing && c == CURSOR)
-        .map_or(skip, |at| skip.min(at));
-    let tail: String = text.chars().skip(skip).take(room).collect();
     let yellow = Style::default().fg(pal().warning);
     Line::from(vec![
         Span::styled(format!("/{tail}"), yellow),
@@ -2115,12 +2112,7 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let checked = |i: &crate::pending::Item| i.id.is_some_and(|id| !unchecked.contains(&id));
     let ticked = r.items.iter().filter(|i| checked(i)).count();
-    let own: Vec<usize> = (0..r.items.len())
-        .filter(|&n| !r.items[n].request.needs_approval())
-        .collect();
-    let theirs: Vec<usize> = (0..r.items.len())
-        .filter(|&n| r.items[n].request.needs_approval())
-        .collect();
+    let (own, theirs) = r.drawn();
     let build = |detail: usize| -> Vec<Line<'static>> {
         let mut l = vec![Line::styled(
             format!("Apply {ticked} pending item(s)?"),

@@ -590,6 +590,35 @@ pub struct Review {
     pub cursor: usize,
 }
 
+impl Review {
+    /// The cursor on the first row drawn.
+    pub fn new(items: Vec<Item>, now: BTreeMap<u64, Vec<String>>) -> Self {
+        let mut r = Review {
+            items,
+            now,
+            cursor: 0,
+        };
+        let (own, theirs) = r.drawn();
+        r.cursor = own.into_iter().chain(theirs).next().unwrap_or(0);
+        r
+    }
+
+    /// The items as drawn: the human's own first, then those that need
+    /// approval, each group in list order.
+    pub fn drawn(&self) -> (Vec<usize>, Vec<usize>) {
+        (0..self.items.len()).partition(|&n| !self.items[n].request.needs_approval())
+    }
+
+    /// j/k: the next or previous row as drawn.
+    fn step(&mut self, act: Act) {
+        let (mut order, theirs) = self.drawn();
+        order.extend(theirs);
+        let mut at = order.iter().position(|&n| n == self.cursor).unwrap_or(0);
+        list::step(&mut at, act, order.len());
+        self.cursor = order.get(at).copied().unwrap_or(0);
+    }
+}
+
 /// The steps of the status read that runs now, for the loading dialog.
 #[derive(Debug, Default)]
 pub struct LoadSteps {
@@ -1903,9 +1932,7 @@ impl App {
             Dialog::Review(mut r) => {
                 match act {
                     Act::Cancel => return true,
-                    Act::Down | Act::Up => {
-                        list::step(&mut r.cursor, act, r.items.len());
-                    }
+                    Act::Down | Act::Up => r.step(act),
                     Act::Check => {
                         if let Some(id) = r.items.get(r.cursor).and_then(|i| i.id)
                             && !self.unchecked.remove(&id)
@@ -4035,11 +4062,7 @@ impl App {
                     now.insert(id, lines);
                 }
             }
-            Payload::ReviewPreview(Review {
-                items,
-                now,
-                cursor: 0,
-            })
+            Payload::ReviewPreview(Review::new(items, now))
         });
     }
 
@@ -5204,11 +5227,7 @@ mod tests {
                 a.filtering = true;
                 None
             }
-            Scope::Review => Some(Dialog::Review(Review {
-                items: Vec::new(),
-                now: BTreeMap::new(),
-                cursor: 0,
-            })),
+            Scope::Review => Some(Dialog::Review(Review::new(Vec::new(), BTreeMap::new()))),
             Scope::Result => Some(Dialog::Result(Vec::new())),
             Scope::Details => Some(Dialog::Details {
                 text: "failed".into(),
@@ -5474,6 +5493,48 @@ mod tests {
                 rows.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn review_rows_are_walked_in_the_order_they_are_drawn() {
+        let item = |id, request| Item {
+            id: Some(id),
+            request,
+            requester: "human".into(),
+            created: String::new(),
+            summary: String::new(),
+            preview: crate::pending::Preview::default(),
+            guard: Default::default(),
+            import: None,
+        };
+        let remote = || {
+            crate::pending::Request::RemoteAdd(crate::kinds::RemoteAdd {
+                name: "o".into(),
+                url: "u".into(),
+            })
+        };
+        let setting = || {
+            crate::pending::Request::SettingSet(crate::kinds::SettingSet {
+                key: "k".into(),
+                name: "k".into(),
+                value: None,
+            })
+        };
+        let mut r = Review::new(
+            vec![
+                item(1, remote()),
+                item(2, setting()),
+                item(3, remote()),
+                item(4, setting()),
+            ],
+            BTreeMap::new(),
+        );
+        let mut walked = vec![r.items[r.cursor].id];
+        for _ in 0..4 {
+            r.step(Act::Down);
+            walked.push(r.items[r.cursor].id);
+        }
+        assert_eq!(walked, [2, 4, 1, 3, 3].map(Some));
     }
 
     #[test]
