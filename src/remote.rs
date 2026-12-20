@@ -14,7 +14,7 @@ use crate::error::{DwError, Kind};
 use crate::exec::{self, CancelToken};
 use crate::fsutil;
 use crate::kinds;
-use crate::pending::{Item, Preview, Request};
+use crate::pending::{Item, Request};
 use crate::store::Store;
 use crate::tool::{self, Failure};
 use crate::track::{self, Ctx};
@@ -394,27 +394,13 @@ pub fn ask_tty(url: &str) -> Result<bool> {
 
 // ---- pending items -------------------------------------------------------
 
-fn item(
-    store: &Store,
-    requester: &str,
-    action: Request,
-    summary: String,
-    notes: Vec<String>,
-) -> Result<Item> {
-    let preview = Preview {
-        applies_to: None,
-        files: Vec::new(),
-        data: Vec::new(),
-        rules: Vec::new(),
-        notes,
-        ..Preview::default()
-    };
-    track::new_item_old(
+fn item(store: &Store, requester: &str, action: Request, summary: String) -> Result<Item> {
+    track::new_item(
         store,
         requester,
         action,
         summary,
-        preview,
+        Vec::new(),
         &Ctx::load(store)?,
     )
 }
@@ -433,15 +419,6 @@ pub fn plan_add_item(store: &Store, name: &str, url: &str, requester: &str) -> R
     let url = &expand_local(store, url);
     plan_add(store, name, url)?;
     refuse_public(store, url)?;
-    let notes = match host_of(url) {
-        Host::Local => vec!["a local path: never public".to_string()],
-        Host::Known(_) => {
-            vec!["visibility is checked anonymously over HTTPS when this is applied".into()]
-        }
-        Host::Unknown(h) => vec![format!(
-            "{h} cannot be checked: applying needs a human to confirm in a terminal that {url} is private"
-        )],
-    };
     item(
         store,
         requester,
@@ -450,8 +427,20 @@ pub fn plan_add_item(store: &Store, name: &str, url: &str, requester: &str) -> R
             url: url.into(),
         }),
         format!("Add remote {name} ({url}) (requested by {requester})"),
-        notes,
     )
+}
+
+/// What adding a remote at `url` involves, as a preview lists it.
+pub fn add_notes(url: &str) -> Vec<String> {
+    match host_of(url) {
+        Host::Local => vec!["a local path: never public".to_string()],
+        Host::Known(_) => {
+            vec!["visibility is checked anonymously over HTTPS when this is applied".into()]
+        }
+        Host::Unknown(h) => vec![format!(
+            "{h} cannot be checked: applying needs a human to confirm in a terminal that {url} is private"
+        )],
+    }
 }
 
 pub fn plan_remove_item(store: &Store, name: &str, requester: &str) -> Result<Item> {
@@ -461,7 +450,6 @@ pub fn plan_remove_item(store: &Store, name: &str, requester: &str) -> Result<It
         requester,
         Request::RemoteRemove(kinds::RemoteRemove { name: name.into() }),
         format!("Remove remote {name} ({url}) (requested by {requester})"),
-        Vec::new(),
     )
 }
 
@@ -474,18 +462,10 @@ pub fn plan_push_item(store: &Store, targets: &[String], requester: &str) -> Res
     if chosen.is_empty() {
         bail!("no remotes; add one with `dw remote add NAME URL`");
     }
-    let mut notes = Vec::new();
     for r in &chosen {
         let url = remote_url(store, r)?.ok_or_else(|| anyhow::anyhow!("no remote named {r}"))?;
         refuse_public(store, &url)?;
-        notes.push(match unpushed(store, r) {
-            Some(n) => format!("{r} ({url}): {n} commit(s) to push"),
-            None => format!("{r} ({url})"),
-        });
     }
-    notes.push(
-        "visibility is checked again right before pushing; public remotes are refused".into(),
-    );
     item(
         store,
         requester,
@@ -498,48 +478,61 @@ pub fn plan_push_item(store: &Store, targets: &[String], requester: &str) -> Res
             current_branch(store)?,
             chosen.join(", ")
         ),
-        notes,
     )
 }
 
-/// Run an approved remote or push item (the caller holds the lock).
-pub fn exec_action(store: &Store, action: &Request) -> Result<String> {
-    match action {
-        Request::RemoteAdd(kinds::RemoteAdd { name, url }) => {
-            let w = add_locked(store, name, url, Some(&ask_tty))?;
-            Ok(w.unwrap_or_else(|| format!("added remote {name}")))
-        }
-        Request::RemoteRemove(kinds::RemoteRemove { name }) => {
-            remove_locked(store, name)?;
-            Ok(format!("removed remote {name}"))
-        }
-        Request::Push(kinds::Push { remotes, .. }) => {
-            let chosen = if remotes.is_empty() {
-                names(store)?
-            } else {
-                remotes.clone()
-            };
-            let ahead: Vec<usize> = chosen
-                .iter()
-                .map(|r| unpushed(store, r).unwrap_or(0))
-                .collect();
-            if ahead.iter().all(|n| *n == 0) {
-                return Ok(format!(
-                    "nothing left to push: {} already has {}; item removed",
-                    chosen.join(", "),
-                    current_branch(store)?
-                ));
+/// What pushing to `remotes` involves, as a preview lists it.
+pub fn push_notes(store: &Store, remotes: &[String]) -> Vec<String> {
+    let mut notes: Vec<String> = remotes
+        .iter()
+        .map(|r| {
+            let url = remote_url(store, r).ok().flatten().unwrap_or_default();
+            match unpushed(store, r) {
+                Some(n) => format!("{r} ({url}): {n} commit(s) to push"),
+                None => format!("{r} ({url})"),
             }
-            let done = push(store, remotes)?;
-            Ok(done
-                .iter()
-                .zip(ahead)
-                .map(|(p, n)| format!("pushed {n} commit(s) of {} to {}", p.branch, p.remote))
-                .collect::<Vec<_>>()
-                .join(", "))
-        }
-        _ => unreachable!("not a remote action"),
+        })
+        .collect();
+    notes.push(
+        "visibility is checked again right before pushing; public remotes are refused".into(),
+    );
+    notes
+}
+
+/// What a remote item's outcome depends on: the remote's URL, or `-`.
+pub fn state(store: &Store, name: &str) -> String {
+    remote_url(store, name)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "-".into())
+}
+
+/// Push the current branch to `remotes` (every remote when empty) for an
+/// approved item; returns what was pushed. The caller holds the lock.
+pub fn push_approved(store: &Store, remotes: &[String]) -> Result<String> {
+    let chosen = if remotes.is_empty() {
+        names(store)?
+    } else {
+        remotes.to_vec()
+    };
+    let ahead: Vec<usize> = chosen
+        .iter()
+        .map(|r| unpushed(store, r).unwrap_or(0))
+        .collect();
+    if ahead.iter().all(|n| *n == 0) {
+        return Ok(format!(
+            "nothing left to push: {} already has {}; item removed",
+            chosen.join(", "),
+            current_branch(store)?
+        ));
     }
+    let done = push(store, remotes)?;
+    Ok(done
+        .iter()
+        .zip(ahead)
+        .map(|(p, n)| format!("pushed {n} commit(s) of {} to {}", p.branch, p.remote))
+        .collect::<Vec<_>>()
+        .join(", "))
 }
 
 // ---- git helpers ---------------------------------------------------------
@@ -1159,18 +1152,21 @@ pub fn push(store: &Store, targets: &[String]) -> Result<Vec<Pushed>> {
 
 /// Remove the pending push items that a push of `branch` to `remotes` satisfied
 /// (same branch, every remote the item names covered, or all remotes when it
-/// names none). The caller holds the lock; returns the removed items.
+/// names none), except one asking for `except`. The caller holds the lock;
+/// returns the removed items.
 pub fn drop_satisfied(
     store: &Store,
     lock: &crate::lock::Lock,
     branch: &str,
     remotes: &[String],
+    except: Option<&kinds::Push>,
 ) -> Result<Vec<Item>> {
     let all = names(store)?;
     let ids: Vec<u64> = crate::pending::load(store)?
         .items
         .iter()
         .filter(|i| match &i.request {
+            Request::Push(p) if Some(p) == except => false,
             Request::Push(kinds::Push {
                 remotes: wanted,
                 branch: b,
@@ -1221,7 +1217,7 @@ pub fn forget_satisfied(store: &Store, pushed: &[Pushed]) -> Vec<String> {
     let remotes: Vec<String> = pushed.iter().map(|p| p.remote.clone()).collect();
     let dropped = store
         .lock()
-        .and_then(|lock| drop_satisfied(store, &lock, &first.branch, &remotes));
+        .and_then(|lock| drop_satisfied(store, &lock, &first.branch, &remotes, None));
     match dropped {
         Ok(items) => items.iter().map(satisfied_line).collect(),
         Err(e) => vec![format!("could not remove satisfied pending pushes: {e:#}")],

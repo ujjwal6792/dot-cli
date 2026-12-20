@@ -93,28 +93,6 @@ fn item(
     }
 }
 
-/// [`new_item`] for kinds that make no plan yet (until T34 parts 5 and 6).
-pub(crate) fn new_item_old(
-    store: &Store,
-    requester: &str,
-    action: Request,
-    summary: String,
-    preview: Preview,
-    ctx: &Ctx,
-) -> Result<Item> {
-    let guard = compute_guard(store, ctx, &action)?;
-    Ok(Item {
-        id: None,
-        request: action,
-        requester: requester.to_string(),
-        created: now_rfc3339(),
-        summary,
-        preview,
-        guard,
-        import: None,
-    })
-}
-
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }

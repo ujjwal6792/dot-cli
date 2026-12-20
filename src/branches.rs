@@ -1,7 +1,7 @@
 //! Local branches. Git protects the index; HOME is never a checkout target.
 use crate::kinds;
 use crate::{
-    pending::{Item, Preview, Request},
+    pending::{Item, Request},
     store::Store,
     track,
 };
@@ -122,7 +122,7 @@ pub fn check_delete(store: &Store, name: &str, force: bool) -> Result<()> {
 }
 pub fn plan_delete(store: &Store, name: &str, force: bool) -> Result<Item> {
     check_delete(store, name, force)?;
-    track::new_item_old(
+    track::new_item(
         store,
         &crate::pending::requester(store),
         Request::BranchDelete(kinds::BranchDelete {
@@ -133,10 +133,7 @@ pub fn plan_delete(store: &Store, name: &str, force: bool) -> Result<Item> {
             "Delete {}branch {name}",
             if force { "unmerged/forced " } else { "" }
         ),
-        Preview {
-            notes: vec!["HOME is unchanged; the branch tip is checked again at approval".into()],
-            ..Default::default()
-        },
+        Vec::new(),
         &track::Ctx::load(store)?,
     )
 }

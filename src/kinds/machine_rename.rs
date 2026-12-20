@@ -67,8 +67,9 @@ impl Step for MachineRename {
     }
 
     /// When the renamed machine is this one, its registration follows.
-    fn after(&self, store: &Store) -> Result<()> {
-        machines::finish_rename(store, &self.old, &self.new)
+    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+        machines::finish_rename(store, &self.old, &self.new)?;
+        Ok(None)
     }
 }
 

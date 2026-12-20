@@ -85,8 +85,9 @@ impl Step for VariantAdd {
         })
     }
 
-    fn after(&self, store: &Store) -> Result<()> {
-        variants::after_add(store, &self.path, &self.target)
+    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+        variants::after_add(store, &self.path, &self.target)?;
+        Ok(None)
     }
 
     /// Chezmoi's last-written record follows when this machine receives it.

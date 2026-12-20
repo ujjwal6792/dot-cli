@@ -10,7 +10,6 @@ use std::time::UNIX_EPOCH;
 use anyhow::Result;
 
 use crate::error::{DwError, Kind};
-use crate::kinds;
 use crate::lock::Lock;
 use crate::pending::{Guard, Item, Request};
 use crate::repo::DATA_FILE;
@@ -116,69 +115,10 @@ pub(crate) fn yes_no(b: bool) -> String {
 
 /// Everything the outcome of `action` depends on, as it is right now.
 pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard> {
-    let home = &store.dirs.home;
-    if let Some(plan) = action.kind().plan(store, ctx)? {
-        return Ok(plan.guard);
+    match action.kind().plan(store, ctx)? {
+        Some(plan) => Ok(plan.guard),
+        None => anyhow::bail!("{} items make no plan", action.kind_name()),
     }
-    let mut g = Guard::default();
-    match action {
-        Request::Discard(kinds::Discard { files, .. }) => {
-            for f in files {
-                g.home.insert(f.clone(), home_fingerprint(&home.join(f)));
-            }
-        }
-        Request::Resolve(kinds::Resolve { path, .. }) => {
-            g.home
-                .insert(path.clone(), home_fingerprint(&home.join(path)));
-        }
-        Request::StashDrop(kinds::StashDrop { stash }) => {
-            g.repo.insert(
-                format!("stash:{stash}"),
-                crate::stashes::get(store, Some(stash)).map_or("-".into(), |s| s.index_commit),
-            );
-        }
-        Request::BranchDelete(kinds::BranchDelete { name, .. }) => {
-            g.repo.insert(
-                format!("branch:{name}"),
-                store
-                    .git(&["rev-parse", &format!("refs/heads/{name}")])
-                    .map_or("-".into(), |o| o.stdout),
-            );
-            g.repo.insert(
-                "branch:current".into(),
-                crate::remote::current_branch(store)?,
-            );
-            g.repo.insert(
-                "branch:head".into(),
-                crate::history::resolve(store, "HEAD")?,
-            );
-        }
-        Request::RemoteAdd(kinds::RemoteAdd { name, .. })
-        | Request::RemoteRemove(kinds::RemoteRemove { name }) => {
-            g.repo
-                .insert(format!("remote:{name}"), remote_state(store, name));
-        }
-        // A push pushes what is there at approval (spec §6): a moved HEAD does
-        // not make it stale, another branch or remote does.
-        Request::Push(kinds::Push { remotes, .. }) => {
-            for r in remotes {
-                g.repo.insert(format!("remote:{r}"), remote_state(store, r));
-            }
-            g.repo.insert(
-                "branch:current".into(),
-                crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
-            );
-        }
-        _ => anyhow::bail!("{} items guard through their plan", action.kind_name()),
-    }
-    Ok(g)
-}
-
-fn remote_state(store: &Store, name: &str) -> String {
-    crate::remote::remote_url(store, name)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "-".into())
 }
 
 fn describe_key(home_side: bool, key: &str) -> String {

@@ -261,16 +261,7 @@ fn apply_run(
                     }
                 }
             }
-            None => {
-                let item = entry
-                    .old
-                    .context("an item without a plan reached the engine")?;
-                let mut one = Vec::new();
-                going =
-                    crate::review::apply_old(store, lock, std::slice::from_ref(item), &mut one)?;
-                one.pop()
-                    .context("no result for an item applied the old way")?
-            }
+            None => bail!("{} items make no plan", entry.kind.name()),
         });
     }
     if !tracked_now.is_empty() {
@@ -454,8 +445,14 @@ fn carry_out(
     } else {
         Vec::new()
     };
-    for step in plans.iter().filter_map(|(p, _)| p.step.as_ref()) {
-        step.after(store)?;
+    for (n, (plan, _)) in plans.iter().enumerate() {
+        let Some(step) = &plan.step else { continue };
+        if let Some(more) = step.after(store, lock)? {
+            notes[n] = Some(match notes[n].take() {
+                Some(note) => format!("{note}; {more}"),
+                None => more,
+            });
+        }
     }
     if parts.len() == 1 {
         return Ok(vec![(staged, notes.pop().flatten())]);

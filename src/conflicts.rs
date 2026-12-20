@@ -20,7 +20,7 @@ use crate::changes::{self, Place, State};
 use crate::error::{DwError, Kind};
 use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{FileChange, Item, Preview, Request};
+use crate::pending::{Item, Request};
 use crate::snapshot;
 use crate::store::Store;
 use crate::track::{self, Ctx, refuse};
@@ -702,19 +702,6 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
     } else {
         check_conflict(store, rel)?;
     }
-    let preview = Preview {
-        applies_to: None,
-        files: vec![FileChange {
-            action: "overwrite".into(),
-            target: rel.to_string(),
-            source: String::new(),
-            kind: "file".into(),
-        }],
-        data: Vec::new(),
-        rules: Vec::new(),
-        notes: vec!["a snapshot of the current file is taken first (`dw snapshot list`)".into()],
-        ..Preview::default()
-    };
     let summary = format!(
         "Resolve the conflict at {} with the {} (requested by {requester})",
         track::tilde(rel),
@@ -728,7 +715,7 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
         path: rel.to_string(),
         merge,
     });
-    track::new_item_old(store, requester, action, summary, preview, &ctx)
+    track::new_item(store, requester, action, summary, Vec::new(), &ctx)
 }
 
 // ---- editor -----------------------------------------------------------------

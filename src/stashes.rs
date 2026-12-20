@@ -302,7 +302,7 @@ pub fn drop_locked(store: &Store, id: &str) -> Result<()> {
 }
 pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item> {
     let stash = get(store, id)?;
-    track::new_item_old(
+    track::new_item(
         store,
         &crate::pending::requester(store),
         crate::pending::Request::StashDrop(kinds::StashDrop {
@@ -314,7 +314,7 @@ pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item
             stash.paths.join(", "),
             stash.index_paths.join(", ")
         ),
-        crate::pending::Preview::default(),
+        Vec::new(),
         &track::Ctx::load(store)?,
     )
 }

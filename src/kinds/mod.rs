@@ -191,3 +191,33 @@ pub(crate) fn sandbox() -> (tempfile::TempDir, Store) {
     let tools = crate::toolchain::Toolchain::at("/nonexistent");
     (home, Store::new(dirs, tools, env))
 }
+
+/// [`sandbox`] with the checkout's git and a repository on `main` holding one
+/// commit.
+#[cfg(test)]
+pub(crate) fn git_sandbox() -> (tempfile::TempDir, Store) {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path().to_str().unwrap();
+    let env = [
+        ("HOME", h),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@example.com"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@example.com"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
+    let dirs = crate::paths::Dirs::from_env(&env).unwrap();
+    std::fs::create_dir_all(dirs.repo()).unwrap();
+    let tools = crate::toolchain::Toolchain::at(concat!(env!("CARGO_MANIFEST_DIR"), "/libexec"));
+    let store = Store::new(dirs, tools, env);
+    store
+        .git(&["init", "--quiet", "--initial-branch", "main"])
+        .unwrap();
+    store
+        .git(&["commit", "--quiet", "--allow-empty", "-m", "start"])
+        .unwrap();
+    (home, store)
+}

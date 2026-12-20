@@ -1,4 +1,14 @@
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::guard::home_fingerprint;
+use crate::lock::Lock;
+use crate::pending::{FileChange, Guard};
+use crate::plan::{Change, Done, Plan, Said, Step};
+use crate::store::Store;
+use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -36,5 +46,66 @@ impl Kind for Discard {
 
     fn alone(&self) -> bool {
         true
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+        let home = &store.dirs.home;
+        let mut guard = Guard::default();
+        let mut files = Vec::new();
+        for f in &self.files {
+            guard
+                .home
+                .insert(f.clone(), home_fingerprint(&home.join(f)));
+            files.push(FileChange::file("overwrite", f, ""));
+        }
+        Ok(Some(Plan {
+            change: Change {
+                files,
+                ..Change::default()
+            },
+            guard,
+            said: Said {
+                notes: vec![
+                    "a snapshot of the current files is taken first (`dw snapshot list`)".into(),
+                ],
+                ..Said::default()
+            },
+            step: Some(Arc::new(self.clone())),
+        }))
+    }
+}
+
+impl Step for Discard {
+    fn run(&self, store: &Store, _lock: &Lock, requester: &str) -> Result<Done> {
+        let snap = crate::changes::discard_files(store, &self.files, requester)?;
+        crate::undo::record_discard(store, snap.clone(), &self.files, requester);
+        let note = match snap {
+            Some(id) => format!("snapshot {id} taken first"),
+            None => "nothing to snapshot (file was deleted)".to_string(),
+        };
+        Ok(Done {
+            note: Some(note),
+            ..Done::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_discard_overwrites_each_file_and_guards_it_in_home() {
+        let (_home, store) = crate::kinds::sandbox();
+        std::fs::write(store.dirs.home.join(".a"), "x").unwrap();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = Discard {
+            path: ".a".into(),
+            files: vec![".a".into()],
+        };
+        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        assert_eq!(plan.change.files[0].action, "overwrite");
+        assert!(plan.guard.home[".a"].starts_with("file:1:"));
+        assert!(plan.step.is_some());
     }
 }

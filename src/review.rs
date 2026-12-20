@@ -9,17 +9,12 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 
-use crate::engine::{self, Entry, not_applied};
+use crate::engine::{self, Entry};
 use crate::error::Kind;
-use crate::guard::stale_reason;
-use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{self, Item, Request};
+use crate::pending::{self, Item};
 use crate::source;
-use crate::staging::ensure_repo_clean;
 use crate::store::Store;
-use crate::track::Ctx;
-use crate::txn::{Scope, Txn};
 
 pub use crate::engine::{ItemResult, Outcome};
 
@@ -32,96 +27,6 @@ pub fn apply_items(store: &Store, lock: &Lock, items: &[Item]) -> Result<Vec<Ite
     let mut results = Vec::new();
     engine::apply_each(store, lock, &entries, &mut results)?;
     Ok(results)
-}
-
-/// Apply items of kinds that make no plan yet (until T34 parts 5 and 6), as
-/// [`apply_items`] does, appending to `results`; `false` when the run stopped.
-pub(crate) fn apply_old(
-    store: &Store,
-    lock: &Lock,
-    items: &[Item],
-    results: &mut Vec<ItemResult>,
-) -> Result<bool> {
-    ensure_repo_clean(store)?;
-    let mut stopped = false;
-    for (n, item) in items.iter().enumerate() {
-        let result = |status, message: Option<String>, staged| ItemResult {
-            id: item.id,
-            kind: item.request.kind_name(),
-            summary: item.summary.clone(),
-            status,
-            message,
-            staged,
-            forgotten: Vec::new(),
-        };
-        let ctx = Ctx::load(store)?;
-        if let Some(reason) = stale_reason(store, &ctx, item)? {
-            results.push(result(Outcome::Stale, Some(reason), vec![]));
-            continue;
-        }
-        let scope = if matches!(item.request, Request::VariantAdd(_)) {
-            Scope::RepoAndState
-        } else {
-            Scope::Repo
-        };
-        let txn = Txn::already_clean(store, lock, scope)?;
-        let outcome = txn.run(|| match &item.request {
-            Request::Discard(kinds::Discard { files, .. }) => {
-                crate::changes::discard_files(store, files, &item.requester).map(|snap| {
-                    crate::undo::record_discard(store, snap.clone(), files, &item.requester);
-                    let note = match snap {
-                        Some(id) => format!("snapshot {id} taken first"),
-                        None => "nothing to snapshot (file was deleted)".to_string(),
-                    };
-                    (Vec::new(), Some(note))
-                })
-            }
-            Request::Resolve(kinds::Resolve { path, merge }) => {
-                let how = if *merge {
-                    crate::conflicts::How::Merge
-                } else {
-                    crate::conflicts::How::Incoming
-                };
-                crate::conflicts::resolve_locked(store, lock, path, how, &item.requester).map(|r| {
-                    let note = match r.snapshot {
-                        Some(id) => format!("snapshot {id} taken first; staged"),
-                        None => "staged".to_string(),
-                    };
-                    (Vec::new(), Some(note))
-                })
-            }
-            Request::StashDrop(kinds::StashDrop { stash }) => {
-                crate::stashes::drop_locked(store, stash)
-                    .map(|()| (Vec::new(), Some(format!("dropped stash {stash}"))))
-            }
-            Request::BranchDelete(kinds::BranchDelete { name, force }) => {
-                crate::branches::delete_locked(store, name, *force)
-                    .map(|()| (Vec::new(), Some(format!("deleted branch {name}"))))
-            }
-            Request::RemoteAdd(_) | Request::RemoteRemove(_) | Request::Push(_) => {
-                crate::remote::exec_action(store, &item.request)
-                    .map(|note| (Vec::new(), Some(note)))
-            }
-            _ => Err(anyhow::anyhow!(
-                "{} items are carried out by the engine",
-                item.request.kind_name()
-            )),
-        });
-        match outcome {
-            Ok((staged, note)) => {
-                results.push(result(Outcome::Applied, note, staged));
-            }
-            Err(e) => {
-                stopped = !e.restored();
-                results.push(result(Outcome::Failed, Some(e.to_string()), vec![]));
-                if stopped {
-                    results.extend(items[n + 1..].iter().map(|i| not_applied(&Entry::from(i))));
-                    break;
-                }
-            }
-        }
-    }
-    Ok(!stopped)
 }
 
 /// Apply `items` as a review under `lock` (see [`engine::apply`]) and note the
@@ -230,29 +135,14 @@ pub fn apply_pending(store: &Store, ids: Option<&[u64]>) -> Result<Vec<ItemResul
         .filter_map(|r| r.id)
         .collect();
     if !applied.is_empty() {
+        // A push's step may already have removed other applied pushes it
+        // satisfied.
+        let list = pending::load(store)?;
+        let applied: Vec<u64> = applied
+            .into_iter()
+            .filter(|id| list.get(*id).is_some())
+            .collect();
         pending::drop_items(store, &lock, &applied)?;
-        for item in items
-            .iter()
-            .filter(|i| i.id.is_some_and(|id| applied.contains(&id)))
-        {
-            let Request::Push(kinds::Push { remotes, branch }) = &item.request else {
-                continue;
-            };
-            let remotes = if remotes.is_empty() {
-                crate::remote::names(store)?
-            } else {
-                remotes.clone()
-            };
-            for gone in crate::remote::drop_satisfied(store, &lock, branch, &remotes)? {
-                if let Some(r) = results.iter_mut().find(|r| r.id == item.id) {
-                    let note = crate::remote::satisfied_line(&gone);
-                    r.message = Some(match r.message.take() {
-                        Some(m) => format!("{m}; {note}"),
-                        None => note,
-                    });
-                }
-            }
-        }
     }
     drop(lock);
     outcome?;

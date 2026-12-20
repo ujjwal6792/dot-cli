@@ -54,22 +54,6 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
             track::tilde(rel)
         )));
     }
-    let preview = Preview {
-        applies_to: None,
-        files: files
-            .iter()
-            .map(|f| FileChange {
-                action: "overwrite".into(),
-                target: f.clone(),
-                source: String::new(),
-                kind: "file".into(),
-            })
-            .collect(),
-        data: Vec::new(),
-        rules: Vec::new(),
-        notes: vec!["a snapshot of the current files is taken first (`dw snapshot list`)".into()],
-        ..Preview::default()
-    };
     let summary = format!(
         "Discard local changes to {} (requested by {requester})",
         if files.len() == 1 {
@@ -82,5 +66,5 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
         path: rel.to_string(),
         files,
     });
-    track::new_item_old(store, requester, action, summary, preview, &ctx)
+    track::new_item(store, requester, action, summary, Vec::new(), &ctx)
 }

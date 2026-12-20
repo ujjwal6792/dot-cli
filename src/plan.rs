@@ -32,9 +32,10 @@ pub trait Step: std::fmt::Debug {
     /// engine to put back.
     fn run(&self, store: &Store, lock: &Lock, requester: &str) -> Result<Done>;
 
-    /// Runs after the step's files are staged, still in the transaction.
-    fn after(&self, _store: &Store) -> Result<()> {
-        Ok(())
+    /// Runs after the step's files are staged, still in the transaction;
+    /// returns a note to add to the item's.
+    fn after(&self, _store: &Store, _lock: &Lock) -> Result<Option<String>> {
+        Ok(None)
     }
 
     /// Whether the step writes chezmoi's state too.

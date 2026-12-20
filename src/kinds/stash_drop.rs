@@ -1,4 +1,13 @@
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::lock::Lock;
+use crate::pending::Guard;
+use crate::plan::{Change, Done, Plan, Said, Step};
+use crate::store::Store;
+use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -33,5 +42,45 @@ impl Kind for StashDrop {
 
     fn alone(&self) -> bool {
         true
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+        let mut guard = Guard::default();
+        guard.repo.insert(
+            format!("stash:{}", self.stash),
+            crate::stashes::get(store, Some(&self.stash)).map_or("-".into(), |s| s.index_commit),
+        );
+        Ok(Some(Plan {
+            change: Change::default(),
+            guard,
+            said: Said::default(),
+            step: Some(Arc::new(self.clone())),
+        }))
+    }
+}
+
+impl Step for StashDrop {
+    fn run(&self, store: &Store, _lock: &Lock, _requester: &str) -> Result<Done> {
+        crate::stashes::drop_locked(store, &self.stash)?;
+        Ok(Done {
+            note: Some(format!("dropped stash {}", self.stash)),
+            ..Done::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stash_that_is_gone_is_guarded_as_absent() {
+        let (_home, store) = crate::kinds::sandbox();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = StashDrop { stash: "s1".into() };
+        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        assert_eq!(plan.guard.repo["stash:s1"], "-");
+        assert!(plan.said.notes.is_empty());
+        assert!(plan.step.is_some());
     }
 }

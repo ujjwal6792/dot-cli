@@ -129,7 +129,8 @@ impl Step for Encrypt {
     }
 
     /// The plaintext blob must not linger as a loose object.
-    fn after(&self, store: &Store) -> Result<()> {
-        crate::detect::prune(store)
+    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+        crate::detect::prune(store)?;
+        Ok(None)
     }
 }
