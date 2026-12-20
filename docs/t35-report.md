@@ -73,3 +73,7 @@
 - 8a vault: unlock, lock and store secret are operations; the vault still
   refuses an agent (usage, exit 2). TUI messages unchanged. Open file and copy
   path stay plain TUI code: local, nothing in the store changes, no approval.
+- 8b: `run_action` and `ActionReport` are gone. `ActionReq::run` returns
+  `Acted`, one variant per operation outcome; the App reads the message, the
+  advice and the dialog (sync/merge plan, untrack confirmation, amend text,
+  results) from it. TUI messages unchanged.

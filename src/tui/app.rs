@@ -17,7 +17,7 @@ use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
 use super::jobs::{
-    ActionReport, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
+    Acted, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
     KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
     KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
 };
@@ -1155,7 +1155,7 @@ impl App {
             let sync = || commands.lock().expect("command log").sync(&store);
             sync();
             let locking = matches!(req, ActionReq::Lock);
-            let result = run_action(&store, req);
+            let result = req.run(&store);
             if locking && result.is_ok() {
                 commands.lock().expect("command log").lock(&store);
             }
@@ -1503,55 +1503,12 @@ impl App {
             Payload::Action(r) => {
                 self.action_running = false;
                 // A failed action may have changed anything before it failed.
-                let touched = r.as_ref().ok().and_then(|report| report.touched);
+                let mut touched = crate::operation::Touched::ALL;
                 match r {
-                    Ok(report) => {
-                        let report = *report;
-                        if report.merge_conflicts {
-                            self.focus = Panel::Changes;
-                            self.select_on_status = Some(State::Conflict);
-                        }
-                        let mut message = report.message;
-                        for a in &report.advice {
-                            message.push_str(" · ");
-                            message.push_str(&self.advised(a));
-                        }
-                        self.message = Some(message);
-                        self.refused_paths
-                            .lock()
-                            .expect("refused set")
-                            .extend(report.refused);
-                        if let Some(detail) = report.detail {
-                            self.show_details(detail);
-                        }
-                        if let Some(text) = report.amend_message {
-                            self.dialog = Some(Dialog::Commit(CommitBox { text, amend: true }));
-                        }
-                        if let Some(results) = report.results {
-                            self.dialog = Some(Dialog::Result(results));
-                        }
-                        if let Some(plan) = report.sync_plan {
-                            self.dialog = Some(Dialog::Sync(plan));
-                        }
-                        if let Some(plan) = report.merge_plan {
-                            self.dialog = Some(Dialog::ConfirmMerge(plan));
-                        }
-                        if !report.confirm_untrack.is_empty() {
-                            self.dialog = Some(Dialog::ConfirmUntrack(report.confirm_untrack));
-                        }
-                    }
-                    Err(Failure {
-                        kind: crate::error::Kind::Busy,
-                        ..
-                    }) => {
-                        self.message = Some(
-                            "Busy: another dotwarden command holds the lock; nothing was changed, try again"
-                                .into(),
-                        );
-                    }
-                    Err(e) => self.show_details(e.message),
+                    Ok(acted) => touched = self.acted(*acted),
+                    Err(Failure { kind, message }) => self.failed(kind, message),
                 }
-                self.reload(touched.unwrap_or(crate::operation::Touched::ALL));
+                self.reload(touched);
                 self.pump_actions();
             }
             Payload::Onboard(reply) => self.onboarding_reply(*reply),
@@ -1611,6 +1568,262 @@ impl App {
     }
 
     /// Log a failure, show it in full in a dialog and keep a short summary in the footer.
+    /// Say what an action did and open the dialog it leads to: what to read
+    /// again.
+    fn acted(&mut self, acted: Acted) -> crate::operation::Touched {
+        use crate::operation::{Touched, What, apply, items, pull, push, resolve, sync};
+        let (said, dialog) = match acted {
+            Acted::Items(o) => said_items(o),
+            Acted::Discarded(o) => {
+                let kind = o.exit_kind();
+                (Said::of(items::lines(&o), o, kind), None)
+            }
+            Acted::Applied(o) => {
+                let results = match &o.what {
+                    What::Ran(items::Done::Applied { results, .. }) => Some(results.clone()),
+                    _ => None,
+                };
+                let (said, dialog) = said_items(o);
+                (said, results.map(Dialog::Result).or(dialog))
+            }
+            Acted::Dropped(o) => {
+                let What::Ran(gone) = &o.what else {
+                    unreachable!("dropping needs no human")
+                };
+                (
+                    Said::new(items::dropped_lines(gone), Vec::new(), o.touched, None),
+                    None,
+                )
+            }
+            Acted::Toggled(t) => return self.toggled(t),
+            Acted::Hidden { message, at_once } => match at_once {
+                Some(o) => said_items(o),
+                None => {
+                    let touched = Touched {
+                        hide: true,
+                        tracked: true,
+                        pending: true,
+                        ..Touched::NONE
+                    };
+                    (Said::new(vec![message], Vec::new(), touched, None), None)
+                }
+            },
+            Acted::ConfirmUntrack(entries) => (
+                Said::plain(format!("Untrack {} entries?", entries.len())),
+                Some(Dialog::ConfirmUntrack(entries)),
+            ),
+            Acted::Pull(o) => {
+                let What::Ran(done) = o.what else {
+                    unreachable!("pulling needs no human")
+                };
+                let mut lines = done.lines();
+                match done {
+                    pull::Done::Diverged { plan, .. } => {
+                        // The confirmation shows the merge.
+                        lines.truncate(1);
+                        let said = Said::new(lines, o.advice, o.touched, None);
+                        (said, Some(Dialog::ConfirmMerge(Box::new(plan))))
+                    }
+                    done => {
+                        if matches!(&done, pull::Done::Pulled(p) if !p.conflicts.is_empty()) {
+                            self.focus = Panel::Changes;
+                            self.select_on_status = Some(State::Conflict);
+                        }
+                        (Said::new(lines, o.advice, o.touched, None), None)
+                    }
+                }
+            }
+            Acted::MergePlan(plan) => {
+                let touched = Touched {
+                    status: true,
+                    commits: true,
+                    ..Touched::NONE
+                };
+                let said = Said::new(vec![String::new()], Vec::new(), touched, None);
+                (said, Some(Dialog::ConfirmMerge(plan)))
+            }
+            Acted::SyncPlan(o) => {
+                let What::Ran(planned) = o.what else {
+                    unreachable!("planning needs no human")
+                };
+                match planned {
+                    sync::Planned::Diverged(_) => (
+                        Said::new(sync::diverged_lines(), o.advice, o.touched, None),
+                        None,
+                    ),
+                    sync::Planned::Plan(plan) if plan.is_empty() => (
+                        Said::plain("Nothing to sync: everything is backed up".into()),
+                        None,
+                    ),
+                    sync::Planned::Plan(plan) => (
+                        Said::plain("Sync plan ready: y runs it".into()),
+                        Some(Dialog::Sync(plan)),
+                    ),
+                }
+            }
+            Acted::SyncUnlocked { plan, refused } => (
+                Said::plain(match refused {
+                    Some(why) => format!("Vault not unlocked: {why}"),
+                    None => "Vault unlocked: the plan is made again; y runs it".into(),
+                }),
+                Some(Dialog::Sync(plan)),
+            ),
+            Acted::Sync(o) => {
+                let What::Ran(done) = o.what else {
+                    unreachable!("a sync's push waits within it")
+                };
+                let mut lines = done.lines();
+                match done {
+                    sync::Done::Changed(now) => (
+                        Said::plain(
+                            "HOME changed since the plan was shown: review the new plan".into(),
+                        ),
+                        Some(Dialog::Sync(now)),
+                    ),
+                    sync::Done::Synced(d) => match &d.stop {
+                        Some(stop) => {
+                            lines.push(format!("sync stopped: {}", stop.message));
+                            (Said::new(lines, Vec::new(), o.touched, Some(stop.of)), None)
+                        }
+                        None => (Said::new(lines, o.advice, o.touched, None), None),
+                    },
+                }
+            }
+            Acted::Git(o) => {
+                let kind = o.exit_kind();
+                (Said::of(o.lines(|r| r.lines()), o, kind), None)
+            }
+            Acted::RepoItems(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Remotes(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Index(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Undo(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Vault(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Resolve(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(resolve::lines), o, kind), None)
+            }
+            Acted::Push(o) => {
+                let kind = o.kind();
+                (Said::of(push::lines(&o), o, kind), None)
+            }
+            Acted::Apply(o) => {
+                let What::Ran(a) = &o.what else {
+                    unreachable!("applying needs no human")
+                };
+                let kind = o.exit_kind();
+                (Said::of(apply::lines(a), o, kind), None)
+            }
+            Acted::Amend(text) => (
+                Said::plain(String::new()),
+                Some(Dialog::Commit(CommitBox { text, amend: true })),
+            ),
+            Acted::Said(message) => (Said::plain(message), None),
+        };
+        if said.failed.is_some() {
+            return self.say(said);
+        }
+        let touched = self.say(said);
+        if let Some(d) = dialog {
+            self.dialog = Some(d);
+        }
+        touched
+    }
+
+    /// Paths toggled: what was refused opens in the details, and stays
+    /// refused in the listing.
+    fn toggled(&mut self, t: super::jobs::Toggled) -> crate::operation::Touched {
+        let super::jobs::Toggled {
+            mut message,
+            refused,
+            at_once,
+        } = t;
+        let mut said = Said::new(
+            Vec::new(),
+            Vec::new(),
+            crate::operation::Touched {
+                tracked: true,
+                pending: true,
+                ..crate::operation::Touched::NONE
+            },
+            None,
+        );
+        let mut dialog = None;
+        if let Some(o) = at_once {
+            let (now, d) = said_items(o);
+            if now.failed.is_some() {
+                return self.say(now);
+            }
+            message = now.lines.join("; ");
+            if !refused.is_empty() {
+                message.push_str(&format!(", {} refused", refused.len()));
+            }
+            said = now;
+            dialog = d;
+        }
+        said.lines = vec![message.clone()];
+        let touched = self.say(said);
+        if !refused.is_empty() {
+            let mut detail = format!("{message}:");
+            for (p, why) in &refused {
+                let rel = p.strip_prefix(&self.store.dirs.home).unwrap_or(p).display();
+                detail.push_str(&format!("\n~/{rel}: {why}"));
+            }
+            self.refused_paths
+                .lock()
+                .expect("refused set")
+                .extend(refused.into_iter().map(|(p, _)| p));
+            self.show_details(detail);
+        }
+        if let Some(d) = dialog {
+            self.dialog = Some(d);
+        }
+        touched
+    }
+
+    /// Why an action failed: busy on the message line, the rest in the
+    /// details.
+    fn failed(&mut self, kind: crate::error::Kind, message: String) {
+        if kind == crate::error::Kind::Busy {
+            self.message = Some(
+                "Busy: another dotwarden command holds the lock; nothing was changed, try again"
+                    .into(),
+            );
+        } else {
+            self.show_details(message);
+        }
+    }
+
+    /// Put what an operation said on the message line, with its next steps
+    /// by key; a failure is said as one. What to read again.
+    fn say(&mut self, said: Said) -> crate::operation::Touched {
+        if let Some(kind) = said.failed {
+            self.failed(kind, said.lines.join("\n"));
+            return crate::operation::Touched::ALL;
+        }
+        let mut message = said.lines.join("; ");
+        for a in &said.advice {
+            message.push_str(" · ");
+            message.push_str(&self.advised(a));
+        }
+        self.message = Some(message);
+        said.touched
+    }
+
     fn show_details(&mut self, text: String) {
         let state = self.store.dirs.state_dir();
         super::log::append(&state, &text);
@@ -3925,22 +4138,6 @@ impl App {
     }
 }
 
-fn report(message: String) -> ActionReport {
-    ActionReport {
-        confirm_untrack: Vec::new(),
-        merge_conflicts: false,
-        message,
-        results: None,
-        amend_message: None,
-        detail: None,
-        refused: Vec::new(),
-        sync_plan: None,
-        merge_plan: None,
-        advice: Vec::new(),
-        touched: None,
-    }
-}
-
 /// How often the status is read again without an action (lazygit's files
 /// refresh interval); actions and terminal focus read it at once.
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -4035,11 +4232,79 @@ fn render_diff(
     }
 }
 
+/// What an operation said, as the TUI shows it.
+struct Said {
+    lines: Vec<String>,
+    advice: Vec<crate::operation::Advice>,
+    touched: crate::operation::Touched,
+    /// An exit other than done or waiting for a human: a failure of that
+    /// kind.
+    failed: Option<crate::error::Kind>,
+}
+
+impl Said {
+    fn new(
+        lines: Vec<String>,
+        advice: Vec<crate::operation::Advice>,
+        touched: crate::operation::Touched,
+        kind: Option<crate::error::Kind>,
+    ) -> Said {
+        Said {
+            lines,
+            advice,
+            touched,
+            failed: kind.filter(|k| *k != crate::error::Kind::NeedsApproval),
+        }
+    }
+
+    /// `lines` of `o`, with its next steps and what it touched.
+    fn of<T>(
+        lines: Vec<String>,
+        o: crate::operation::Outcome<T>,
+        kind: Option<crate::error::Kind>,
+    ) -> Said {
+        Said::new(lines, o.advice, o.touched, kind)
+    }
+
+    /// A message of the TUI's own; everything is read again.
+    fn plain(message: String) -> Said {
+        Said::new(
+            vec![message],
+            Vec::new(),
+            crate::operation::Touched::ALL,
+            None,
+        )
+    }
+}
+
+/// What items did: when not every item applied, the results open.
+fn said_items(
+    o: crate::operation::Outcome<crate::operation::items::Done>,
+) -> (Said, Option<Dialog>) {
+    use crate::operation::{What, items};
+    let lines = items::lines(&o);
+    let kind = o.exit_kind();
+    match o.what {
+        What::Ran(items::Done::Applied { results, .. })
+            if results
+                .iter()
+                .any(|r| r.status != crate::review::Outcome::Applied) =>
+        {
+            let said = Said::new(lines, o.advice, o.touched, None);
+            (said, Some(Dialog::Result(results)))
+        }
+        _ => (Said::new(lines, o.advice, o.touched, kind), None),
+    }
+}
+
 /// Apply at once what was just added to the pending list, by the rule (see
 /// [`items::at_once`]); `None` when nothing was applied or left.
 ///
 /// [`items::at_once`]: crate::operation::items::at_once
-fn apply_at_once(store: &Store, added: Vec<Item>) -> anyhow::Result<Option<ActionReport>> {
+fn apply_at_once(
+    store: &Store,
+    added: Vec<Item>,
+) -> anyhow::Result<Option<crate::operation::Outcome<crate::operation::items::Done>>> {
     use crate::operation::{What, items};
     let outcome = items::at_once(store, added)?;
     if let What::Ran(items::Done::Applied { results, left, .. }) = &outcome.what
@@ -4048,641 +4313,436 @@ fn apply_at_once(store: &Store, added: Vec<Item>) -> anyhow::Result<Option<Actio
     {
         return Ok(None);
     }
-    items_said(outcome).map(Some)
+    Ok(Some(outcome))
 }
 
 /// Add one planned item to the pending list, then apply it at once by the
 /// rule (see [`apply_at_once`]).
-fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
+fn add_item(store: &Store, item: Item) -> anyhow::Result<Acted> {
     use crate::operation::items;
-    items_said(items::run(store, vec![item], items::Mode::AtOnce, false)?)
+    Ok(Acted::Items(items::run(
+        store,
+        vec![item],
+        items::Mode::AtOnce,
+        false,
+    )?))
 }
 
-/// What items did, as the report of an action: when not every item applied,
-/// the results open in a dialog.
-fn items_said(
-    outcome: crate::operation::Outcome<crate::operation::items::Done>,
-) -> anyhow::Result<ActionReport> {
-    use crate::operation::{What, items};
-    let lines = items::lines(&outcome);
-    let exit = outcome.exit_kind();
-    if let What::Ran(items::Done::Applied { results, .. }) = outcome.what
-        && results
-            .iter()
-            .any(|r| r.status != crate::review::Outcome::Applied)
-    {
-        return Ok(ActionReport {
-            results: Some(results),
-            advice: outcome.advice,
-            touched: Some(outcome.touched),
-            ..report(lines.join("; "))
-        });
-    }
-    said(lines, &outcome.advice, outcome.touched, exit)
-}
-
-/// What an operation said, as the report of an action: an exit other than
-/// done or waiting for a human is a failure of that kind.
-fn said(
-    lines: Vec<String>,
-    advice: &[crate::operation::Advice],
-    touched: crate::operation::Touched,
-    kind: Option<crate::error::Kind>,
-) -> anyhow::Result<ActionReport> {
-    if let Some(kind) = kind
-        && kind != crate::error::Kind::NeedsApproval
-    {
-        return Err(crate::error::DwError::new(kind, lines.join("\n")).into());
-    }
-    Ok(ActionReport {
-        advice: advice.to_vec(),
-        touched: Some(touched),
-        ..report(lines.join("; "))
-    })
-}
-
-/// What a fetch, a pull or a merge did, as the report of an action: diverged
-/// history opens the merge's confirmation, and a merge that stopped on
-/// conflicts goes to them.
-fn pull_said(
-    outcome: crate::operation::Outcome<crate::operation::pull::Done>,
-) -> anyhow::Result<ActionReport> {
-    use crate::operation::{What, pull};
-    let What::Ran(done) = outcome.what else {
-        unreachable!("pulling needs no human")
-    };
-    let mut lines = done.lines();
-    match done {
-        pull::Done::Diverged { plan, .. } => {
-            // The confirmation shows the merge.
-            lines.truncate(1);
-            Ok(ActionReport {
-                merge_plan: Some(Box::new(plan)),
-                ..said(lines, &outcome.advice, outcome.touched, None)?
-            })
-        }
-        pull::Done::Pulled(p) if !p.conflicts.is_empty() => Ok(ActionReport {
-            merge_conflicts: true,
-            ..said(lines, &outcome.advice, outcome.touched, None)?
-        }),
-        _ => said(lines, &outcome.advice, outcome.touched, None),
-    }
-}
-
-/// Until an agent's requests in the TUI become pending items (T35): what the CLI
-/// makes a pending item for a human to approve, an agent is refused here and
-/// nothing changes. Unlocking and storing a secret are refused by the vault.
-fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
-    match req {
-        ActionReq::Git(op, guard) => {
-            if let Some(step) = op.step() {
-                let o = crate::operation::git::run(store, &step, &guard)?;
-                return said(o.lines(|r| r.lines()), &o.advice, o.touched, o.exit_kind());
-            }
-            if crate::git_state::preview_guard(store)? != guard {
-                return Err(crate::error::DwError::new(
-                    crate::error::Kind::Stale,
-                    "state changed since preview; review again",
-                )
-                .into());
-            }
-            match &op {
-                GitOp::Create(_)
-                | GitOp::Switch(_)
-                | GitOp::StashPush
-                | GitOp::StashPop(_)
-                | GitOp::Restore(_) => unreachable!("an operation step"),
-                // The y on the preview is the human's yes, and confirms
-                // that a host nobody can check is private.
-                GitOp::RemoteAdd(name, url) => {
-                    use crate::operation::remotes;
-                    let plan = remotes::plan_add(store, name, url)?;
-                    let outcome = remotes::add(store, plan, true, Some(&|_| Ok(true)))?;
-                    let lines = outcome.lines(|d| d.lines());
-                    said(lines, &outcome.advice, outcome.touched, outcome.kind())
+impl ActionReq {
+    /// Run the operation behind the action, on the job thread.
+    fn run(self, store: &Store) -> anyhow::Result<Acted> {
+        Ok(match self {
+            ActionReq::Git(op, guard) => {
+                if let Some(step) = op.step() {
+                    return Ok(Acted::Git(crate::operation::git::run(
+                        store, &step, &guard,
+                    )?));
                 }
-                GitOp::RemoteRemove(name) => {
-                    use crate::operation::remotes;
-                    let plan = remotes::plan_remove(store, name)?;
-                    let outcome = remotes::remove(store, plan, true)?;
-                    let lines = outcome.lines(|d| d.lines());
-                    said(lines, &outcome.advice, outcome.touched, outcome.kind())
-                }
-                GitOp::Delete(..) | GitOp::StashDrop(_) => {
-                    use crate::operation::repo_items;
-                    let plan = match &op {
-                        GitOp::Delete(n, f) => repo_items::plan_branch_delete(store, n, *f)?,
-                        GitOp::StashDrop(id) => repo_items::plan_stash_drop(store, Some(id))?,
-                        _ => unreachable!(),
-                    };
-                    let outcome = repo_items::run(store, plan, true)?;
-                    let lines = outcome.lines(|d| d.lines());
-                    said(lines, &outcome.advice, outcome.touched, outcome.kind())
-                }
-            }
-        }
-        ActionReq::Revert(hash) => {
-            let o = crate::operation::undo::revert(store, &hash)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::MergePlan => {
-            let plan = crate::operation::pull::plan_merge(store)?;
-            Ok(ActionReport {
-                merge_plan: Some(Box::new(plan)),
-                touched: Some(crate::operation::Touched {
-                    status: true,
-                    commits: true,
-                    ..crate::operation::Touched::NONE
-                }),
-                ..report(String::new())
-            })
-        }
-        ActionReq::MergePull(plan) => pull_said(crate::operation::pull::merge(store, &plan)?),
-        ActionReq::ContinuePull => pull_said(crate::operation::pull::merge_continue(store)?),
-        ActionReq::AbortPull => pull_said(crate::operation::pull::merge_abort(store)?),
-        ActionReq::Bulk {
-            entries,
-            drop_only,
-            refused,
-        } => {
-            let marks = pending::marks(&pending::load(store)?);
-            let tracked = source::load(&store.repo())?;
-            let skip = refused.lock().expect("refused set").clone();
-            let settled = |e: &BulkEntry| {
-                skip.contains(&e.path)
-                    || marks.contains_key(&e.rel)
-                    || !matches!(
-                        tracked.state_of(&e.rel, e.is_dir),
-                        source::TrackState::New | source::TrackState::Untracked
+                if crate::git_state::preview_guard(store)? != guard {
+                    return Err(crate::error::DwError::new(
+                        crate::error::Kind::Stale,
+                        "state changed since preview; review again",
                     )
-            };
-            let pick = |keep: &dyn Fn(&BulkEntry) -> bool| -> Vec<std::path::PathBuf> {
-                entries
-                    .iter()
-                    .filter(|e| keep(e))
-                    .map(|e| e.path.clone())
-                    .collect()
-            };
-            let (paths, none) = if drop_only {
-                (
-                    pick(&|e| marks.contains_key(&e.rel)),
-                    "nothing pending in this folder",
-                )
-            } else {
-                let rest = pick(&|e| !settled(e));
-                if rest.is_empty() {
-                    // Only a tracked file or a tracked folder counts as tracked;
-                    // a folder that merely holds tracked files does not.
-                    let live: Vec<&BulkEntry> =
-                        entries.iter().filter(|e| !skip.contains(&e.path)).collect();
-                    let all_tracked = !live.is_empty()
-                        && live.iter().all(|e| {
-                            !marks.contains_key(&e.rel)
-                                && matches!(
-                                    tracked.state_of(&e.rel, e.is_dir),
-                                    source::TrackState::Tracked | source::TrackState::TrackedFolder
-                                )
-                        });
-                    if all_tracked {
-                        let mut r = report(format!("Untrack {} entries?", live.len()));
-                        r.confirm_untrack = live.into_iter().cloned().collect();
-                        return Ok(r);
+                    .into());
+                }
+                match &op {
+                    GitOp::Create(_)
+                    | GitOp::Switch(_)
+                    | GitOp::StashPush
+                    | GitOp::StashPop(_)
+                    | GitOp::Restore(_) => unreachable!("an operation step"),
+                    // The y on the preview is the human's yes, and confirms
+                    // that a host nobody can check is private.
+                    GitOp::RemoteAdd(name, url) => {
+                        use crate::operation::remotes;
+                        let plan = remotes::plan_add(store, name, url)?;
+                        Acted::Remotes(remotes::add(store, plan, true, Some(&|_| Ok(true)))?)
+                    }
+                    GitOp::RemoteRemove(name) => {
+                        use crate::operation::remotes;
+                        let plan = remotes::plan_remove(store, name)?;
+                        Acted::Remotes(remotes::remove(store, plan, true)?)
+                    }
+                    GitOp::Delete(..) | GitOp::StashDrop(_) => {
+                        use crate::operation::repo_items;
+                        let plan = match &op {
+                            GitOp::Delete(n, f) => repo_items::plan_branch_delete(store, n, *f)?,
+                            GitOp::StashDrop(id) => repo_items::plan_stash_drop(store, Some(id))?,
+                            _ => unreachable!(),
+                        };
+                        Acted::RepoItems(repo_items::run(store, plan, true)?)
                     }
                 }
-                (rest, "nothing to track here")
-            };
-            if paths.is_empty() {
-                return Ok(report(none.into()));
             }
-            let one = (paths.len() == 1).then(|| paths[0].clone());
-            let mut r = match run_action(store, ActionReq::Toggle(paths)) {
-                Err(e) if !crate::lock::is_busy(&e) => {
-                    refused.lock().expect("refused set").extend(one);
-                    return Err(e);
-                }
-                other => other?,
-            };
-            refused
-                .lock()
-                .expect("refused set")
-                .extend(r.refused.iter().cloned());
-            r.refused.clear();
-            Ok(r)
-        }
-        ActionReq::Toggle(paths) => {
-            let requester = &pending::requester(store);
-            let mut messages = Vec::new();
-            let (mut tracks, mut untracks, mut dropped) = (0, 0, 0);
-            let mut refused = Vec::new();
-            let mut hps = Vec::new();
-            let mut origin = Vec::new();
-            let mut added = Vec::new();
-            for p in &paths {
-                match crate::home_paths::resolve_home_path(
-                    store,
-                    &p.to_string_lossy(),
-                    &store.dirs.home,
-                ) {
-                    Ok(hp) => {
-                        hps.push(hp);
-                        origin.push(p);
-                    }
-                    Err(e) => refused.push((p.clone(), format!("{e:#}"))),
-                }
+            ActionReq::Revert(hash) => Acted::Undo(crate::operation::undo::revert(store, &hash)?),
+            ActionReq::MergePlan => {
+                Acted::MergePlan(Box::new(crate::operation::pull::plan_merge(store)?))
             }
-            for (p, result) in origin
-                .into_iter()
-                .zip(crate::toggle::toggle_many(store, &hps, requester)?)
-            {
-                match result {
-                    Ok(t) => {
-                        match (&t.added, &t.dropped) {
-                            (Some(i), _) if matches!(i.request, pending::Request::Untrack(_)) => {
-                                untracks += 1
-                            }
-                            (Some(_), _) => tracks += 1,
-                            (_, Some(_)) => dropped += 1,
-                            _ => {}
-                        }
-                        added.extend(t.added);
-                        messages.push(t.message)
-                    }
-                    Err(e) => refused.push((p.clone(), format!("{e:#}"))),
-                }
-            }
-            let items = |n: usize| if n == 1 { "item" } else { "items" };
-            let mut parts = Vec::new();
-            if tracks > 0 {
-                parts.push(format!("Added {tracks} pending {}", items(tracks)));
-            }
-            if dropped > 0 {
-                parts.push(format!("Dropped {dropped} pending {}", items(dropped)));
-            }
-            if untracks > 0 {
-                let s = if untracks == 1 { "untrack" } else { "untracks" };
-                parts.push(format!("{untracks} {s} added"));
-            }
-            if !refused.is_empty() {
-                parts.push(format!("{} refused", refused.len()));
-            }
-            let mut message = match (messages.len(), refused.len()) {
-                (1, 0) => messages.remove(0),
-                (0, 1) => return Err(anyhow::anyhow!(refused.remove(0).1)),
-                _ if parts.is_empty() => "No pending changes".to_string(),
-                _ => parts.join(", "),
-            };
-            let mut results = None;
-            let mut advice = Vec::new();
-            let mut touched = crate::operation::Touched {
-                tracked: true,
-                pending: true,
-                ..crate::operation::Touched::NONE
-            };
-            if let Some(r) = apply_at_once(store, added)? {
-                message = r.message;
-                results = r.results;
-                advice = r.advice;
-                touched = r.touched.unwrap_or(crate::operation::Touched::ALL);
-                if !refused.is_empty() {
-                    message.push_str(&format!(", {} refused", refused.len()));
-                }
-            }
-            let detail = (!refused.is_empty()).then(|| {
-                let mut d = format!("{}:", message);
-                for (p, why) in &refused {
-                    let rel = p.strip_prefix(&store.dirs.home).unwrap_or(p).display();
-                    d.push_str(&format!("\n~/{rel}: {why}"));
-                }
-                d
-            });
-            let refused: Vec<_> = refused.into_iter().map(|(p, _)| p).collect();
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message,
-                results,
-                amend_message: None,
-                detail,
+            ActionReq::MergePull(plan) => Acted::Pull(crate::operation::pull::merge(store, &plan)?),
+            ActionReq::ContinuePull => Acted::Pull(crate::operation::pull::merge_continue(store)?),
+            ActionReq::AbortPull => Acted::Pull(crate::operation::pull::merge_abort(store)?),
+            ActionReq::Bulk {
+                entries,
+                drop_only,
                 refused,
-                sync_plan: None,
-                merge_plan: None,
-                advice,
-                touched: Some(touched),
-            })
-        }
-        ActionReq::Hide(path, is_dir) => {
-            let hp = crate::home_paths::resolve_home_path(
-                store,
-                &path.to_string_lossy(),
-                &store.dirs.home,
-            )?;
-            let t = crate::toggle::toggle_hide(store, &hp, is_dir, &pending::requester(store))?;
-            if let Some(r) = apply_at_once(store, t.added.into_iter().collect())? {
-                return Ok(r);
-            }
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message: t.message,
-                results: None,
-                amend_message: None,
-                detail: None,
-                refused: Vec::new(),
-                sync_plan: None,
-                merge_plan: None,
-                advice: Vec::new(),
-                touched: Some(crate::operation::Touched {
-                    hide: true,
-                    tracked: true,
-                    pending: true,
-                    ..crate::operation::Touched::NONE
-                }),
-            })
-        }
-        ActionReq::Drop(id) => {
-            use crate::operation::{What, items};
-            let outcome = items::drop_items(store, &[id])?;
-            let What::Ran(gone) = &outcome.what else {
-                unreachable!("dropping needs no human")
-            };
-            said(items::dropped_lines(gone), &[], outcome.touched, None)
-        }
-        ActionReq::Stage(sel) => {
-            let o = crate::operation::index::stage(store, sel.as_deref(), false)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Unstage(sel) => {
-            let o = crate::operation::index::unstage(store, sel.as_deref(), false)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Hunks {
-            path,
-            side,
-            sel,
-            expect,
-        } => {
-            let o = crate::operation::index::lines(store, &path, side, &sel, Some(&expect), false)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Commit { message, amend } => {
-            let opts = CommitOpts {
-                messages: vec![message],
-                amend,
-                dry_run: false,
-                interactive: false,
-                template: None,
-            };
-            let o = crate::operation::index::commit(store, &opts)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::LoadAmend => {
-            let mut r = report(String::new());
-            r.amend_message = Some(crate::operation::index::amend_message(store)?);
-            Ok(r)
-        }
-        ActionReq::Discard(paths) => {
-            use crate::operation::{discard, items};
-            let plan = paths
-                .iter()
-                .map(|p| discard::plan(store, p))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            // The y in the discard dialog is the human's yes.
-            let outcome = discard::run(store, plan, true)?;
-            said(
-                items::lines(&outcome),
-                &outcome.advice,
-                outcome.touched,
-                outcome.exit_kind(),
-            )
-        }
-        ActionReq::ApplyIncoming(sel) => {
-            use crate::operation::{What, apply};
-            let outcome = apply::run(store, sel.as_deref())?;
-            let What::Ran(a) = &outcome.what else {
-                unreachable!("applying needs no human")
-            };
-            said(
-                apply::lines(a),
-                &outcome.advice,
-                outcome.touched,
-                outcome.exit_kind(),
-            )
-        }
-        ActionReq::Resolve(path, text) => {
-            use crate::operation::resolve;
-            // The w on the picked text is the human's yes.
-            let how = crate::conflicts::How::Text(text.0);
-            let o = resolve::run(store, &path, how, true)?;
-            said(o.lines(resolve::lines), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Undo => {
-            let o = crate::operation::undo::undo(store)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Fetch => pull_said(crate::operation::pull::fetch(store, true)?),
-        ActionReq::Pull => pull_said(crate::operation::pull::pull(
-            store,
-            None,
-            crate::remote::PullMode::Rebase,
-        )?),
-        ActionReq::Push => {
-            use crate::operation::push;
-            let plan = push::plan(store, &[crate::remote::default_remote(store)?])?;
-            // The y in the push dialog is the human's yes.
-            let outcome = push::run(store, plan, true)?;
-            said(
-                push::lines(&outcome),
-                &outcome.advice,
-                outcome.touched,
-                outcome.kind(),
-            )
-        }
-        ActionReq::SyncPlan => {
-            use crate::operation::sync::{self as op, Planned};
-            let opts = crate::sync::Opts::default();
-            // The plan is shown to whoever asks; y is the human's yes.
-            let outcome = op::plan(store, &opts, true)?;
-            let crate::operation::What::Ran(planned) = outcome.what else {
-                unreachable!("planning needs no human")
-            };
-            let plan = match planned {
-                Planned::Plan(plan) => plan,
-                Planned::Diverged(_) => {
-                    return said(op::diverged_lines(), &outcome.advice, outcome.touched, None);
-                }
-            };
-            if plan.is_empty() {
-                return Ok(report("Nothing to sync: everything is backed up".into()));
-            }
-            Ok(ActionReport {
-                sync_plan: Some(plan),
-                ..report("Sync plan ready: y runs it".into())
-            })
-        }
-        ActionReq::SyncUnlock(plan, pass) => {
-            if let Err(e) = crate::vault::unlock(store, &pass.0) {
-                return Ok(ActionReport {
-                    sync_plan: Some(plan),
-                    ..report(format!("Vault not unlocked: {e:#}"))
-                });
-            }
-            let opts = crate::sync::Opts::default();
-            let now = crate::operation::sync::replan(store, &opts, &plan, true)?;
-            Ok(ActionReport {
-                sync_plan: Some(Box::new(now)),
-                ..report("Vault unlocked: the plan is made again; y runs it".into())
-            })
-        }
-        ActionReq::Sync(plan) => {
-            use crate::operation::sync::{self as op, Done};
-            let opts = crate::sync::Opts::default();
-            let outcome = op::run(store, &opts, &plan, true, false)?;
-            let crate::operation::What::Ran(done) = &outcome.what else {
-                unreachable!("a sync's push waits within it")
-            };
-            let mut lines = done.lines();
-            match done {
-                Done::Changed(now) => Ok(ActionReport {
-                    sync_plan: Some(now.clone()),
-                    ..report("HOME changed since the plan was shown: review the new plan".into())
-                }),
-                Done::Synced(d) => {
-                    if let Some(stop) = &d.stop {
-                        lines.push(format!("sync stopped: {}", stop.message));
-                        return said(lines, &[], outcome.touched, Some(stop.of));
+            } => {
+                let marks = pending::marks(&pending::load(store)?);
+                let tracked = source::load(&store.repo())?;
+                let skip = refused.lock().expect("refused set").clone();
+                let settled = |e: &BulkEntry| {
+                    skip.contains(&e.path)
+                        || marks.contains_key(&e.rel)
+                        || !matches!(
+                            tracked.state_of(&e.rel, e.is_dir),
+                            source::TrackState::New | source::TrackState::Untracked
+                        )
+                };
+                let pick = |keep: &dyn Fn(&BulkEntry) -> bool| -> Vec<std::path::PathBuf> {
+                    entries
+                        .iter()
+                        .filter(|e| keep(e))
+                        .map(|e| e.path.clone())
+                        .collect()
+                };
+                let (paths, none) = if drop_only {
+                    (
+                        pick(&|e| marks.contains_key(&e.rel)),
+                        "nothing pending in this folder",
+                    )
+                } else {
+                    let rest = pick(&|e| !settled(e));
+                    if rest.is_empty() {
+                        // Only a tracked file or a tracked folder counts as tracked;
+                        // a folder that merely holds tracked files does not.
+                        let live: Vec<&BulkEntry> =
+                            entries.iter().filter(|e| !skip.contains(&e.path)).collect();
+                        let all_tracked = !live.is_empty()
+                            && live.iter().all(|e| {
+                                !marks.contains_key(&e.rel)
+                                    && matches!(
+                                        tracked.state_of(&e.rel, e.is_dir),
+                                        source::TrackState::Tracked
+                                            | source::TrackState::TrackedFolder
+                                    )
+                            });
+                        if all_tracked {
+                            return Ok(Acted::ConfirmUntrack(live.into_iter().cloned().collect()));
+                        }
                     }
-                    said(lines, &outcome.advice, outcome.touched, None)
+                    (rest, "nothing to track here")
+                };
+                if paths.is_empty() {
+                    return Ok(Acted::Said(none.into()));
+                }
+                let one = (paths.len() == 1).then(|| paths[0].clone());
+                match ActionReq::Toggle(paths).run(store) {
+                    Err(e) if !crate::lock::is_busy(&e) => {
+                        refused.lock().expect("refused set").extend(one);
+                        return Err(e);
+                    }
+                    other => other?,
                 }
             }
-        }
-        ActionReq::Assign(paths, edits) => {
-            let mut homes = Vec::new();
-            for p in &paths {
-                homes.push(crate::home_paths::resolve_home_path(
-                    store,
-                    p,
-                    &store.dirs.home,
-                )?);
+            ActionReq::Toggle(paths) => {
+                let requester = &pending::requester(store);
+                let mut messages = Vec::new();
+                let (mut tracks, mut untracks, mut dropped) = (0, 0, 0);
+                let mut refused = Vec::new();
+                let mut hps = Vec::new();
+                let mut origin = Vec::new();
+                let mut added = Vec::new();
+                for p in &paths {
+                    match crate::home_paths::resolve_home_path(
+                        store,
+                        &p.to_string_lossy(),
+                        &store.dirs.home,
+                    ) {
+                        Ok(hp) => {
+                            hps.push(hp);
+                            origin.push(p);
+                        }
+                        Err(e) => refused.push((p.clone(), format!("{e:#}"))),
+                    }
+                }
+                for (p, result) in origin
+                    .into_iter()
+                    .zip(crate::toggle::toggle_many(store, &hps, requester)?)
+                {
+                    match result {
+                        Ok(t) => {
+                            match (&t.added, &t.dropped) {
+                                (Some(i), _)
+                                    if matches!(i.request, pending::Request::Untrack(_)) =>
+                                {
+                                    untracks += 1
+                                }
+                                (Some(_), _) => tracks += 1,
+                                (_, Some(_)) => dropped += 1,
+                                _ => {}
+                            }
+                            added.extend(t.added);
+                            messages.push(t.message)
+                        }
+                        Err(e) => refused.push((p.clone(), format!("{e:#}"))),
+                    }
+                }
+                let items = |n: usize| if n == 1 { "item" } else { "items" };
+                let mut parts = Vec::new();
+                if tracks > 0 {
+                    parts.push(format!("Added {tracks} pending {}", items(tracks)));
+                }
+                if dropped > 0 {
+                    parts.push(format!("Dropped {dropped} pending {}", items(dropped)));
+                }
+                if untracks > 0 {
+                    let s = if untracks == 1 { "untrack" } else { "untracks" };
+                    parts.push(format!("{untracks} {s} added"));
+                }
+                if !refused.is_empty() {
+                    parts.push(format!("{} refused", refused.len()));
+                }
+                let message = match (messages.len(), refused.len()) {
+                    (1, 0) => messages.remove(0),
+                    (0, 1) => return Err(anyhow::anyhow!(refused.remove(0).1)),
+                    _ if parts.is_empty() => "No pending changes".to_string(),
+                    _ => parts.join(", "),
+                };
+                Acted::Toggled(super::jobs::Toggled {
+                    message,
+                    refused,
+                    at_once: apply_at_once(store, added)?,
+                })
             }
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::machines::plan_assign(
+            ActionReq::Hide(path, is_dir) => {
+                let hp = crate::home_paths::resolve_home_path(
+                    store,
+                    &path.to_string_lossy(),
+                    &store.dirs.home,
+                )?;
+                let t = crate::toggle::toggle_hide(store, &hp, is_dir, &pending::requester(store))?;
+                Acted::Hidden {
+                    message: t.message,
+                    at_once: apply_at_once(store, t.added.into_iter().collect())?,
+                }
+            }
+            ActionReq::Drop(id) => {
+                Acted::Dropped(crate::operation::items::drop_items(store, &[id])?)
+            }
+            ActionReq::Stage(sel) => Acted::Index(crate::operation::index::stage(
                 store,
-                &ctx,
-                &homes,
-                &edits,
+                sel.as_deref(),
                 false,
-                &pending::requester(store),
-            )?;
-            add_item(store, item)
-        }
-        ActionReq::Variant(path, target) => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item =
-                crate::variants::plan_add(store, &ctx, &hp, &target, &pending::requester(store))?;
-            add_item(store, item)
-        }
-        ActionReq::VariantRemove(path, target) => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            add_item(
+            )?),
+            ActionReq::Unstage(sel) => Acted::Index(crate::operation::index::unstage(
                 store,
-                crate::variants::plan_remove(
+                sel.as_deref(),
+                false,
+            )?),
+            ActionReq::Hunks {
+                path,
+                side,
+                sel,
+                expect,
+            } => Acted::Index(crate::operation::index::lines(
+                store,
+                &path,
+                side,
+                &sel,
+                Some(&expect),
+                false,
+            )?),
+            ActionReq::Commit { message, amend } => {
+                let opts = CommitOpts {
+                    messages: vec![message],
+                    amend,
+                    dry_run: false,
+                    interactive: false,
+                    template: None,
+                };
+                Acted::Index(crate::operation::index::commit(store, &opts)?)
+            }
+            ActionReq::LoadAmend => Acted::Amend(crate::operation::index::amend_message(store)?),
+            ActionReq::Discard(paths) => {
+                use crate::operation::discard;
+                let plan = paths
+                    .iter()
+                    .map(|p| discard::plan(store, p))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                // The y in the discard dialog is the human's yes.
+                Acted::Discarded(discard::run(store, plan, true)?)
+            }
+            ActionReq::ApplyIncoming(sel) => {
+                Acted::Apply(crate::operation::apply::run(store, sel.as_deref())?)
+            }
+            ActionReq::Resolve(path, text) => {
+                use crate::operation::resolve;
+                // The w on the picked text is the human's yes.
+                let how = crate::conflicts::How::Text(text.0);
+                Acted::Resolve(resolve::run(store, &path, how, true)?)
+            }
+            ActionReq::Undo => Acted::Undo(crate::operation::undo::undo(store)?),
+            ActionReq::Fetch => Acted::Pull(crate::operation::pull::fetch(store, true)?),
+            ActionReq::Pull => Acted::Pull(crate::operation::pull::pull(
+                store,
+                None,
+                crate::remote::PullMode::Rebase,
+            )?),
+            ActionReq::Push => {
+                use crate::operation::push;
+                let plan = push::plan(store, &[crate::remote::default_remote(store)?])?;
+                // The y in the push dialog is the human's yes.
+                Acted::Push(push::run(store, plan, true)?)
+            }
+            // The plan is shown to whoever asks; y is the human's yes.
+            ActionReq::SyncPlan => Acted::SyncPlan(crate::operation::sync::plan(
+                store,
+                &crate::sync::Opts::default(),
+                true,
+            )?),
+            ActionReq::SyncUnlock(plan, pass) => {
+                if let Err(e) = crate::vault::unlock(store, &pass.0) {
+                    return Ok(Acted::SyncUnlocked {
+                        plan,
+                        refused: Some(format!("{e:#}")),
+                    });
+                }
+                let opts = crate::sync::Opts::default();
+                let now = crate::operation::sync::replan(store, &opts, &plan, true)?;
+                Acted::SyncUnlocked {
+                    plan: Box::new(now),
+                    refused: None,
+                }
+            }
+            ActionReq::Sync(plan) => {
+                let opts = crate::sync::Opts::default();
+                Acted::Sync(crate::operation::sync::run(
+                    store, &opts, &plan, true, false,
+                )?)
+            }
+            ActionReq::Assign(paths, edits) => {
+                let mut homes = Vec::new();
+                for p in &paths {
+                    homes.push(crate::home_paths::resolve_home_path(
+                        store,
+                        p,
+                        &store.dirs.home,
+                    )?);
+                }
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::machines::plan_assign(
+                    store,
+                    &ctx,
+                    &homes,
+                    &edits,
+                    false,
+                    &pending::requester(store),
+                )?;
+                add_item(store, item)?
+            }
+            ActionReq::Variant(path, target) => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::variants::plan_add(
                     store,
                     &ctx,
                     &hp,
                     &target,
                     &pending::requester(store),
-                )?,
-            )
-        }
-        ActionReq::Unset { name, target } => {
-            let ctx = crate::plan::Ctx::load(store)?;
-            add_item(
-                store,
-                crate::values::plan_unset(
+                )?;
+                add_item(store, item)?
+            }
+            ActionReq::VariantRemove(path, target) => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                add_item(
+                    store,
+                    crate::variants::plan_remove(
+                        store,
+                        &ctx,
+                        &hp,
+                        &target,
+                        &pending::requester(store),
+                    )?,
+                )?
+            }
+            ActionReq::Unset { name, target } => {
+                let ctx = crate::plan::Ctx::load(store)?;
+                add_item(
+                    store,
+                    crate::values::plan_unset(
+                        store,
+                        &ctx,
+                        &name,
+                        target.as_deref(),
+                        &pending::requester(store),
+                    )?,
+                )?
+            }
+            ActionReq::Wire {
+                path,
+                name,
+                literal,
+            } => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                add_item(
+                    store,
+                    crate::values::plan_wire_literal(
+                        store,
+                        &ctx,
+                        &hp,
+                        &name,
+                        literal.as_deref(),
+                        &pending::requester(store),
+                    )?,
+                )?
+            }
+            ActionReq::AddItem(item) => add_item(store, *item)?,
+            ActionReq::OpenFile(path) => Acted::Said(super::ext::open(store, &path)?),
+            ActionReq::CopyPath(text) => Acted::Said(super::ext::copy(store, &text)?),
+            ActionReq::Value {
+                name,
+                target,
+                value,
+            } => {
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::values::plan_set(
                     store,
                     &ctx,
                     &name,
                     target.as_deref(),
+                    &value,
                     &pending::requester(store),
-                )?,
-            )
-        }
-        ActionReq::Wire {
-            path,
-            name,
-            literal,
-        } => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            add_item(
+                )?;
+                add_item(store, item)?
+            }
+            ActionReq::Encrypt(path) => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::encfile::plan(store, &ctx, &hp, &pending::requester(store))?;
+                add_item(store, item)?
+            }
+            ActionReq::SecretSet {
+                name,
+                target,
+                value,
+            } => Acted::Vault(crate::operation::vault::store_secret(
                 store,
-                crate::values::plan_wire_literal(
-                    store,
-                    &ctx,
-                    &hp,
-                    &name,
-                    literal.as_deref(),
-                    &pending::requester(store),
-                )?,
-            )
-        }
-        ActionReq::AddItem(item) => add_item(store, *item),
-        ActionReq::OpenFile(path) => Ok(report(super::ext::open(store, &path)?)),
-        ActionReq::CopyPath(text) => Ok(report(super::ext::copy(store, &text)?)),
-        ActionReq::Value {
-            name,
-            target,
-            value,
-        } => {
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::values::plan_set(
-                store,
-                &ctx,
                 &name,
                 target.as_deref(),
-                &value,
-                &pending::requester(store),
-            )?;
-            add_item(store, item)
-        }
-        ActionReq::Encrypt(path) => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::encfile::plan(store, &ctx, &hp, &pending::requester(store))?;
-            add_item(store, item)
-        }
-        ActionReq::SecretSet {
-            name,
-            target,
-            value,
-        } => {
-            let o =
-                crate::operation::vault::store_secret(store, &name, target.as_deref(), &value.0)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Unlock(pass) => {
-            let o = crate::operation::vault::unlock(store, &pass.0)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        ActionReq::Lock => {
-            let o = crate::operation::vault::lock(store)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
-        }
-        // The human's yes in the review; the results open in a dialog.
-        ActionReq::Apply(ids) => {
-            use crate::operation::{What, items};
-            let outcome = items::apply_pending(store, Some(&ids), true)?;
-            let results = match &outcome.what {
-                What::Ran(items::Done::Applied { results, .. }) => Some(results.clone()),
-                What::Ran(items::Done::Added(_)) | What::Pending { .. } => None,
-            };
-            Ok(ActionReport {
-                results,
-                ..items_said(outcome)?
-            })
-        }
+                &value.0,
+            )?),
+            ActionReq::Unlock(pass) => {
+                Acted::Vault(crate::operation::vault::unlock(store, &pass.0)?)
+            }
+            ActionReq::Lock => Acted::Vault(crate::operation::vault::lock(store)?),
+            // The human's yes in the review; the results open in a dialog.
+            ActionReq::Apply(ids) => Acted::Applied(crate::operation::items::apply_pending(
+                store,
+                Some(&ids),
+                true,
+            )?),
+        })
     }
 }
 

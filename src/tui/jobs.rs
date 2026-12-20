@@ -12,8 +12,8 @@ use super::event::Event;
 use super::files::Entry;
 use crate::exec::CancelToken;
 use crate::hide::{HideRules, HideStamp};
+use crate::operation::{self, Outcome, items};
 use crate::pending::List;
-use crate::review::ItemResult;
 use crate::source::Tracked;
 use crate::status::Status;
 
@@ -77,29 +77,59 @@ pub struct RegistryView {
     pub assignments: crate::assign::Assignments,
 }
 
-/// The outcome of a mutation (toggle, drop, apply).
+/// What an action did, as the operation behind it says: the TUI reads its
+/// message, its next steps and the dialog it opens from these.
 #[derive(Debug)]
-pub struct ActionReport {
-    pub merge_conflicts: bool,
+pub enum Acted {
+    /// Items applied at once, queued or pending.
+    Items(Outcome<items::Done>),
+    /// Pending items a human applied in the review: the results open.
+    Applied(Outcome<items::Done>),
+    /// Changes discarded: a failure is said as one, with no results dialog.
+    Discarded(Outcome<items::Done>),
+    Dropped(Outcome<Vec<crate::pending::Item>>),
+    /// Paths toggled between tracked and not.
+    Toggled(Toggled),
+    /// A path hidden or shown again, and the item that applied at once.
+    Hidden {
+        message: String,
+        at_once: Option<Outcome<items::Done>>,
+    },
+    /// Every entry here is tracked: untracking them waits for a yes.
+    ConfirmUntrack(Vec<crate::tui::app::BulkEntry>),
+    Pull(Outcome<operation::pull::Done>),
+    /// The merge of diverged history, to confirm.
+    MergePlan(Box<crate::remote::PullPlan>),
+    SyncPlan(Outcome<operation::sync::Planned>),
+    /// The sync plan made again once the vault unlocked, or the plan as it
+    /// was with why the vault did not unlock.
+    SyncUnlocked {
+        plan: Box<crate::sync::Plan>,
+        refused: Option<String>,
+    },
+    Sync(Outcome<operation::sync::Done>),
+    Git(Outcome<operation::git::Ran>),
+    RepoItems(Outcome<operation::repo_items::Done>),
+    Remotes(Outcome<operation::remotes::Done>),
+    Index(Outcome<operation::index::Done>),
+    /// The last commit's message, to amend.
+    Amend(String),
+    Undo(Outcome<operation::undo::Done>),
+    Push(Outcome<operation::push::Done>),
+    Apply(Outcome<crate::changes::Applied>),
+    Resolve(Outcome<crate::conflicts::Resolved>),
+    Vault(Outcome<operation::vault::Done>),
+    /// What a local action (open a file, copy a path) or nothing to do says.
+    Said(String),
+}
+
+/// Paths toggled: what was added or dropped, what was refused and why, and
+/// what applied at once.
+#[derive(Debug)]
+pub struct Toggled {
     pub message: String,
-    /// Per-item results of an apply.
-    pub results: Option<Vec<ItemResult>>,
-    /// The last commit message, to open the amend box with.
-    pub amend_message: Option<String>,
-    /// The full text of refusals, one per line, for the details dialog.
-    pub detail: Option<String>,
-    /// Paths a toggle refused.
-    pub refused: Vec<std::path::PathBuf>,
-    /// The sync plan to open the dialog with.
-    pub sync_plan: Option<Box<crate::sync::Plan>>,
-    /// The merge to confirm, when history diverged.
-    pub merge_plan: Option<Box<crate::remote::PullPlan>>,
-    /// Tracked entries `a` asks to untrack, for the confirmation dialog.
-    pub confirm_untrack: Vec<crate::tui::app::BulkEntry>,
-    /// The next step, said with its key.
-    pub advice: Vec<crate::operation::Advice>,
-    /// What to read again; `None`: everything.
-    pub touched: Option<crate::operation::Touched>,
+    pub refused: Vec<(PathBuf, String)>,
+    pub at_once: Option<Outcome<items::Done>>,
 }
 
 /// Why an action failed: its kind (busy among them) and the message.
@@ -148,7 +178,7 @@ pub enum Payload {
     Pending(Result<Box<List>, String>),
     /// The diff of the selected change, styled by delta when available.
     Diff(Result<ratatui::text::Text<'static>, String>),
-    Action(Result<Box<ActionReport>, Failure>),
+    Action(Result<Box<Acted>, Failure>),
     /// A background fetch: `None` when there was nothing to fetch from.
     Fetch(Result<Option<String>, String>),
     Registry(Result<Box<RegistryView>, String>),
