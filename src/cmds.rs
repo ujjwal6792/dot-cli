@@ -15,7 +15,6 @@ use crate::plan::Ctx;
 use crate::remote;
 use crate::requests::Plan;
 use crate::review::{ItemResult, Outcome};
-use crate::snapshot;
 use crate::store::Store;
 use crate::vault;
 
@@ -1647,7 +1646,10 @@ pub fn archive_export(
     let pass =
         crate::vault::read_secret(store, crate::vault::Prompt::Passphrase, "Vault passphrase")?;
     let file = cwd()?.join(file);
-    let out = crate::archive::export(store, &pass, &file, force, dry_run)?;
+    let out = match crate::operation::archive::export(store, &pass, &file, force, dry_run)?.what {
+        crate::operation::What::Ran(out) => out,
+        _ => unreachable!("an export needs no approval"),
+    };
     if json {
         print_json(&out)?;
     } else {
@@ -1676,7 +1678,10 @@ pub fn archive_import(store: &Store, file: &std::path::Path, dry_run: bool) -> R
         "Archive (vault) passphrase",
     )?;
     let file = cwd()?.join(file);
-    let out = crate::archive::import(store, &pass, &file, dry_run)?;
+    let out = match crate::operation::archive::import(store, &pass, &file, dry_run)?.what {
+        crate::operation::What::Ran(out) => out,
+        _ => unreachable!("an import needs no approval"),
+    };
     if json {
         print_json(&out)?;
     } else {
@@ -1702,13 +1707,12 @@ pub fn archive_import(store: &Store, file: &std::path::Path, dry_run: bool) -> R
 pub fn snapshot_list(store: &Store, path: Option<&str>) -> Result<ExitCode> {
     let json = json();
     require_initialised(store)?;
-    let snaps = match path {
-        Some(p) => {
-            let hp = crate::home_paths::resolve_home_path(store, p, &cwd()?)?;
-            snapshot::list_for(store, &hp.rel)?
-        }
-        None => snapshot::list(store)?,
-    };
+    let rel = path
+        .map(|p| {
+            Ok::<_, anyhow::Error>(crate::home_paths::resolve_home_path(store, p, &cwd()?)?.rel)
+        })
+        .transpose()?;
+    let snaps = crate::operation::snapshot::list(store, rel.as_deref())?;
     if json {
         print_json(&snaps)?;
     } else {
@@ -1741,7 +1745,7 @@ pub fn snapshot_restore(
         .map(|p| Ok(crate::home_paths::resolve_home_path(store, p, &cwd)?.rel))
         .collect::<Result<_>>()?;
     if dry_run {
-        let plan = snapshot::plan_restore(store, &snapshot::find(store, id)?, &rels)?;
+        let plan = crate::operation::snapshot::plan(store, id, &rels)?;
         if json {
             print_json(&json!({"dry_run": true, "files": plan}))?;
         } else {
@@ -1751,9 +1755,11 @@ pub fn snapshot_restore(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let _lock = store.lock()?;
-    let actor = changes::agent(store).unwrap_or_else(|| "human".into());
-    let (restored, safety) = snapshot::restore(store, id, &rels, &actor)?;
+    let done = match crate::operation::snapshot::restore(store, id, &rels)?.what {
+        crate::operation::What::Ran(done) => done,
+        _ => unreachable!("a restore needs no approval"),
+    };
+    let (restored, safety) = (done.restored, done.safety);
     if json {
         print_json(&json!({"restored": restored, "safety_snapshot": safety}))?;
     } else {
@@ -2989,14 +2995,10 @@ pub fn machine_preview(store: &Store, name: &str, diff: bool) -> Result<ExitCode
 pub fn machine_use(store: &Store, name: &str, dry_run: bool) -> Result<ExitCode> {
     let json = json();
     require_initialised(store)?;
-    if changes::agent(store).is_some() {
-        return Err(DwError::new(
-            Kind::NeedsApproval,
-            "needs a human: choosing which machine this computer is cannot be done by an agent",
-        )
-        .into());
-    }
-    let m = crate::machines::use_machine(store, name, dry_run)?;
+    let m = match crate::operation::machine::use_machine(store, name, dry_run)?.what {
+        crate::operation::What::Ran(m) => m,
+        _ => unreachable!("choosing a machine needs no approval"),
+    };
     if json {
         print_json(&json!({"machine": m, "dry_run": dry_run}))?;
     } else {
