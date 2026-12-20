@@ -22,6 +22,8 @@ use super::jobs::{
     KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
     KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, Shown, ShownHunk, ValuesView,
 };
+use super::layer::help::Help;
+use super::layer::{Cx, Layer, Look, Stack, Step, confirm};
 use super::list;
 use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
@@ -653,11 +655,6 @@ pub enum Dialog {
         name: TextInput,
         url: Option<TextInput>,
     },
-    GitConfirm {
-        op: GitOp,
-        preview: String,
-        guard: String,
-    },
     /// The one review listing every pending item with its check box; Enter
     /// applies the checked ones.
     Review(Review),
@@ -665,20 +662,6 @@ pub enum Dialog {
     Result(Vec<ItemResult>),
     /// The commit message box: Enter commits, Ctrl+J / Alt+Enter add a line.
     Commit(CommitBox),
-    /// `d` in Changes: y/n before overwriting these HOME paths, with the plan.
-    ConfirmDiscard(Vec<String>, Box<Shown<Vec<Item>>>),
-    /// `a` in Files when every entry is tracked: y/n before untracking them.
-    ConfirmUntrack(Vec<BulkEntry>),
-    /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
-    /// listing the files it writes and which of them replace an existing file
-    /// that dotwarden never wrote here.
-    ConfirmApply {
-        sel: Option<Vec<String>>,
-        files: Vec<String>,
-        replaced: Vec<String>,
-    },
-    /// `P`: y/n before pushing, with the plan.
-    ConfirmPush(Box<Shown<crate::operation::push::Plan>>),
     /// `S`: the sync plan (spec §6a); y runs it.
     Sync(Box<crate::sync::Plan>),
     /// `u` in the sync dialog: the vault passphrase (masked).
@@ -686,9 +669,6 @@ pub enum Dialog {
         plan: Box<crate::sync::Plan>,
         text: TextInput,
     },
-    ConfirmRevert(String),
-    /// The merge that takes the remote's commits in, to confirm.
-    ConfirmMerge(Box<crate::remote::PullPlan>),
     /// `m`: the assignment editor.
     Assign(AssignEditor),
     /// `D` (variant), `-` (override or variable) and `w` (file) pickers.
@@ -710,9 +690,6 @@ pub enum Dialog {
         text: TextInput,
         error: Option<String>,
     },
-    /// Settings: the preview of a repository-wide change; y adds it as a
-    /// pending item.
-    SettingConfirm(Box<Item>),
     /// Settings: the next key pressed becomes the action's key.
     KeyCapture {
         scope: Scope,
@@ -728,20 +705,12 @@ impl Dialog {
             Dialog::GitCreate(_) => Scope::NewBranch,
             Dialog::RemoteAdd { url: None, .. } => Scope::RemoteName,
             Dialog::RemoteAdd { .. } => Scope::RemoteUrl,
-            Dialog::GitConfirm { .. } => Scope::GitConfirm,
             Dialog::Review(_) => Scope::Review,
             Dialog::Result(_) => Scope::Result,
             Dialog::Commit(_) => Scope::Commit,
-            Dialog::ConfirmDiscard(..) => Scope::ConfirmDiscard,
-            Dialog::ConfirmUntrack(_) => Scope::ConfirmUntrack,
-            Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
-            Dialog::ConfirmPush(_) => Scope::ConfirmPush,
             Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
             Dialog::Sync(_) => Scope::Sync,
             Dialog::SyncUnlock { .. } => Scope::SyncUnlock,
-            Dialog::ConfirmRevert(_) => Scope::ConfirmRevert,
-            // A preview with y, as the Git panel's other confirmations.
-            Dialog::ConfirmMerge(_) => Scope::GitConfirm,
             Dialog::Assign(e) if e.variant => Scope::Variant,
             Dialog::Assign(_) => Scope::Assign,
             Dialog::Pick(p) => match p.what {
@@ -752,7 +721,6 @@ impl Dialog {
             Dialog::Details { .. } => Scope::Details,
             Dialog::SettingPick { .. } => Scope::SettingPick,
             Dialog::SettingInput { .. } => Scope::SettingInput,
-            Dialog::SettingConfirm(_) => Scope::SettingConfirm,
             Dialog::KeyCapture { .. } => Scope::KeyCapture,
         }
     }
@@ -772,12 +740,26 @@ impl Dialog {
     }
 }
 
-/// The `x` menu: the actions of `scope`, one selected.
-#[derive(Debug)]
-pub struct Menu {
-    pub scope: Scope,
-    pub cursor: usize,
+/// The dialogs not yet modules of their own: the app acts for them.
+impl Layer for Dialog {
+    fn scope(&self) -> Scope {
+        Dialog::scope(self)
+    }
+
+    fn act(&mut self, _: Act, _: &mut Cx) -> Step {
+        unreachable!("App::dialog_act acts for a Dialog")
+    }
+
+    fn draw(&self, f: &mut ratatui::Frame, area: ratatui::layout::Rect, look: &Look) {
+        super::ui::draw_dialog(f, self, area, look.unchecked, look.keymap);
+    }
+
+    fn state(&self) -> &dyn std::any::Any {
+        Dialog::state(self)
+    }
 }
+
+pub use super::layer::menu::Menu;
 
 #[derive(Debug)]
 pub enum Load<T> {
@@ -819,11 +801,8 @@ pub struct App {
     /// What the status read is doing; the loading dialog shows it.
     pub load_steps: Arc<Mutex<LoadSteps>>,
     pub focus: Panel,
-    pub show_help: bool,
-    /// First line of help shown; bounded when drawn.
-    pub help_scroll: u16,
-    /// The `x` menu of the focused panel's actions, open while `Some`.
-    pub menu: Option<Menu>,
+    /// Help, the `x` menu and the dialogs over the panels, bottom first.
+    pub layers: Stack,
     pub quit: bool,
     pub files: FilesState,
     pub status: Load<Status>,
@@ -841,7 +820,6 @@ pub struct App {
     pub range_anchor: Option<usize>,
     /// One-line feedback shown in the footer until the next key press.
     pub message: Option<String>,
-    pub dialog: Option<Dialog>,
     /// The onboarding screen, shown instead of the panels while there is no repository.
     pub onboarding: Option<Box<super::onboarding::Onboarding>>,
     /// Paths in the current folder that a toggle refused in this session; `a`
@@ -924,9 +902,7 @@ impl App {
             // Changes, always: what changed, to stage, pull or push. The browser
             // (`t`) is for the rarer task of tracking something new.
             focus: Panel::Changes,
-            show_help: false,
-            help_scroll: 0,
-            menu: None,
+            layers: Stack::default(),
             quit: false,
             files: FilesState::new(root),
             status: Load::Loading,
@@ -939,7 +915,6 @@ impl App {
             pending_selected: 0,
             range_anchor: None,
             message: None,
-            dialog: None,
             onboarding: None,
             changes_selected: 0,
             closed: BTreeSet::new(),
@@ -1372,19 +1347,11 @@ impl App {
                 Err(e) => self.message = Some(e),
             },
             Payload::GitPreview { op, preview } => match preview {
-                Ok((preview, guard)) => {
-                    self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
-                }
+                Ok((preview, guard)) => self.open(confirm::git(op, &preview, guard)),
                 Err(e) => self.message = Some(e),
             },
             Payload::ApplyPreview { sel, files } => match files {
-                Ok((files, replaced)) => {
-                    self.dialog = Some(Dialog::ConfirmApply {
-                        sel,
-                        files,
-                        replaced,
-                    })
-                }
+                Ok((files, replaced)) => self.open(confirm::apply(sel, &files, &replaced)),
                 Err(e) => self.message = Some(e),
             },
             Payload::Commits(r) => match r {
@@ -1554,7 +1521,7 @@ impl App {
                     ));
                 }
             }
-            Payload::ReviewPreview(r) => self.dialog = Some(Dialog::Review(r)),
+            Payload::ReviewPreview(r) => self.open_dialog(Dialog::Review(r)),
             Payload::Log(r) => {
                 if let Some(l) = &mut self.log {
                     l.activity = match r {
@@ -1604,7 +1571,7 @@ impl App {
     /// again.
     fn acted(&mut self, acted: Acted) -> crate::operation::Touched {
         use crate::operation::{Touched, What, apply, items, pull, push, resolve, sync};
-        let (said, dialog) = match acted {
+        let (said, dialog): (Said, Option<Box<dyn Layer>>) = match acted {
             Acted::Items(o) => said_items(o),
             Acted::Discarded(o) => {
                 let kind = o.exit_kind();
@@ -1616,7 +1583,8 @@ impl App {
                     _ => None,
                 };
                 let (said, dialog) = said_items(o);
-                (said, results.map(Dialog::Result).or(dialog))
+                let results = results.map(|r| Box::new(Dialog::Result(r)) as Box<dyn Layer>);
+                (said, results.or(dialog))
             }
             Acted::Dropped(o) => {
                 let What::Ran(gone) = &o.what else {
@@ -1642,7 +1610,7 @@ impl App {
             },
             Acted::ConfirmUntrack(entries) => (
                 Said::plain(format!("Untrack {} entries?", entries.len())),
-                Some(Dialog::ConfirmUntrack(entries)),
+                Some(Box::new(confirm::untrack(entries))),
             ),
             Acted::Pull(o) => {
                 let What::Ran(done) = o.what else {
@@ -1654,7 +1622,7 @@ impl App {
                         // The confirmation shows the merge.
                         lines.truncate(1);
                         let said = Said::new(lines, o.advice, o.touched, None);
-                        (said, Some(Dialog::ConfirmMerge(Box::new(plan))))
+                        (said, Some(Box::new(confirm::merge(Box::new(plan)))))
                     }
                     done => {
                         if matches!(&done, pull::Done::Pulled(p) if !p.conflicts.is_empty()) {
@@ -1672,7 +1640,7 @@ impl App {
                     ..Touched::NONE
                 };
                 let said = Said::new(vec![String::new()], Vec::new(), touched, None);
-                (said, Some(Dialog::ConfirmMerge(plan)))
+                (said, Some(Box::new(confirm::merge(plan))))
             }
             Acted::SyncPlan(o) => {
                 let What::Ran(planned) = o.what else {
@@ -1689,7 +1657,7 @@ impl App {
                     ),
                     sync::Planned::Plan(plan) => (
                         Said::plain("Sync plan ready: y runs it".into()),
-                        Some(Dialog::Sync(plan)),
+                        Some(Box::new(Dialog::Sync(plan))),
                     ),
                 }
             }
@@ -1698,7 +1666,7 @@ impl App {
                     Some(why) => format!("Vault not unlocked: {why}"),
                     None => "Vault unlocked: the plan is made again; y runs it".into(),
                 }),
-                Some(Dialog::Sync(plan)),
+                Some(Box::new(Dialog::Sync(plan))),
             ),
             Acted::Sync(o) => {
                 let What::Ran(done) = o.what else {
@@ -1710,7 +1678,7 @@ impl App {
                         Said::plain(
                             "HOME changed since the plan was shown: review the new plan".into(),
                         ),
-                        Some(Dialog::Sync(now)),
+                        Some(Box::new(Dialog::Sync(now))),
                     ),
                     sync::Done::Synced(d) => match &d.stop {
                         Some(stop) => {
@@ -1762,16 +1730,17 @@ impl App {
                 let kind = o.exit_kind();
                 (Said::of(apply::lines(a), o, kind), None)
             }
-            Acted::PushPlan(shown) => (Said::opened(), Some(Dialog::ConfirmPush(shown))),
-            Acted::DiscardPlan(paths, shown) => {
-                (Said::opened(), Some(Dialog::ConfirmDiscard(paths, shown)))
-            }
+            Acted::PushPlan(shown) => (Said::opened(), Some(Box::new(confirm::push(shown)))),
+            Acted::DiscardPlan(paths, shown) => (
+                Said::opened(),
+                Some(Box::new(confirm::discard(&paths, *shown))),
+            ),
             Acted::Amend(text) => (
                 Said::plain(String::new()),
-                Some(Dialog::Commit(CommitBox {
+                Some(Box::new(Dialog::Commit(CommitBox {
                     text: TextInput::lines(text),
                     amend: true,
-                })),
+                }))),
             ),
             Acted::Said(message) => (Said::plain(message), None),
         };
@@ -1780,7 +1749,7 @@ impl App {
         }
         let touched = self.say(said);
         if let Some(d) = dialog {
-            self.dialog = Some(d);
+            self.layers.open(d);
         }
         touched
     }
@@ -1831,7 +1800,7 @@ impl App {
             self.show_details(detail);
         }
         if let Some(d) = dialog {
-            self.dialog = Some(d);
+            self.layers.open(d);
         }
         touched
     }
@@ -1873,7 +1842,7 @@ impl App {
         let more = if short.len() < first.len() { "…" } else { "" };
         self.message = Some(format!("{short}{more} (details open)"));
         let text = format!("{text}\n\nlog: {}", super::log::path(&state));
-        self.dialog = Some(Dialog::Details { text, scroll: 0 });
+        self.open_dialog(Dialog::Details { text, scroll: 0 });
     }
 
     fn set_pending(&mut self, list: List) {
@@ -1924,9 +1893,15 @@ impl App {
 
     /// An action of the open dialog; false when the dialog has no such action.
     fn dialog_act(&mut self, act: Act) -> bool {
-        let Some(dialog) = self.dialog.take() else {
+        if self.layers.top_as::<Dialog>().is_none() {
+            return false;
+        }
+        let Some(dialog) = self.layers.pop() else {
             return false;
         };
+        let dialog = *(dialog as Box<dyn std::any::Any>)
+            .downcast::<Dialog>()
+            .expect("a Dialog on top");
         let mut handled = true;
         match dialog {
             Dialog::Review(mut r) => {
@@ -1956,7 +1931,7 @@ impl App {
                     }
                     _ => handled = false,
                 }
-                self.dialog = Some(Dialog::Review(r));
+                self.open_dialog(Dialog::Review(r));
             }
             Dialog::Commit(mut b) => {
                 match act {
@@ -1976,46 +1951,12 @@ impl App {
                     }
                     _ => handled = false,
                 }
-                self.dialog = Some(Dialog::Commit(b));
+                self.open_dialog(Dialog::Commit(b));
             }
-            Dialog::ConfirmDiscard(paths, shown) => match act {
-                Act::Yes => self.request_action(ActionReq::Discard(Box::new(shown.plan))),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmDiscard(paths, shown))
-                }
-            },
-            Dialog::ConfirmUntrack(entries) => match act {
-                Act::Yes => self.request_action(ActionReq::Toggle(
-                    entries.into_iter().map(|e| e.path).collect(),
-                )),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmUntrack(entries))
-                }
-            },
-            Dialog::ConfirmApply {
-                sel,
-                files,
-                replaced,
-            } => match act {
-                Act::Yes => self.request_action(ActionReq::ApplyIncoming(sel)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmApply {
-                        sel,
-                        files,
-                        replaced,
-                    })
-                }
-            },
             Dialog::Sync(plan) => match act {
                 Act::Yes => self.request_action(ActionReq::Sync(plan)),
                 Act::Unlock if !plan.vault_locked.is_empty() => {
-                    self.dialog = Some(Dialog::SyncUnlock {
+                    self.open_dialog(Dialog::SyncUnlock {
                         plan,
                         text: TextInput::new(""),
                     })
@@ -2023,25 +1964,17 @@ impl App {
                 Act::Cancel => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::Sync(plan))
+                    self.open_dialog(Dialog::Sync(plan))
                 }
             },
             Dialog::SyncUnlock { plan, text } => match act {
-                Act::Cancel => self.dialog = Some(Dialog::Sync(plan)),
+                Act::Cancel => self.open_dialog(Dialog::Sync(plan)),
                 Act::Submit => {
                     self.request_action(ActionReq::SyncUnlock(plan, Secret(text.into_text())))
                 }
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::SyncUnlock { plan, text })
-                }
-            },
-            Dialog::ConfirmPush(shown) => match act {
-                Act::Yes => self.request_action(ActionReq::Push(shown)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmPush(shown))
+                    self.open_dialog(Dialog::SyncUnlock { plan, text })
                 }
             },
             Dialog::GitCreate(name) => match act {
@@ -2049,24 +1982,22 @@ impl App {
                 Act::Submit => self.git_preview(GitOp::Create(name.into_text())),
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::GitCreate(name))
+                    self.open_dialog(Dialog::GitCreate(name))
                 }
             },
             Dialog::RemoteAdd { name, url: None } => match act {
                 Act::Cancel => {}
                 Act::Submit if name.is_empty() => {
                     self.message = Some("type a name for the remote".into());
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None });
+                    self.open_dialog(Dialog::RemoteAdd { name, url: None });
                 }
-                Act::Submit => {
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(TextInput::new("")),
-                    })
-                }
+                Act::Submit => self.open_dialog(Dialog::RemoteAdd {
+                    name,
+                    url: Some(TextInput::new("")),
+                }),
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None })
+                    self.open_dialog(Dialog::RemoteAdd { name, url: None })
                 }
             },
             Dialog::RemoteAdd {
@@ -2076,7 +2007,7 @@ impl App {
                 Act::Cancel => {}
                 Act::Submit if url.trim().is_empty() => {
                     self.message = Some(format!("type the URL of {name}"));
-                    self.dialog = Some(Dialog::RemoteAdd {
+                    self.open_dialog(Dialog::RemoteAdd {
                         name,
                         url: Some(url),
                     });
@@ -2086,34 +2017,10 @@ impl App {
                 }
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::RemoteAdd {
+                    self.open_dialog(Dialog::RemoteAdd {
                         name,
                         url: Some(url),
                     })
-                }
-            },
-            Dialog::GitConfirm { op, preview, guard } => match act {
-                Act::Yes => self.request_action(ActionReq::Git(op, guard)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
-                }
-            },
-            Dialog::ConfirmMerge(plan) => match act {
-                Act::Yes => self.request_action(ActionReq::MergePull(plan)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmMerge(plan))
-                }
-            },
-            Dialog::ConfirmRevert(hash) => match act {
-                Act::Yes => self.request_action(ActionReq::Revert(hash)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmRevert(hash))
                 }
             },
             Dialog::Assign(mut e) if e.variant => {
@@ -2133,7 +2040,7 @@ impl App {
                     }
                     _ => handled = false,
                 }
-                self.dialog = Some(Dialog::Assign(e));
+                self.open_dialog(Dialog::Assign(e));
             }
             Dialog::Assign(mut e) => {
                 match act {
@@ -2162,7 +2069,7 @@ impl App {
                     }
                     _ => handled = false,
                 }
-                self.dialog = Some(Dialog::Assign(e));
+                self.open_dialog(Dialog::Assign(e));
             }
             Dialog::Pick(mut p) => {
                 let len = p.shown().len();
@@ -2208,7 +2115,7 @@ impl App {
                     }
                     _ => handled = false,
                 }
-                self.dialog = Some(Dialog::Pick(p));
+                self.open_dialog(Dialog::Pick(p));
             }
             Dialog::Details { text, scroll } => {
                 let last = text.lines().count().saturating_sub(1) as u16;
@@ -2223,17 +2130,16 @@ impl App {
                         scroll
                     }
                 };
-                self.dialog = Some(Dialog::Details { text, scroll });
+                self.open_dialog(Dialog::Details { text, scroll });
             }
             d @ (Dialog::SettingPick { .. }
             | Dialog::SettingInput { .. }
-            | Dialog::SettingConfirm(_)
             | Dialog::KeyCapture { .. }) => return self.setting_dialog_act(d, act),
             Dialog::Result(results) => match act {
                 Act::Close => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::Result(results))
+                    self.open_dialog(Dialog::Result(results))
                 }
             },
         }
@@ -2273,7 +2179,7 @@ impl App {
         Some(
             match (
                 scope,
-                &mut self.dialog,
+                self.layers.top_as_mut::<Dialog>(),
                 &mut self.values,
                 &mut self.settings,
             ) {
@@ -2298,7 +2204,7 @@ impl App {
     }
 
     fn edited(&mut self, then: AfterEdit) {
-        match (then, &mut self.dialog) {
+        match (then, self.layers.top_as_mut::<Dialog>()) {
             (AfterEdit::Picker, Some(Dialog::Pick(p))) => p.cursor = 0,
             (AfterEdit::Setting, Some(Dialog::SettingInput { error, .. })) => *error = None,
             (AfterEdit::Settings, _) => {
@@ -2381,7 +2287,7 @@ impl App {
         }
         let machines: Vec<_> = reg.machines.iter().map(|l| l.machine.clone()).collect();
         let rows = assign::editor_rows(&machines, &reg.assignments, &paths);
-        self.dialog = Some(Dialog::Assign(AssignEditor::new(paths, rows)));
+        self.open_dialog(Dialog::Assign(AssignEditor::new(paths, rows)));
     }
 
     /// `t`: pick the target of a new variant of this tracked file; targets that
@@ -2415,7 +2321,7 @@ impl App {
         rows.retain(|r| !taken.contains(&r.target));
         let mut editor = AssignEditor::new(vec![path], rows);
         editor.variant = true;
-        self.dialog = Some(Dialog::Assign(editor));
+        self.open_dialog(Dialog::Assign(editor));
     }
 
     fn machines_act(&mut self, act: Act) -> bool {
@@ -2723,7 +2629,7 @@ impl App {
                 if self.change_counts()[1] == 0 {
                     self.message = Some("nothing is staged".into());
                 } else {
-                    self.dialog = Some(Dialog::Commit(CommitBox {
+                    self.open_dialog(Dialog::Commit(CommitBox {
                         text: TextInput::lines(self.import_prefill()),
                         amend: false,
                     }));
@@ -2799,14 +2705,8 @@ impl App {
         if let Some(o) = &self.onboarding {
             return o.scope();
         }
-        if let Some(d) = &self.dialog {
-            return d.scope();
-        }
-        if self.menu.is_some() {
-            return Scope::Menu;
-        }
-        if self.show_help {
-            return Scope::Help;
+        if let Some(l) = self.layers.top() {
+            return l.scope();
         }
         if self.filtering {
             return Scope::Filter;
@@ -2819,11 +2719,9 @@ impl App {
     pub fn top<T: std::any::Any>(&self) -> Option<&T> {
         let top: &dyn std::any::Any = if let Some(o) = &self.onboarding {
             &**o
-        } else if let Some(d) = &self.dialog {
-            d.state()
-        } else if let Some(m) = &self.menu {
-            m
-        } else if self.show_help || self.filtering {
+        } else if let Some(l) = self.layers.top() {
+            l.state()
+        } else if self.filtering {
             return None;
         } else if let Some(c) = &self.conflict {
             c
@@ -2925,8 +2823,6 @@ impl App {
             Scope::ValueInput => self.value_input_act(act),
             Scope::Conflict | Scope::ConflictConfirm => self.conflict_act(act),
             Scope::Staging | Scope::Unstaging => self.staging_act(act),
-            Scope::Help => self.help_act(act),
-            Scope::Menu => self.menu_act(act),
             Scope::Filter => self.filter_act(act),
             Scope::Log => self.log_act(act),
             Scope::OnboardMenu
@@ -2939,7 +2835,7 @@ impl App {
             | Scope::OnboardDoneFirst
             | Scope::OnboardRetry
             | Scope::OnboardWorking => self.onboarding_act(scope, act),
-            _ => self.dialog_act(act),
+            _ => self.layer_act(act),
         };
         done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
             && self.global_act(act))
@@ -2948,14 +2844,11 @@ impl App {
     fn global_act(&mut self, act: Act) -> bool {
         match act {
             Act::Quit => self.quit = true,
-            Act::Help => {
-                self.show_help = true;
-                self.help_scroll = 0;
-            }
+            Act::Help => self.open(Help::default()),
             Act::Menu => {
                 let scope = self.base_scope();
                 if scope.is_panel() {
-                    self.menu = Some(Menu { scope, cursor: 0 });
+                    self.open(Menu { scope, cursor: 0 });
                 }
             }
             Act::NextPanel | Act::Right => self.shift_focus(1),
@@ -3009,38 +2902,47 @@ impl App {
         true
     }
 
-    fn help_act(&mut self, act: Act) -> bool {
-        match act {
-            Act::Close => self.show_help = false,
-            Act::Down => self.scroll_help(1),
-            Act::Up => self.scroll_help(-1),
-            Act::PageDown => self.scroll_help(10),
-            Act::PageUp => self.scroll_help(-10),
-            _ => return false,
+    /// An action of the top layer; false when it has no such action.
+    fn layer_act(&mut self, act: Act) -> bool {
+        if self.layers.top_as::<Dialog>().is_some() {
+            return self.dialog_act(act);
+        }
+        let (under, screen) = (self.base_scope(), self.screen());
+        let Some(top) = self.layers.top_mut() else {
+            return false;
+        };
+        let mut cx = Cx {
+            keymap: &self.keymap,
+            unchecked: &mut self.unchecked,
+            screen,
+            under,
+        };
+        match top.act(act, &mut cx) {
+            Step::Stay => {}
+            Step::Pass => return false,
+            Step::Close => {
+                self.layers.pop();
+            }
+            Step::Run(req) => {
+                self.layers.pop();
+                self.request_action(req);
+            }
+            Step::Then(scope, act) => {
+                self.layers.pop();
+                self.act(scope, act);
+            }
+            Step::Say(m) => self.message = Some(m),
         }
         true
     }
 
-    fn menu_act(&mut self, act: Act) -> bool {
-        let Some(m) = &mut self.menu else {
-            return false;
-        };
-        let n = self.keymap.menu(m.scope).len();
-        match act {
-            Act::Close => self.menu = None,
-            Act::Down | Act::Up => {
-                list::step(&mut m.cursor, act, n);
-            }
-            Act::Run => {
-                let (scope, cursor) = (m.scope, m.cursor);
-                self.menu = None;
-                if let Some(act) = self.keymap.menu(scope).get(cursor).map(|a| a.act) {
-                    self.act(scope, act);
-                }
-            }
-            _ => return false,
-        }
-        true
+    /// Put a layer on top; a dialog replaces the dialog on top.
+    pub(super) fn open(&mut self, layer: impl Layer) {
+        self.layers.open(Box::new(layer));
+    }
+
+    fn open_dialog(&mut self, d: Dialog) {
+        self.open(d);
     }
 
     pub fn take_handoff(&mut self) -> Option<Handoff> {
@@ -3173,15 +3075,6 @@ impl App {
             .min(last);
     }
 
-    fn scroll_help(&mut self, delta: i16) {
-        let last = super::ui::help_max(self, self.screen());
-        self.help_scroll = self
-            .help_scroll
-            .min(last)
-            .saturating_add_signed(delta)
-            .min(last);
-    }
-
     /// The whole terminal, as last resized.
     fn screen(&self) -> ratatui::layout::Rect {
         ratatui::layout::Rect::new(0, 0, self.size.0, self.size.1)
@@ -3272,7 +3165,7 @@ impl App {
             Act::Down | Act::Up => {
                 list::step(&mut self.git_selected, act, n);
             }
-            Act::NewBranch => self.dialog = Some(Dialog::GitCreate(TextInput::new(""))),
+            Act::NewBranch => self.open_dialog(Dialog::GitCreate(TextInput::new(""))),
             Act::Switch => {
                 if let Some(b) = branch {
                     self.git_preview(GitOp::Switch(b));
@@ -3290,7 +3183,7 @@ impl App {
                 } else {
                     ""
                 };
-                self.dialog = Some(Dialog::RemoteAdd {
+                self.open_dialog(Dialog::RemoteAdd {
                     name: TextInput::word(name),
                     url: None,
                 })
@@ -3352,7 +3245,7 @@ impl App {
             Act::CommitFiles => self.open_commit_files(),
             Act::Revert => {
                 if let Some(c) = self.commits.get(self.commit_selected) {
-                    self.dialog = Some(Dialog::ConfirmRevert(c.hash.clone()));
+                    self.open(confirm::revert(c.hash.clone()));
                 }
             }
             Act::Merge => self.request_action(ActionReq::MergePlan),
@@ -3942,7 +3835,7 @@ impl App {
             return;
         }
         let rows = targets.into_iter().map(|t| (t.clone(), t)).collect();
-        self.dialog = Some(Dialog::Pick(Picker::new(
+        self.open_dialog(Dialog::Pick(Picker::new(
             PickFor::VariantRemove(path),
             rows,
         )));
@@ -3982,7 +3875,7 @@ impl App {
             1 if rows[0].1.is_empty() => {
                 self.request_action(ActionReq::Unset { name, target: None })
             }
-            _ => self.dialog = Some(Dialog::Pick(Picker::new(PickFor::Unset(name), rows))),
+            _ => self.open_dialog(Dialog::Pick(Picker::new(PickFor::Unset(name), rows))),
         }
     }
 
@@ -4002,7 +3895,7 @@ impl App {
             self.message = Some("no tracked files to wire into".into());
             return;
         }
-        self.dialog = Some(Dialog::Pick(Picker::new(PickFor::Wire(name), rows)));
+        self.open_dialog(Dialog::Pick(Picker::new(PickFor::Wire(name), rows)));
     }
 
     fn pending_act(&mut self, act: Act) -> bool {
@@ -4358,7 +4251,7 @@ impl Said {
 /// What items did: when not every item applied, the results open.
 fn said_items(
     o: crate::operation::Outcome<crate::operation::items::Done>,
-) -> (Said, Option<Dialog>) {
+) -> (Said, Option<Box<dyn Layer>>) {
     use crate::operation::{What, items};
     let lines = items::lines(&o);
     let kind = o.exit_kind();
@@ -4369,7 +4262,7 @@ fn said_items(
                 .any(|r| r.status != crate::review::Outcome::Applied) =>
         {
             let said = Said::new(lines, o.advice, o.touched, None);
-            (said, Some(Dialog::Result(results)))
+            (said, Some(Box::new(Dialog::Result(results))))
         }
         _ => (Said::new(lines, o.advice, o.touched, kind), None),
     }
@@ -4972,11 +4865,11 @@ mod tests {
     fn help_overlay_swallows_keys_until_closed() {
         let (mut a, _rx, _h) = app();
         a.handle_key(key(KeyCode::Char('?')));
-        assert!(a.show_help);
+        assert_eq!(a.scope(), Scope::Help);
         a.handle_key(key(KeyCode::Char('3')));
         assert_eq!(a.focus, Panel::Changes, "it opens on Changes");
         a.handle_key(key(KeyCode::Esc));
-        assert!(!a.show_help);
+        assert_ne!(a.scope(), Scope::Help);
         a.handle_key(key(KeyCode::Char('q')));
         assert!(a.quit);
     }
@@ -5211,12 +5104,12 @@ mod tests {
                 None
             }
             Scope::Help => {
-                a.show_help = true;
+                a.open(Help::default());
                 None
             }
             Scope::Menu => {
                 a.focus = Panel::Files;
-                a.menu = Some(Menu {
+                a.open(Menu {
                     scope: Scope::Files,
                     cursor: 0,
                 });
@@ -5237,36 +5130,50 @@ mod tests {
                 text: TextInput::lines(""),
                 amend: false,
             })),
-            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(
-                vec![".zshrc".into()],
-                Box::new(Shown {
-                    plan: Vec::new(),
+            Scope::ConfirmDiscard => {
+                a.open(confirm::discard(
+                    &[".zshrc".into()],
+                    Shown {
+                        plan: Vec::new(),
+                        lines: Vec::new(),
+                    },
+                ));
+                None
+            }
+            Scope::ConfirmUntrack => {
+                a.open(confirm::untrack(vec![BulkEntry {
+                    path: "/home/.zshrc".into(),
+                    rel: ".zshrc".into(),
+                    is_dir: false,
+                }]));
+                None
+            }
+            Scope::ConfirmApply => {
+                a.open(confirm::apply(None, &[], &[]));
+                None
+            }
+            Scope::ConfirmPush => {
+                a.open(confirm::push(Box::new(Shown {
+                    plan: crate::operation::push::Plan::UpToDate {
+                        remotes: vec!["origin".into()],
+                        branch: "main".into(),
+                    },
                     lines: Vec::new(),
-                }),
-            )),
-            Scope::ConfirmUntrack => Some(Dialog::ConfirmUntrack(vec![BulkEntry {
-                path: "/home/.zshrc".into(),
-                rel: ".zshrc".into(),
-                is_dir: false,
-            }])),
-            Scope::ConfirmApply => Some(Dialog::ConfirmApply {
-                sel: None,
-                files: Vec::new(),
-                replaced: Vec::new(),
-            }),
-            Scope::ConfirmPush => Some(Dialog::ConfirmPush(Box::new(Shown {
-                plan: crate::operation::push::Plan::UpToDate {
-                    remotes: vec!["origin".into()],
-                    branch: "main".into(),
-                },
-                lines: Vec::new(),
-            }))),
-            Scope::ConfirmRevert => Some(Dialog::ConfirmRevert("abc123".into())),
-            Scope::GitConfirm => Some(Dialog::GitConfirm {
-                op: GitOp::StashPush,
-                preview: "Stash 1 path".into(),
-                guard: String::new(),
-            }),
+                })));
+                None
+            }
+            Scope::ConfirmRevert => {
+                a.open(confirm::revert("abc123".into()));
+                None
+            }
+            Scope::GitConfirm => {
+                a.open(confirm::git(
+                    GitOp::StashPush,
+                    "Stash 1 path",
+                    String::new(),
+                ));
+                None
+            }
             Scope::Sync => Some(Dialog::Sync(plan(false))),
             Scope::SyncLocked => Some(Dialog::Sync(plan(true))),
             Scope::SyncUnlock => Some(Dialog::SyncUnlock {
@@ -5320,20 +5227,23 @@ mod tests {
                 text: TextInput::new("5"),
                 error: None,
             }),
-            Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
-                id: None,
-                request: crate::pending::Request::SettingSet(crate::kinds::SettingSet {
-                    key: "default_branch=main".into(),
-                    name: "default_branch".into(),
-                    value: Some("main".into()),
-                }),
-                requester: "human".into(),
-                created: String::new(),
-                summary: "Set default_branch to main (repository-wide)".into(),
-                preview: crate::pending::Preview::default(),
-                guard: Default::default(),
-                import: None,
-            }))),
+            Scope::SettingConfirm => {
+                a.open(confirm::setting(Box::new(Item {
+                    id: None,
+                    request: crate::pending::Request::SettingSet(crate::kinds::SettingSet {
+                        key: "default_branch=main".into(),
+                        name: "default_branch".into(),
+                        value: Some("main".into()),
+                    }),
+                    requester: "human".into(),
+                    created: String::new(),
+                    summary: "Set default_branch to main (repository-wide)".into(),
+                    preview: crate::pending::Preview::default(),
+                    guard: Default::default(),
+                    import: None,
+                })));
+                None
+            }
             Scope::KeyCapture => Some(Dialog::KeyCapture {
                 scope: Scope::Files,
                 index: 0,
@@ -5353,7 +5263,9 @@ mod tests {
                 None
             }
         };
-        a.dialog = dialog;
+        if let Some(d) = dialog {
+            a.open(d);
+        }
         if scope != Scope::Global {
             assert_eq!(a.scope(), scope);
         }
@@ -5450,14 +5362,14 @@ mod tests {
     #[test]
     fn the_result_dialog_closes_only_on_enter_or_esc() {
         let (mut a, _rx, _h) = app();
-        a.dialog = Some(Dialog::Result(Vec::new()));
+        a.open(Dialog::Result(Vec::new()));
         for c in ['q', 'x'] {
             a.handle_key(key(KeyCode::Char(c)));
-            assert!(matches!(a.dialog, Some(Dialog::Result(_))), "{c} closed it");
+            assert_eq!(a.scope(), Scope::Result, "{c} closed it");
         }
         assert!(!a.quit, "a q typed too early does not quit");
         a.handle_key(key(KeyCode::Enter));
-        assert!(a.dialog.is_none());
+        assert!(a.layers.is_empty());
     }
 
     /// R4: a dialog's border title names the action, never its keys; the keys
@@ -5467,7 +5379,13 @@ mod tests {
         for scope in Scope::ALL {
             let (mut a, _rx, _h) = app();
             put_in(&mut a, scope);
-            let Some(d) = &a.dialog else { continue };
+            let Some(d) = a
+                .layers
+                .top()
+                .filter(|l| l.kind() == crate::tui::layer::Kind::Dialog)
+            else {
+                continue;
+            };
             let keys = actions::footer(d.scope(), 74);
             let rows = screen(&mut a, 80, 24);
             // Top borders of the dialog: from the last `┌` on, with no `│` after it

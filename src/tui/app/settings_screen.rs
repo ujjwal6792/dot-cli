@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{ActionReq, App, Dialog};
+use super::{App, Dialog};
 use crate::prefs::{self, Place, Ty};
 use crate::settings::{self, Entry, KeyRow};
 use crate::tui::actions::{Act, Key};
@@ -178,7 +178,7 @@ impl App {
                     Ty::Bool => vec!["true".into(), "false".into()],
                     Ty::Choice(c) => c.iter().map(|c| c.to_string()).collect(),
                     _ => {
-                        self.dialog = Some(Dialog::SettingInput {
+                        self.open_dialog(Dialog::SettingInput {
                             key: d.key,
                             text: TextInput::new(e.value.clone().unwrap_or_default()),
                             error: None,
@@ -190,7 +190,7 @@ impl App {
                     .iter()
                     .position(|c| Some(c) == e.value.as_ref())
                     .unwrap_or(0);
-                self.dialog = Some(Dialog::SettingPick {
+                self.open_dialog(Dialog::SettingPick {
                     key: d.key,
                     choices,
                     cursor,
@@ -198,7 +198,7 @@ impl App {
             }
             Some(SettingRow::Key(i)) => {
                 let k = &s.keys[i];
-                self.dialog = Some(Dialog::KeyCapture {
+                self.open_dialog(Dialog::KeyCapture {
                     scope: k.scope,
                     index: k.index,
                     error: None,
@@ -296,7 +296,7 @@ impl App {
     /// The key pressed while the capture dialog is open: it becomes the binding,
     /// or the dialog says why not and nothing is written.
     pub(super) fn capture_key(&mut self, ev: KeyEvent) {
-        let Some(Dialog::KeyCapture { scope, index, .. }) = &self.dialog else {
+        let Some(Dialog::KeyCapture { scope, index, .. }) = self.layers.top_as::<Dialog>() else {
             return;
         };
         let (scope, index) = (*scope, *index);
@@ -317,7 +317,7 @@ impl App {
         };
         match settings::bind_key(&self.store, &row, key) {
             Ok(_) => {
-                self.dialog = None;
+                self.layers.close_dialog();
                 self.reload_prefs();
                 self.reload_settings();
                 self.message = Some(format!("{} is now {}", key_label(&row), key.label()));
@@ -328,7 +328,7 @@ impl App {
                     .strip_prefix(&format!("{} ", row.key))
                     .unwrap_or(&text)
                     .to_string();
-                if let Some(Dialog::KeyCapture { error, .. }) = &mut self.dialog {
+                if let Some(Dialog::KeyCapture { error, .. }) = self.layers.top_as_mut::<Dialog>() {
                     *error = Some(text);
                 }
             }
@@ -341,7 +341,7 @@ impl App {
     pub(super) fn setting_dialog_act(&mut self, dialog: Dialog, act: Act) -> bool {
         match (dialog, act) {
             (Dialog::SettingPick { .. } | Dialog::SettingInput { .. }, Act::Cancel) => true,
-            (Dialog::SettingConfirm(_) | Dialog::KeyCapture { .. }, Act::Cancel) => true,
+            (Dialog::KeyCapture { .. }, Act::Cancel) => true,
             (
                 Dialog::SettingPick {
                     key,
@@ -362,7 +362,7 @@ impl App {
                         }
                     }
                     _ => {
-                        self.dialog = Some(Dialog::SettingPick {
+                        self.open_dialog(Dialog::SettingPick {
                             key,
                             choices,
                             cursor,
@@ -370,7 +370,7 @@ impl App {
                         return false;
                     }
                 };
-                self.dialog = Some(Dialog::SettingPick {
+                self.open_dialog(Dialog::SettingPick {
                     key,
                     choices,
                     cursor,
@@ -396,19 +396,15 @@ impl App {
                         }
                     }
                     _ => {
-                        self.dialog = Some(Dialog::SettingInput { key, text, error });
+                        self.open_dialog(Dialog::SettingInput { key, text, error });
                         return false;
                     }
                 }
-                self.dialog = Some(Dialog::SettingInput { key, text, error });
-                true
-            }
-            (Dialog::SettingConfirm(item), Act::Yes) => {
-                self.request_action(ActionReq::AddItem(item));
+                self.open_dialog(Dialog::SettingInput { key, text, error });
                 true
             }
             (other, _) => {
-                self.dialog = Some(other);
+                self.open_dialog(other);
                 false
             }
         }
@@ -417,7 +413,7 @@ impl App {
     /// The pending item a repository-wide change would add, to be asked about.
     pub(super) fn setting_planned(&mut self, planned: Result<Box<crate::pending::Item>, String>) {
         match planned {
-            Ok(item) => self.dialog = Some(Dialog::SettingConfirm(item)),
+            Ok(item) => self.open(crate::tui::layer::confirm::setting(item)),
             Err(e) => self.message = Some(e),
         }
     }

@@ -10,6 +10,7 @@ pub mod files;
 pub mod input;
 pub mod jobs;
 pub mod keymap;
+pub mod layer;
 pub mod list;
 pub mod log;
 pub mod onboarding;

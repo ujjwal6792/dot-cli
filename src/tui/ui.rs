@@ -9,9 +9,10 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use super::actions::{self, Keymap, Scope};
-use super::app::{App, BulkEntry, Dialog, Load, Panel, Review, ScreenMode};
+use super::actions::{Keymap, Scope};
+use super::app::{App, Dialog, Load, Panel, Review, ScreenMode};
 use super::input::{CURSOR, TextInput};
+use super::layer::{Kind, Look};
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
@@ -818,8 +819,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     // A dialog shows its keys on its own last line (R4).
-    let hint = match &app.dialog {
-        Some(_) => String::new(),
+    let hint = match app.layers.top() {
+        Some(l) if l.kind() == Kind::Dialog => String::new(),
+        Some(_) => app.keymap.footer(app.scope(), usize::from(area.width)),
         None if matches!(app.scope(), Scope::ConflictConfirm | Scope::ValueInput) => String::new(),
         None => app.keymap.footer(app.scope(), usize::from(area.width)),
     };
@@ -840,14 +842,13 @@ pub fn draw(f: &mut Frame, app: &App) {
         };
         draw_loading(f, app, above);
     }
-    if app.show_help {
-        draw_help(f, app, area);
-    }
-    if app.menu.is_some() {
-        draw_menu(f, app, area);
-    }
-    if let Some(d) = &app.dialog {
-        draw_dialog(f, d, area, &app.unchecked, &app.keymap);
+    let look = Look {
+        keymap: &app.keymap,
+        unchecked: &app.unchecked,
+        under: app.base_scope(),
+    };
+    for layer in app.layers.iter() {
+        layer.draw(f, area, &look);
     }
 }
 
@@ -2194,19 +2195,7 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     lines
 }
 
-fn untrack_lines(entries: &[BulkEntry]) -> Vec<Line<'static>> {
-    let mut l = vec![Line::from("Stop tracking these? HOME keeps its copies.")];
-    l.extend(entries.iter().take(12).map(|e| {
-        let slash = if e.is_dir { "/" } else { "" };
-        Line::from(format!("  ~/{}{slash}", e.rel))
-    }));
-    if entries.len() > 12 {
-        l.push(Line::from(format!("  … and {} more", entries.len() - 12)));
-    }
-    l
-}
-
-fn draw_dialog(
+pub fn draw_dialog(
     f: &mut Frame,
     dialog: &Dialog,
     area: Rect,
@@ -2278,55 +2267,6 @@ fn draw_dialog(
                 l,
             )
         }
-        Dialog::ConfirmApply {
-            sel,
-            files,
-            replaced,
-        } => {
-            let mut l = vec![
-                Line::from(match sel {
-                    Some(p) if p.len() == 1 => format!("Write ~/{} to HOME?", p[0]),
-                    Some(p) => format!("Write {} files to HOME?", p.len()),
-                    None => "Write every incoming file to HOME?".to_string(),
-                }),
-                Line::from("A snapshot is taken first."),
-            ];
-            if !replaced.is_empty() {
-                l.push(Line::styled(
-                    "! replaces an existing file dotwarden never wrote here",
-                    Style::default().fg(pal().warning),
-                ));
-            }
-            // The files that replace something come first; the keys line stays visible.
-            let mut rows: Vec<(bool, &String)> = replaced.iter().map(|p| (true, p)).collect();
-            rows.extend(
-                files
-                    .iter()
-                    .filter(|p| !replaced.contains(p))
-                    .map(|p| (false, p)),
-            );
-            let room = usize::from(area.height)
-                .saturating_sub(4 + l.len() + 1)
-                .max(1);
-            let hidden = rows.len().saturating_sub(room);
-            let shown = if hidden > 0 { room - 1 } else { rows.len() };
-            for (replaces, path) in rows.iter().take(shown) {
-                l.push(if *replaces {
-                    Line::styled(format!("! ~/{path}"), Style::default().fg(pal().warning))
-                } else {
-                    Line::from(format!("  ~/{path}"))
-                });
-            }
-            if hidden > 0 {
-                l.push(Line::from(format!("  … and {} more", rows.len() - shown)));
-            }
-            let what = match sel {
-                Some(p) if p.len() == 1 => format!("~/{}", p[0]),
-                Some(p) => format!("{} files", p.len()),
-                None => "every incoming file".to_string(),
-            };
-            (format!(" Apply {what} "), l)
-        }
         Dialog::GitCreate(name) => (
             " New branch ".to_string(),
             vec![Line::from(format!("Name: {}", name.shown()))],
@@ -2343,24 +2283,6 @@ fn draw_dialog(
             vec![
                 Line::from(format!("Name: {name}")),
                 Line::from(format!("URL:  {}", url.shown())),
-            ],
-        ),
-        Dialog::GitConfirm { op, preview, .. } => {
-            let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
-            (format!(" {} ", git_title(op)), lines)
-        }
-        Dialog::ConfirmMerge(plan) => (
-            format!(" Merge {} ", plan.remote),
-            crate::operation::pull::merge_lines(plan)
-                .into_iter()
-                .map(Line::from)
-                .collect(),
-        ),
-        Dialog::ConfirmRevert(hash) => (
-            format!(" Revert commit {hash} "),
-            vec![
-                Line::from(format!("Create a revert commit for {hash}?")),
-                Line::from("HOME stays unchanged."),
             ],
         ),
         Dialog::Sync(plan) => {
@@ -2393,15 +2315,6 @@ fn draw_dialog(
             )));
             (" Sync: unlock the vault ".to_string(), l)
         }
-        Dialog::ConfirmPush(shown) => (
-            " Push the branch ".to_string(),
-            shown
-                .lines
-                .iter()
-                .map(|l| Line::from(l.clone()))
-                .chain([Line::from("Public remotes are refused.")])
-                .collect(),
-        ),
         Dialog::Assign(e) => {
             let what = if e.paths.len() == 1 {
                 format!("~/{}", e.paths[0])
@@ -2548,18 +2461,6 @@ fn draw_dialog(
             l.push(Line::from(""));
             (format!(" Set {key} "), l)
         }
-        Dialog::SettingConfirm(item) => {
-            let mut l: Vec<Line> = item
-                .preview
-                .data
-                .iter()
-                .chain(&item.preview.notes)
-                .map(|t| Line::from(t.clone()))
-                .collect();
-            l.push(Line::from(""));
-            l.push(Line::from("Add it to the pending list?"));
-            (format!(" {} ", item.summary), l)
-        }
         Dialog::KeyCapture {
             scope,
             index,
@@ -2593,47 +2494,35 @@ fn draw_dialog(
             l.push(Line::from(""));
             (format!(" New key for {} ", action.name), l)
         }
-        Dialog::ConfirmUntrack(entries) => (
-            format!(" Untrack {} entries ", entries.len()),
-            untrack_lines(entries),
-        ),
-        Dialog::ConfirmDiscard(paths, shown) => (
-            format!(
-                " Discard {} ",
-                if paths.len() == 1 {
-                    format!("~/{}", paths[0])
-                } else {
-                    format!("{} files", paths.len())
-                }
-            ),
-            vec![
-                Line::from(format!(
-                    "Overwrite {} with the committed version?",
-                    if paths.len() == 1 {
-                        format!("~/{}", paths[0])
-                    } else {
-                        format!("{} files", paths.len())
-                    }
-                )),
-                Line::from("A snapshot is taken first."),
-            ]
-            .into_iter()
-            .chain(shown.lines.iter().map(|l| Line::from(l.clone())))
-            .collect(),
-        ),
     };
-    let w = area.width.saturating_sub(4).min(90);
-    let mut lines = lines;
-    lines.push(Line::styled(
-        dialog_keys(dialog, w, keymap),
-        Style::default().fg(pal().warning),
-    ));
-    let inner = usize::from(w.saturating_sub(2).max(1));
-    let rows = lines.iter().map(|l| wrapped_rows(l, inner)).sum::<usize>();
     let scroll = match dialog {
         Dialog::Details { scroll, .. } => *scroll,
         _ => 0,
     };
+    dialog_box(f, area, &title, lines, dialog.scope(), keymap, scroll);
+}
+
+/// A dialog's box, centred: `lines`, then the keys of `scope` on its last
+/// line (R4), the title naming the action and never its keys.
+pub fn dialog_box(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    mut lines: Vec<Line<'static>>,
+    scope: Scope,
+    keymap: &Keymap,
+    scroll: u16,
+) {
+    let w = area.width.saturating_sub(4).min(90);
+    lines.push(Line::styled(
+        keymap
+            .footer(scope, usize::from(w.saturating_sub(2)))
+            .trim_start()
+            .to_string(),
+        Style::default().fg(pal().warning),
+    ));
+    let inner = usize::from(w.saturating_sub(2).max(1));
+    let rows = lines.iter().map(|l| wrapped_rows(l, inner)).sum::<usize>();
     let h = (rows as u16 + 2).min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + area.width.saturating_sub(w) / 2,
@@ -2646,29 +2535,17 @@ fn draw_dialog(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0))
-            .block(Block::default().borders(Borders::ALL).title(title)),
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(title.to_string()),
+            ),
         rect,
     );
 }
 
-/// What a Git dialog does, for its title.
-fn git_title(op: &super::app::GitOp) -> String {
-    use super::app::GitOp;
-    match op {
-        GitOp::Create(n) => format!("Create branch {n}"),
-        GitOp::Switch(n) => format!("Switch to branch {n}"),
-        GitOp::Delete(n, _) => format!("Delete branch {n}"),
-        GitOp::StashPush => "Stash HOME changes".to_string(),
-        GitOp::StashPop(id) => format!("Pop stash {id}"),
-        GitOp::StashDrop(id) => format!("Drop stash {id}"),
-        GitOp::Restore(c) => format!("Restore HOME as of {c}"),
-        GitOp::RemoteAdd(n, _) => format!("Add remote {n}"),
-        GitOp::RemoteRemove(n) => format!("Remove remote {n}"),
-    }
-}
-
 /// Rows `line` takes when wrapped on words to `width` columns.
-fn wrapped_rows(line: &Line, width: usize) -> usize {
+pub fn wrapped_rows(line: &Line, width: usize) -> usize {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let (mut rows, mut used) = (1, 0);
     for word in text.split(' ') {
@@ -2688,14 +2565,6 @@ fn wrapped_rows(line: &Line, width: usize) -> usize {
         used += len;
     }
     rows
-}
-
-/// The keys of a dialog, for its last line (R4): from the action table.
-fn dialog_keys(dialog: &Dialog, width: u16, keymap: &Keymap) -> String {
-    keymap
-        .footer(dialog.scope(), usize::from(width.saturating_sub(2)))
-        .trim_start()
-        .to_string()
 }
 
 /// Width of the key column in help.
@@ -2752,30 +2621,6 @@ fn help_row(keys: &str, text: &str) -> Line<'static> {
     ])
 }
 
-fn draw_help(f: &mut Frame, app: &App, area: Rect) {
-    let w = area.width.saturating_sub(4).min(90);
-    let h = area.height.saturating_sub(1);
-    let rect = Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y,
-        width: w,
-        height: h,
-    };
-    let lines = help_lines(
-        &app.keymap,
-        app.base_scope(),
-        usize::from(w.saturating_sub(2)),
-    );
-    let last = lines.len().saturating_sub(usize::from(h.saturating_sub(2)));
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Paragraph::new(lines)
-            .scroll((app.help_scroll.min(last as u16), 0))
-            .block(Block::default().borders(Borders::ALL).title(" Help ")),
-        rect,
-    );
-}
-
 /// The furthest the scrolled view (the log or the main view) scrolls: its
 /// rows less those shown.
 pub fn scroll_max(app: &App, a: &Areas) -> u16 {
@@ -2789,53 +2634,4 @@ pub fn scroll_max(app: &App, a: &Areas) -> u16 {
     total
         .saturating_sub(usize::from(rows.height))
         .min(usize::from(u16::MAX)) as u16
-}
-
-/// The furthest help scrolls on a screen of `area`.
-pub fn help_max(app: &App, area: Rect) -> u16 {
-    let w = area.width.saturating_sub(4).min(90);
-    let h = area.height.saturating_sub(1);
-    let lines = help_lines(
-        &app.keymap,
-        app.base_scope(),
-        usize::from(w.saturating_sub(2)),
-    );
-    lines.len().saturating_sub(usize::from(h.saturating_sub(2))) as u16
-}
-
-/// The `x` menu: the focused panel's actions; Enter runs the selected one.
-fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
-    let Some(m) = &app.menu else { return };
-    let entries = app.keymap.menu(m.scope);
-    let w = area.width.saturating_sub(4).min(44);
-    let h = (entries.len() as u16 + 2).min(area.height.saturating_sub(1));
-    let inner_h = usize::from(h.saturating_sub(2)).max(1);
-    let top = m.cursor.saturating_sub(inner_h - 1);
-    let lines: Vec<Line> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let style = if i == m.cursor {
-                Style::default().add_modifier(Modifier::REVERSED)
-            } else {
-                Style::default()
-            };
-            Line::styled(format!("{:<9} {}", actions::key_label(a), a.name), style)
-        })
-        .collect();
-    let rect = Rect {
-        x: area.x + area.width.saturating_sub(w) / 2,
-        y: area.y + area.height.saturating_sub(h) / 2,
-        width: w,
-        height: h,
-    };
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Paragraph::new(lines).scroll((top as u16, 0)).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" {} ", m.scope.title())),
-        ),
-        rect,
-    );
 }
