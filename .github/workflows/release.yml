@@ -1,4 +1,4 @@
-# Release on a v* tag (spec §2): format, clippy and tests on macOS and Ubuntu,
+# Release on a version tag (spec §2): format, clippy and tests on macOS and Ubuntu,
 # then the bundles, install.sh and SHA256SUMS on a GitHub Release.
 # macOS arm64 is published on every tag; Linux x86-64 on prerelease (-rc) tags
 # only until v1.1. Linux arm64 stays pinned but unpublished.
@@ -6,10 +6,14 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: never
@@ -27,8 +31,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.93.1
         with:
           components: rustfmt, clippy
-      - name: Tag matches the crate version
-        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" = "$GITHUB_REF_NAME"
+      - name: Tag is a version and matches the crate's
+        run: |
+          printf '%s\n' "$GITHUB_REF_NAME" \
+            | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' \
+            || { echo "$GITHUB_REF_NAME is not a version tag" >&2; exit 1; }
+          test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" = "$GITHUB_REF_NAME"
       - name: Bundled tools
         run: scripts/fetch-tools
       - run: cargo fmt --check
@@ -84,7 +92,14 @@ jobs:
       - name: install.sh and SHA256SUMS
         run: |
           version="${GITHUB_REF_NAME#v}"
-          prerelease=$(git tag -l 'v*-*' --sort=-v:refname | head -n 1)
+          # Only a prerelease newer than this release is offered to the
+          # targets it does not publish (with suffix sorting, -rc < release).
+          prerelease=""
+          for tag in $(git -c versionsort.suffix=- tag -l 'v*' --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'); do
+            [ "$tag" = "$GITHUB_REF_NAME" ] && break
+            case "$tag" in *-*) prerelease="$tag"; break ;; esac
+          done
           sed -e "s/@VERSION@/$version/" -e "s/@PRERELEASE@/${prerelease#v}/" \
             scripts/install.sh > dist/install.sh
           cd dist
