@@ -24,8 +24,7 @@
 - 137 `[keys]` names in 63 scopes and 424 table rows (unchanged). Down/Cancel/
   Submit: 33/34/23 rows, declared 8/10/20 times (was 15/14/22). Rows that
   are left differ in name or help, so merging them would move a name.
-- 171 TUI tests; 84 only send keys and read the screen (the brief says 116;
-  37 others read layer fields).
+- 171 TUI tests; 84 only send keys and read the screen (the brief says 116).
 - Part 6, from 261b365: 2,266+/2,087− raw (4,353), 1,884 moved, 585 real.
   Part 7, from 13fd8e1: 260+/211− raw (471), 54 moved, 363 real.
 
