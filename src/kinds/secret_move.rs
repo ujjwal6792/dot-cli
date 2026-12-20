@@ -113,3 +113,29 @@ impl Step for SecretMove {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_move_plan_guards_the_file_and_the_value_and_hides_the_secret() {
+        let (_home, store) = crate::kinds::sandbox();
+        std::fs::write(store.dirs.home.join(".a"), "token = s3cr3t\n").unwrap();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = SecretMove {
+            key: ".a:1".into(),
+            path: ".a".into(),
+            name: "token".into(),
+            line: 0,
+            start: 8,
+            end: 14,
+        };
+        let plan = req.plan(&store, &ctx).unwrap();
+        assert_eq!(plan.change.files.len(), 3);
+        assert!(plan.guard.home[".a"].starts_with("file:"));
+        assert_eq!(plan.guard.repo["value:token"], "-");
+        assert!(plan.said.notes[0].starts_with("line 1 of ~/.a"));
+        assert!(!format!("{plan:?}").contains("s3cr3t"));
+    }
+}

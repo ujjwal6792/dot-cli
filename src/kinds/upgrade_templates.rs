@@ -115,3 +115,24 @@ impl Step for UpgradeTemplates {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_template_upgrade_plan_adds_every_missing_template_and_guards_the_version() {
+        let (_home, store) = crate::kinds::sandbox();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = UpgradeTemplates {
+            key: "templates".into(),
+        };
+        let plan = req.plan(&store, &ctx).unwrap();
+        let last = plan.change.files.last().unwrap();
+        assert_eq!(last.source, "dotwarden.toml");
+        assert_eq!(plan.change.files.len(), templates::FILES.len() + 1);
+        assert!(plan.change.files[0].action == "add");
+        assert!(plan.guard.repo.contains_key("templates:version"));
+        assert!(plan.step.is_some());
+    }
+}

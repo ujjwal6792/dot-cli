@@ -134,3 +134,38 @@ impl Step for Encrypt {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_encrypt_plan_swaps_the_source_for_a_stub_and_an_age_file() {
+        let (_home, store) = crate::kinds::sandbox();
+        std::fs::write(store.dirs.home.join(".a"), "x").unwrap();
+        let ctx = Ctx::load(&store).unwrap();
+        let req = Encrypt {
+            key: ".a".into(),
+            path: ".a".into(),
+            file_id: "f1".into(),
+            source: "home/dot_a".into(),
+        };
+        let plan = req.plan(&store, &ctx).unwrap();
+        let files: Vec<(&str, &str)> = plan
+            .change
+            .files
+            .iter()
+            .map(|f| (f.action.as_str(), f.source.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("remove", "home/dot_a"),
+                ("add", "home/dot_a.tmpl"),
+                ("add", age_file("f1").as_str())
+            ]
+        );
+        assert!(plan.guard.home[".a"].starts_with("file:1:"));
+        assert!(plan.step.is_some());
+    }
+}
