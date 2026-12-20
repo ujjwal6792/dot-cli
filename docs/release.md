@@ -6,10 +6,11 @@ command is for the owner to run by hand.
 
 ## What a release is
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`:
+Pushing a version tag (`vX.Y.Z` or `vX.Y.Z-rc.N`) runs
+`.github/workflows/release.yml`, one run per tag at a time:
 
-1. **check** (macOS 14 and Ubuntu 22.04): the tag must equal `v` + the
-   `version` in `Cargo.toml`; then `scripts/fetch-tools`, `cargo fmt --check`,
+1. **check** (macOS 14 and Ubuntu 22.04): the tag must be a semver version and
+   equal `v` + the `version` in `Cargo.toml`; then `scripts/fetch-tools`, `cargo fmt --check`,
    `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`,
    and shellcheck over the scripts (Ubuntu).
 2. **bundle**: `scripts/bundle` builds `dotwarden-<version>-<platform>.tar.gz`
@@ -18,8 +19,8 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`:
    `linux-amd64` on prerelease (`-rc`) tags only, until v1.1. `linux-arm64` stays
    pinned but unpublished.
 3. **release**: fills in `install.sh` (`@VERSION@` is the tag's version,
-   `@PRERELEASE@` the newest `-rc` tag, which stable installs offer to Linux
-   users), writes the release `SHA256SUMS`, and creates the GitHub Release
+   `@PRERELEASE@` the newest `-rc` tag newer than this release, if any, which a
+   stable install offers to a target it does not publish), writes the release `SHA256SUMS`, and creates the GitHub Release
    (marked prerelease for `-rc` tags) with the archives, `install.sh` and
    `SHA256SUMS`.
 
@@ -58,10 +59,10 @@ The tag must match `Cargo.toml`, so the rc commit sets the version to
    git merge --ff-only t15
    ```
 
-2. Set the version and refresh the lock file:
+2. Set the version (whatever it was) and refresh the lock file:
 
    ```sh
-   sed -i '' 's/^version = "1.0.0"$/version = "1.0.0-rc.1"/' Cargo.toml
+   sed -i '' '1,/^version = /s/^version = ".*"$/version = "1.0.0-rc.1"/' Cargo.toml
    cargo build -q
    git diff --stat   # Cargo.toml and Cargo.lock only
    ```
@@ -78,7 +79,7 @@ The tag must match `Cargo.toml`, so the rc commit sets the version to
    ```sh
    git commit -am "Release 1.0.0-rc.1"
    git tag -a v1.0.0-rc.1 -m "Dotwarden 1.0.0-rc.1"
-   git push origin v2 v1.0.0-rc.1
+   git push --atomic origin v2 v1.0.0-rc.1   # both or neither
    gh run watch -R ujjwal6792/dot-cli
    gh release view v1.0.0-rc.1 -R ujjwal6792/dot-cli
    ```
@@ -98,8 +99,8 @@ The tag must match `Cargo.toml`, so the rc commit sets the version to
    curl -fsSL https://github.com/ujjwal6792/dot-cli/releases/download/v1.0.0-rc.1/install.sh | sh
    ```
 
-A later rc repeats this with `1.0.0-rc.2`; the stable release sets
-`version = "1.0.0"` and tags `v1.0.0`. If a tag's run fails, delete the tag
+A later rc repeats this with `1.0.0-rc.2` in place of `1.0.0-rc.1`; the stable
+release sets `version = "1.0.0"` and tags `v1.0.0`. If a tag's run fails, delete the tag
 (`git push origin :refs/tags/v1.0.0-rc.1 && git tag -d v1.0.0-rc.1`), fix, and
 tag the next rc rather than reusing the name.
 
@@ -114,19 +115,26 @@ asset names).
 2. Skim pull request and issue text, and the Actions logs:
 
    ```sh
-   gh pr list -R ujjwal6792/dot-cli --state all --limit 500 --json number,title,body | less
-   gh issue list -R ujjwal6792/dot-cli --state all --limit 500 --json number,title,body | less
+   gh pr list -R ujjwal6792/dot-cli --state all --limit 500 --json number,title,body,comments,reviews | less
+   gh issue list -R ujjwal6792/dot-cli --state all --limit 500 --json number,title,body,comments | less
    gh run list -R ujjwal6792/dot-cli --limit 200
    gh run view RUN_ID -R ujjwal6792/dot-cli --log | grep -inE 'token|secret|passw|BEGIN .*KEY'
    gh run delete RUN_ID -R ujjwal6792/dot-cli   # for any run whose log should go
    ```
 
-3. Tag v1's tip `v1-final`:
+3. Tag v1's tip `v1-final`. v1's own `.github/workflows/release.yml` runs on
+   every `v*` tag, so pushing `v1-final` would start it at v1's tip; it fails
+   and publishes nothing, but leaves a red run. Both versions of the workflow
+   share that path, so disabling it around the push avoids the run, and enabling
+   it again restores releases:
 
    ```sh
    git fetch origin
    git tag -a v1-final origin/main -m "Last commit of Dotwarden v1"
+   gh workflow disable release.yml -R ujjwal6792/dot-cli
    git push origin v1-final
+   gh run list -R ujjwal6792/dot-cli --limit 3   # no run for v1-final; then
+   gh workflow enable release.yml -R ujjwal6792/dot-cli
    ```
 
 4. Make `v2` the new `main`. This replaces `main`'s history with `v2`'s (v1
@@ -150,7 +158,8 @@ asset names).
    gh repo edit ujjwal6792/dot-cli --visibility public --accept-visibility-change-consequences
    ```
 
-6. After the dogfooding gate, cut `v1.0.0` as above with `version = "1.0.0"`
+6. After the dogfooding gate, cut `v1.0.0` as above, on `main` in place of
+   `v2`, with `version = "1.0.0"`
    (stable: macOS arm64 only) and check the public install:
 
    ```sh
