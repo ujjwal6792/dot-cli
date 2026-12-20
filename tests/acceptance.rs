@@ -80,8 +80,10 @@ fn states(t: &TestEnv, state: &str) -> Vec<String> {
         .collect()
 }
 
-/// Clones the remote as `name` and registers it as linux/`distribution`.
-fn join(remote: &Path, name: &str, distribution: &str, family: &str) -> TestEnv {
+/// Clones the remote as `name` and registers it as the Linux that `os_release`
+/// describes, as detection would on that machine.
+fn join(remote: &Path, name: &str, os_release: &str) -> TestEnv {
+    let linux = dotwarden::machine::detect_from("linux", Some(os_release)).unwrap();
     let t = env();
     t.dw_ok(&["clone", remote.to_str().unwrap(), "--name", name]);
     let file = t
@@ -90,12 +92,12 @@ fn join(remote: &Path, name: &str, distribution: &str, family: &str) -> TestEnv 
         .join(format!("home/.chezmoidata/dotwarden-machines/{name}.toml"));
     let text = fs::read_to_string(&file)
         .unwrap()
-        .replace("\"darwin\"", "\"linux\"")
-        .replace("\"macos\"", &format!("\"{distribution}\""))
-        .replace("families = []", &format!("families = [\"{family}\"]"));
+        .replace("\"darwin\"", &format!("\"{}\"", linux.platform))
+        .replace("\"macos\"", &format!("\"{}\"", linux.distribution))
+        .replace("families = []", &format!("families = {:?}", linux.families));
     fs::write(&file, text).unwrap();
     t.git(&t.dirs().repo(), &["add", "-A"]);
-    t.dw_ok(&["commit", "-m", &format!("{name} is {distribution}")]);
+    t.dw_ok(&["commit", "-m", &format!("{name} is {}", linux.distribution)]);
     t.dw_ok(&["push", "--yes"]);
     t
 }
@@ -126,8 +128,8 @@ fn fleet() -> Fleet {
     );
     mac.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
     mac.dw_ok(&["push", "--yes"]);
-    let ubuntu = join(&remote, "ubuntu", "ubuntu", "debian");
-    let cachy = join(&remote, "cachy", "cachyos", "arch-like");
+    let ubuntu = join(&remote, "ubuntu", "ID=ubuntu\nID_LIKE=debian\n");
+    let cachy = join(&remote, "cachy", "ID=cachyos\nID_LIKE=arch\n");
     for t in [&mac, &ubuntu] {
         t.dw_ok(&["pull"]);
     }
@@ -321,6 +323,13 @@ fn incoming_conflicts_import_retire_sync_and_archive_restore_across_the_fleet() 
         .cloned()
         .unwrap();
     assert_eq!(cachy_entry["retired"], true, "{list}");
+    // cachy, now retired, has no targets: its sync fails and says why (§3).
+    let (code, out) = with(&cachy, &[], &["sync", "--yes"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("machine \"cachy\" is retired and has no targets"),
+        "{out}"
+    );
     let remote_head = mac.git(&remote, &["rev-parse", "main"]);
     assert_eq!(head(&mac), remote_head);
     assert_eq!(head(&ubuntu), remote_head);
