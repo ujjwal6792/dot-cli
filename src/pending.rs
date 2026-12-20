@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{DwError, Kind};
 use crate::fsutil;
+use crate::kinds;
+pub use crate::kinds::{AssignChange, Request};
 use crate::lock::Lock;
-use crate::machine::Machine;
 use crate::store::Store;
 
 const FORMAT: u32 = 1;
@@ -28,262 +29,6 @@ pub struct TrackFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Action {
-    StashDrop {
-        /// The dropped stash; `id` is the item's own.
-        stash: String,
-    },
-    BranchDelete {
-        name: String,
-        force: bool,
-    },
-    Track {
-        /// The tracked path (relative to HOME): a file, symlink or folder.
-        path: String,
-        /// Whether `path` is a folder.
-        folder: bool,
-        /// Whether the folder is recorded as a tracked folder (false when a
-        /// parent folder is already recorded).
-        record_folder: bool,
-        files: Vec<TrackFile>,
-    },
-    Untrack {
-        path: String,
-        /// Tracked files (target paths) removed from the repository.
-        files: Vec<String>,
-        /// Recorded tracked folders removed.
-        forget_folders: Vec<String>,
-        /// Assignment keys removed: the paths of the removed files and, for a
-        /// folder, the folder path itself and anything below it.
-        #[serde(default)]
-        assignments: Vec<String>,
-        /// Tracked paths whose variants (data and files) are removed too.
-        #[serde(default)]
-        variants: Vec<String>,
-    },
-    /// Write the committed version of local changes back to HOME (after a snapshot).
-    Discard {
-        /// The requested path (relative to HOME): a file or folder.
-        path: String,
-        /// Files with local changes that are overwritten.
-        files: Vec<String>,
-    },
-    /// Resolve a conflict by writing the incoming version (or the automatic
-    /// merge) over the HOME file, after a snapshot, and stage it.
-    Resolve {
-        path: String,
-        merge: bool,
-    },
-    HideAdd {
-        pattern: String,
-    },
-    HideRemove {
-        pattern: String,
-    },
-    RemoteAdd {
-        name: String,
-        url: String,
-    },
-    RemoteRemove {
-        name: String,
-    },
-    /// Push the branch to these remotes (every remote when empty).
-    Push {
-        remotes: Vec<String>,
-        /// The branch the push was planned for (empty in items from before it was recorded).
-        #[serde(default)]
-        branch: String,
-    },
-    /// Set the assignments of tracked paths (spec §4). Each change holds the
-    /// final lists; empty lists remove the assignment.
-    Assign {
-        /// Identifies the request (paths and lists), so a different request for
-        /// the same paths is a separate item.
-        key: String,
-        changes: Vec<AssignChange>,
-    },
-    MachineAdd {
-        machine: Machine,
-    },
-    MachineRename {
-        old: String,
-        new: String,
-    },
-    MachineRetire {
-        name: String,
-    },
-    /// Make the tracked file `path` a variant file (if it is not yet) and store
-    /// its HOME content as the variant for `target`.
-    VariantAdd {
-        path: String,
-        target: String,
-        /// The variant's file under `home/.dotwarden/variants/`.
-        file: String,
-        /// Whether the file is not a variant file yet (its stored content becomes
-        /// the default variant).
-        first: bool,
-        /// The current source file of `path`.
-        source: String,
-    },
-    VariantRemove {
-        path: String,
-        target: String,
-        file: String,
-        /// The last variant: the file turns back into a plain file.
-        last: bool,
-        source: String,
-    },
-    /// Set the default (`target` None) or one override of a variable.
-    ValueSet {
-        /// Identifies the request (`NAME` or `NAME@target`).
-        key: String,
-        name: String,
-        target: Option<String>,
-        value: String,
-    },
-    /// Remove one override, or (no target) the whole variable.
-    ValueUnset {
-        key: String,
-        name: String,
-        target: Option<String>,
-    },
-    /// Replace this machine's value of a variable in a tracked file by references.
-    ValueWire {
-        key: String,
-        path: String,
-        name: String,
-        /// For a placeholder secret: the stand-in text the reference replaces.
-        #[serde(default)]
-        literal: Option<String>,
-    },
-    /// Remove a variable or secret entirely. `force` removes it although files
-    /// still reference it (they stop rendering); only a human may approve that.
-    ValueRemove {
-        key: String,
-        name: String,
-        force: bool,
-        secret: bool,
-    },
-    /// Rewrite the repository's fixed templates to this version's.
-    UpgradeTemplates {
-        key: String,
-    },
-    /// Store a tracked file encrypted in the vault (`files/<id>.age`).
-    Encrypt {
-        key: String,
-        path: String,
-        file_id: String,
-        /// The current source file of `path`.
-        source: String,
-    },
-    /// Set (`value`) or unset a repository-wide setting in `dotwarden.toml`.
-    SettingSet {
-        /// Identifies the request (`name=value`).
-        key: String,
-        name: String,
-        value: Option<String>,
-    },
-    /// Move a value that looks like a secret (found at `line`, byte range
-    /// `start..end` of the HOME file; never the value itself) into the vault
-    /// as `name` and replace it by a reference.
-    SecretMove {
-        key: String,
-        path: String,
-        name: String,
-        line: usize,
-        start: usize,
-        end: usize,
-    },
-}
-
-/// The final assignment of one target path.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AssignChange {
-    pub path: String,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
-}
-
-impl Action {
-    pub fn kind_name(&self) -> &'static str {
-        match self {
-            Action::StashDrop { .. } => "stash_drop",
-            Action::BranchDelete { .. } => "branch_delete",
-            Action::Track { .. } => "track",
-            Action::Untrack { .. } => "untrack",
-            Action::Discard { .. } => "discard",
-            Action::Resolve { .. } => "resolve",
-            Action::HideAdd { .. } => "hide_add",
-            Action::HideRemove { .. } => "hide_remove",
-            Action::RemoteAdd { .. } => "remote_add",
-            Action::RemoteRemove { .. } => "remote_remove",
-            Action::Push { .. } => "push",
-            Action::Assign { .. } => "assign",
-            Action::MachineAdd { .. } => "machine_add",
-            Action::MachineRename { .. } => "machine_rename",
-            Action::MachineRetire { .. } => "machine_retire",
-            Action::VariantAdd { .. } => "variant_add",
-            Action::VariantRemove { .. } => "variant_remove",
-            Action::ValueSet { .. } => "value_set",
-            Action::ValueUnset { .. } => "value_unset",
-            Action::ValueWire { .. } => "value_wire",
-            Action::ValueRemove { .. } => "value_remove",
-            Action::Encrypt { .. } => "encrypt",
-            Action::UpgradeTemplates { .. } => "upgrade_templates",
-            Action::SecretMove { .. } => "secret_move",
-            Action::SettingSet { .. } => "setting_set",
-        }
-    }
-
-    /// Whether only a human may apply this item (spec §8): agents cannot approve
-    /// their own requests: discard, push and remote changes.
-    pub fn needs_approval(&self) -> bool {
-        matches!(self, Action::ValueRemove { force: true, .. })
-            || matches!(
-                self,
-                Action::Discard { .. }
-                    | Action::StashDrop { .. }
-                    | Action::BranchDelete { .. }
-                    | Action::Resolve { .. }
-                    | Action::RemoteAdd { .. }
-                    | Action::RemoteRemove { .. }
-                    | Action::Push { .. }
-                    | Action::MachineRetire { .. }
-            )
-    }
-
-    /// Two items with the same key request the same thing.
-    pub fn key(&self) -> (&'static str, &str) {
-        let what = match self {
-            Action::StashDrop { stash } => stash,
-            Action::BranchDelete { name, .. } => name,
-            Action::Track { path, .. }
-            | Action::Untrack { path, .. }
-            | Action::Discard { path, .. }
-            | Action::Resolve { path, .. } => path,
-            Action::HideAdd { pattern } | Action::HideRemove { pattern } => pattern,
-            Action::RemoteAdd { name, .. } | Action::RemoteRemove { name } => name,
-            Action::Push { remotes, .. } => remotes.first().map_or("", String::as_str),
-            Action::Assign { key, .. } => key,
-            Action::MachineAdd { machine } => &machine.name,
-            Action::MachineRename { old, .. } => old,
-            Action::MachineRetire { name } => name,
-            Action::VariantAdd { file, .. } | Action::VariantRemove { file, .. } => file,
-            Action::ValueSet { key, .. }
-            | Action::ValueUnset { key, .. }
-            | Action::ValueWire { key, .. }
-            | Action::ValueRemove { key, .. }
-            | Action::UpgradeTemplates { key }
-            | Action::Encrypt { key, .. }
-            | Action::SecretMove { key, .. }
-            | Action::SettingSet { key, .. } => key,
-        };
-        (self.kind_name(), what)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileChange {
     /// `add` or `remove`.
     pub action: String,
@@ -293,6 +38,18 @@ pub struct FileChange {
     pub source: String,
     /// `file` or `symlink`.
     pub kind: String,
+}
+
+impl FileChange {
+    /// A change to a plain file.
+    pub fn file(action: &str, target: &str, source: &str) -> Self {
+        FileChange {
+            action: action.into(),
+            target: target.into(),
+            source: source.into(),
+            kind: "file".into(),
+        }
+    }
 }
 
 /// Exactly what applying an item changes.
@@ -364,7 +121,7 @@ pub struct Item {
     /// Assigned when stored; `None` for dry runs and immediate applies.
     pub id: Option<u64>,
     #[serde(flatten)]
-    pub action: Action,
+    pub request: Request,
     /// `human` or the agent name from `DOTWARDEN_AGENT`.
     pub requester: String,
     /// UTC, RFC 3339.
@@ -400,8 +157,8 @@ impl List {
     }
 
     /// The stored item requesting the same thing as `action`, if any.
-    pub fn find_same(&self, action: &Action) -> Option<&Item> {
-        self.items.iter().find(|i| i.action.key() == action.key())
+    pub fn find_same(&self, action: &Request) -> Option<&Item> {
+        self.items.iter().find(|i| i.request.key() == action.key())
     }
 }
 
@@ -419,7 +176,7 @@ pub struct Waiting {
 
 pub fn waiting(list: &List) -> Vec<Waiting> {
     let mut out: Vec<Waiting> = Vec::new();
-    for i in list.items.iter().filter(|i| i.action.needs_approval()) {
+    for i in list.items.iter().filter(|i| i.request.needs_approval()) {
         match out.iter_mut().find(|w| w.requester == i.requester) {
             Some(w) => w.count += 1,
             None => out.push(Waiting {
@@ -513,7 +270,7 @@ pub fn add(
         if let Some(at) = list
             .items
             .iter()
-            .position(|i| i.action.key() == item.action.key())
+            .position(|i| i.request.key() == item.request.key())
         {
             if is_stale(&list.items[at]) {
                 item.id = list.items[at].id;
@@ -570,11 +327,11 @@ pub fn not_found(id: u64) -> anyhow::Error {
 pub fn marks(list: &List) -> BTreeMap<String, &'static str> {
     let mut m = BTreeMap::new();
     for i in &list.items {
-        match &i.action {
-            Action::Track { path, .. } => m.insert(path.clone(), "track"),
-            Action::Untrack { path, .. } => m.insert(path.clone(), "untrack"),
-            _ => None,
-        };
+        if let Request::Track(kinds::Track { path, .. })
+        | Request::Untrack(kinds::Untrack { path, .. }) = &i.request
+        {
+            m.insert(path.clone(), i.request.kind_name());
+        }
     }
     m
 }
@@ -699,6 +456,7 @@ pub fn tilde_rel(rel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::Machine;
 
     #[test]
     fn rfc3339_known_dates() {
@@ -715,9 +473,9 @@ mod tests {
     fn items_roundtrip_through_json_with_a_flat_kind() {
         let item = Item {
             id: Some(4),
-            action: Action::HideAdd {
+            request: Request::HideAdd(kinds::HideAdd {
                 pattern: "x/".into(),
-            },
+            }),
             requester: "human".into(),
             created: rfc3339(0),
             summary: "s".into(),
@@ -732,17 +490,17 @@ mod tests {
         assert_eq!(back, item);
     }
 
-    /// One of every kind. The match has no wildcard: a new `Action` does not
+    /// One of every kind. The match has no wildcard: a new `Request` does not
     /// compile until it is listed here, and so is round-tripped.
-    fn one_of_each() -> Vec<Action> {
+    fn one_of_each() -> Vec<Request> {
         let s = |x: &str| x.to_string();
         let all = vec![
-            Action::StashDrop { stash: s("s1") },
-            Action::BranchDelete {
+            Request::StashDrop(kinds::StashDrop { stash: s("s1") }),
+            Request::BranchDelete(kinds::BranchDelete {
                 name: s("b"),
                 force: true,
-            },
-            Action::Track {
+            }),
+            Request::Track(kinds::Track {
                 path: s(".d"),
                 folder: true,
                 record_folder: true,
@@ -750,42 +508,42 @@ mod tests {
                     path: s(".d/f"),
                     symlink: false,
                 }],
-            },
-            Action::Untrack {
+            }),
+            Request::Untrack(kinds::Untrack {
                 path: s(".d"),
                 files: vec![s(".d/f")],
                 forget_folders: vec![s(".d")],
                 assignments: vec![s(".d/f")],
                 variants: vec![s(".d/f")],
-            },
-            Action::Discard {
+            }),
+            Request::Discard(kinds::Discard {
                 path: s(".a"),
                 files: vec![s(".a")],
-            },
-            Action::Resolve {
+            }),
+            Request::Resolve(kinds::Resolve {
                 path: s(".a"),
                 merge: true,
-            },
-            Action::HideAdd { pattern: s("x/") },
-            Action::HideRemove { pattern: s("x/") },
-            Action::RemoteAdd {
+            }),
+            Request::HideAdd(kinds::HideAdd { pattern: s("x/") }),
+            Request::HideRemove(kinds::HideRemove { pattern: s("x/") }),
+            Request::RemoteAdd(kinds::RemoteAdd {
                 name: s("origin"),
                 url: s("u"),
-            },
-            Action::RemoteRemove { name: s("origin") },
-            Action::Push {
+            }),
+            Request::RemoteRemove(kinds::RemoteRemove { name: s("origin") }),
+            Request::Push(kinds::Push {
                 remotes: vec![s("origin")],
                 branch: s("main"),
-            },
-            Action::Assign {
+            }),
+            Request::Assign(kinds::Assign {
                 key: s("k"),
                 changes: vec![AssignChange {
                     path: s(".a"),
                     include: vec![s("m")],
                     exclude: vec![],
                 }],
-            },
-            Action::MachineAdd {
+            }),
+            Request::MachineAdd(kinds::MachineAdd {
                 machine: Machine {
                     name: s("m"),
                     platform: s("linux"),
@@ -793,100 +551,119 @@ mod tests {
                     families: vec![s("arch-like")],
                     retired: false,
                 },
-            },
-            Action::MachineRename {
+            }),
+            Request::MachineRename(kinds::MachineRename {
                 old: s("a"),
                 new: s("b"),
-            },
-            Action::MachineRetire { name: s("a") },
-            Action::VariantAdd {
+            }),
+            Request::MachineRetire(kinds::MachineRetire { name: s("a") }),
+            Request::VariantAdd(kinds::VariantAdd {
                 path: s(".a"),
                 target: s("t"),
                 file: s("f"),
                 first: true,
                 source: s("home/dot_a"),
-            },
-            Action::VariantRemove {
+            }),
+            Request::VariantRemove(kinds::VariantRemove {
                 path: s(".a"),
                 target: s("t"),
                 file: s("f"),
                 last: true,
                 source: s("home/dot_a"),
-            },
-            Action::ValueSet {
+            }),
+            Request::ValueSet(kinds::ValueSet {
                 key: s("k"),
                 name: s("n"),
                 target: Some(s("t")),
                 value: s("v"),
-            },
-            Action::ValueUnset {
+            }),
+            Request::ValueUnset(kinds::ValueUnset {
                 key: s("k"),
                 name: s("n"),
                 target: None,
-            },
-            Action::ValueWire {
+            }),
+            Request::ValueWire(kinds::ValueWire {
                 key: s("k"),
                 path: s(".a"),
                 name: s("n"),
                 literal: Some(s("l")),
-            },
-            Action::ValueRemove {
+            }),
+            Request::ValueRemove(kinds::ValueRemove {
                 key: s("k"),
                 name: s("n"),
                 force: false,
                 secret: true,
-            },
-            Action::UpgradeTemplates { key: s("k") },
-            Action::Encrypt {
+            }),
+            Request::UpgradeTemplates(kinds::UpgradeTemplates { key: s("k") }),
+            Request::Encrypt(kinds::Encrypt {
                 key: s("k"),
                 path: s(".a"),
                 file_id: s("id"),
                 source: s("home/dot_a"),
-            },
-            Action::SettingSet {
+            }),
+            Request::SettingSet(kinds::SettingSet {
                 key: s("k"),
                 name: s("n"),
                 value: None,
-            },
-            Action::SecretMove {
+            }),
+            Request::SecretMove(kinds::SecretMove {
                 key: s("k"),
                 path: s(".a"),
                 name: s("n"),
                 line: 1,
                 start: 2,
                 end: 3,
-            },
+            }),
         ];
         for a in &all {
             match a {
-                Action::StashDrop { .. }
-                | Action::BranchDelete { .. }
-                | Action::Track { .. }
-                | Action::Untrack { .. }
-                | Action::Discard { .. }
-                | Action::Resolve { .. }
-                | Action::HideAdd { .. }
-                | Action::HideRemove { .. }
-                | Action::RemoteAdd { .. }
-                | Action::RemoteRemove { .. }
-                | Action::Push { .. }
-                | Action::Assign { .. }
-                | Action::MachineAdd { .. }
-                | Action::MachineRename { .. }
-                | Action::MachineRetire { .. }
-                | Action::VariantAdd { .. }
-                | Action::VariantRemove { .. }
-                | Action::ValueSet { .. }
-                | Action::ValueUnset { .. }
-                | Action::ValueWire { .. }
-                | Action::ValueRemove { .. }
-                | Action::UpgradeTemplates { .. }
-                | Action::Encrypt { .. }
-                | Action::SettingSet { .. }
-                | Action::SecretMove { .. } => {}
+                Request::StashDrop(_)
+                | Request::BranchDelete(_)
+                | Request::Track(_)
+                | Request::Untrack(_)
+                | Request::Discard(_)
+                | Request::Resolve(_)
+                | Request::HideAdd(_)
+                | Request::HideRemove(_)
+                | Request::RemoteAdd(_)
+                | Request::RemoteRemove(_)
+                | Request::Push(_)
+                | Request::Assign(_)
+                | Request::MachineAdd(_)
+                | Request::MachineRename(_)
+                | Request::MachineRetire(_)
+                | Request::VariantAdd(_)
+                | Request::VariantRemove(_)
+                | Request::ValueSet(_)
+                | Request::ValueUnset(_)
+                | Request::ValueWire(_)
+                | Request::ValueRemove(_)
+                | Request::UpgradeTemplates(_)
+                | Request::Encrypt(_)
+                | Request::SettingSet(_)
+                | Request::SecretMove(_) => {}
             }
         }
         all
+    }
+
+    #[test]
+    fn a_kind_runs_alone_exactly_when_its_plan_carries_a_step() {
+        let (_home, store) = crate::kinds::git_sandbox();
+        let ctx = crate::plan::Ctx::load(&store).unwrap();
+        for mut request in one_of_each() {
+            // Values these two check before they plan.
+            match &mut request {
+                Request::VariantAdd(v) => v.target = "platform:linux".into(),
+                Request::SettingSet(v) => v.name = "diff_tool".into(),
+                _ => {}
+            }
+            let kind = request.kind();
+            let plan = kind
+                .plan(&store, &ctx)
+                .unwrap_or_else(|e| panic!("{}: {e:#}", kind.name()));
+            assert_eq!(plan.step.is_some(), kind.alone(), "{}", kind.name());
+        }
     }
 
     #[test]
@@ -895,7 +672,7 @@ mod tests {
             let kind = action.kind_name();
             let item = Item {
                 id: Some(n as u64 + 1),
-                action,
+                request: action,
                 requester: "human".into(),
                 created: rfc3339(0),
                 summary: "s".into(),
@@ -904,6 +681,8 @@ mod tests {
                 import: None,
             };
             let text = serde_json::to_string(&item).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let flat: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(flat["kind"], kind, "the kind's name is its stored tag");
             let back: Item = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
             assert_eq!(back, item, "{kind}");
         }
@@ -913,13 +692,13 @@ mod tests {
     fn an_import_source_survives_next_to_an_action_source_and_is_optional() {
         let item = Item {
             id: Some(1),
-            action: Action::VariantRemove {
+            request: Request::VariantRemove(kinds::VariantRemove {
                 path: ".a".into(),
                 target: "t".into(),
                 file: "f".into(),
                 last: true,
                 source: "home/dot_a".into(),
-            },
+            }),
             requester: "human".into(),
             created: rfc3339(0),
             summary: "s".into(),

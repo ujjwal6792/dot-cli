@@ -13,9 +13,11 @@ use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 
 use crate::changes::{self, State};
+use crate::error::refuse;
 use crate::error::{DwError, Kind};
+use crate::plan::Ctx;
+use crate::staging::git_literal;
 use crate::store::Store;
-use crate::track::{self, Ctx, git_literal, refuse};
 use crate::txn::{Scope, Txn};
 
 const CONTEXT: usize = 3;
@@ -397,7 +399,7 @@ pub fn apply(
         return Err(usage("select at least one hunk or line".into()));
     }
     let out = Outcome {
-        path: track::tilde(rel),
+        path: crate::home_paths::tilde(rel),
         side,
         lines: take.len(),
         dry_run,
@@ -420,8 +422,8 @@ pub fn apply(
         fs::write(store.repo().join(&source), text)?;
         // The committed text moved, so what chezmoi last wrote must move with it.
         changes::restore_last_written(store, &BTreeSet::from([rel]))?;
-        let changed: Vec<String> = track::unstaged(store)?.into_iter().collect();
-        track::stage(store, &changed)
+        let changed: Vec<String> = crate::staging::unstaged(store)?.into_iter().collect();
+        crate::staging::stage(store, &changed)
     };
     txn.run(run)
         .map_err(|e| e.context("staging failed; the repository was left as before"))?;

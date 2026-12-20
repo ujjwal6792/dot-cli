@@ -17,12 +17,14 @@ use serde::Serialize;
 use similar::{DiffTag, TextDiff};
 
 use crate::changes::{self, Place, State};
+use crate::error::refuse;
 use crate::error::{DwError, Kind};
+use crate::kinds;
 use crate::lock::Lock;
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::pending::{Item, Request};
+use crate::plan::Ctx;
 use crate::snapshot;
 use crate::store::Store;
-use crate::track::{self, Ctx, refuse};
 use crate::txn::{self, Scope, Txn, TxnError};
 
 /// How many commits are searched for the base content.
@@ -629,7 +631,7 @@ pub fn resolve_locked(
         _ => "merge",
     };
     let mut out = Resolved {
-        path: track::tilde(rel),
+        path: crate::home_paths::tilde(rel),
         resolution: name,
         snapshot: None,
     };
@@ -701,33 +703,20 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
     } else {
         check_conflict(store, rel)?;
     }
-    let preview = Preview {
-        applies_to: None,
-        files: vec![FileChange {
-            action: "overwrite".into(),
-            target: rel.to_string(),
-            source: String::new(),
-            kind: "file".into(),
-        }],
-        data: Vec::new(),
-        rules: Vec::new(),
-        notes: vec!["a snapshot of the current file is taken first (`dw snapshot list`)".into()],
-        ..Preview::default()
-    };
     let summary = format!(
         "Resolve the conflict at {} with the {} (requested by {requester})",
-        track::tilde(rel),
+        crate::home_paths::tilde(rel),
         if merge {
             "automatic merge"
         } else {
             "incoming version"
         }
     );
-    let action = Action::Resolve {
+    let action = Request::Resolve(kinds::Resolve {
         path: rel.to_string(),
         merge,
-    };
-    track::new_item(store, requester, action, summary, preview, &ctx)
+    });
+    crate::plan::new_item(store, requester, action, summary, Vec::new(), &ctx)
 }
 
 // ---- editor -----------------------------------------------------------------

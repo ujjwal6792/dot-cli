@@ -1,5 +1,5 @@
 //! Isolated historical source rendering and guarded HOME writes.
-use crate::{changes, store::Store, track};
+use crate::{changes, store::Store};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
@@ -136,7 +136,7 @@ pub fn preview_guard(store: &Store) -> Result<String> {
     text.push_str(&serde_json::to_string(&crate::stashes::list(store)?)?);
     for p in crate::source::load(&store.repo())?.files.keys() {
         text.push_str(p);
-        text.push_str(&track::home_fingerprint(&store.dirs.home.join(p)));
+        text.push_str(&crate::guard::home_fingerprint(&store.dirs.home.join(p)));
     }
     Ok(changes::sha256(text.as_bytes()))
 }

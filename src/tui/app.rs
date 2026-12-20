@@ -25,11 +25,12 @@ use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::conflicts::Pick;
 use crate::hide::HideRules;
+use crate::kinds;
 use crate::pending::{self, Item, List};
+use crate::review::ItemResult;
 use crate::source::{self, Tracked};
 use crate::status::{self, Status};
 use crate::store::Store;
-use crate::track::{self, ItemResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -1563,7 +1564,7 @@ impl App {
         for i in &list.items {
             if let Some(id) = i.id
                 && self.seen.insert(id)
-                && i.action.needs_approval()
+                && i.request.needs_approval()
             {
                 self.unchecked.insert(id);
             }
@@ -2198,7 +2199,7 @@ impl App {
             .list
             .iter()
             .filter(|c| c.state == State::Staged)
-            .map(|c| crate::track::tilde(&c.path))
+            .map(|c| crate::home_paths::tilde(&c.path))
             .collect();
         crate::import::prefix(&self.store, staged.iter().map(String::as_str)).unwrap_or_default()
     }
@@ -3685,8 +3686,8 @@ impl App {
             let mut now = BTreeMap::new();
             for i in &items {
                 let Some(id) = i.id else { continue };
-                match &i.action {
-                    crate::pending::Action::Push { .. } => {
+                match &i.request {
+                    crate::pending::Request::Push(_) => {
                         if let Ok(p) = crate::approve::preview(&store, i) {
                             let mut lines = vec![p.question.trim_end_matches('?').to_string()];
                             lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
@@ -3694,7 +3695,7 @@ impl App {
                         }
                     }
                     // The diff the discard removes, without the file headers.
-                    crate::pending::Action::Discard { .. } => {
+                    crate::pending::Request::Discard(_) => {
                         if let Ok(p) = crate::approve::preview(&store, i) {
                             let lines = p.lines.into_iter().filter(|l| {
                                 !(l.starts_with("diff --git")
@@ -3901,7 +3902,7 @@ fn count_of(s: State) -> usize {
 /// What applying an incoming file would change in HOME: HOME as it is now
 /// against what would be written, secrets masked as in the other diffs.
 fn incoming_diff(store: &Store, rel: &str) -> anyhow::Result<String> {
-    let ctx = track::Ctx::load(store)?;
+    let ctx = crate::plan::Ctx::load(store)?;
     let target = changes::targets(store)?.remove(rel).map(|t| t.text);
     let path = store.dirs.home.join(rel);
     let home = match std::fs::symlink_metadata(&path) {
@@ -3990,10 +3991,10 @@ fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionR
     if changes::agent(store).is_some() {
         return Ok(None);
     }
-    let big = |i: &Item| matches!(&i.action, pending::Action::Track { files, .. } if files.len() > AT_ONCE_FILES);
+    let big = |i: &Item| matches!(&i.request, pending::Request::Track(kinds::Track { files, .. }) if files.len() > AT_ONCE_FILES);
     let ids: Vec<u64> = items
         .iter()
-        .filter(|i| !big(i) && !i.action.needs_approval())
+        .filter(|i| !big(i) && !i.request.needs_approval())
         .filter_map(|i| i.id)
         .collect();
     let left: Vec<&Item> = items.iter().filter(|i| big(i)).collect();
@@ -4005,10 +4006,10 @@ fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionR
             ))
         }));
     }
-    let results = track::apply_pending(store, Some(&ids))?;
+    let results = crate::review::apply_pending(store, Some(&ids))?;
     let applied: Vec<&ItemResult> = results
         .iter()
-        .filter(|r| r.status == track::Outcome::Applied)
+        .filter(|r| r.status == crate::review::Outcome::Applied)
         .collect();
     let mut message = match applied.as_slice() {
         [] => "Nothing applied".to_string(),
@@ -4032,9 +4033,9 @@ fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionR
 /// does, then apply it at once when a human asked (see [`apply_at_once`]).
 fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
     let lock = store.lock()?;
-    track::recheck(store, &lock, std::slice::from_ref(&item))?;
-    let ctx = track::Ctx::load(store)?;
-    let check = track::stale_checker(store, &ctx);
+    crate::guard::recheck(store, &lock, std::slice::from_ref(&item))?;
+    let ctx = crate::plan::Ctx::load(store)?;
+    let check = crate::guard::stale_checker(store, &ctx);
     let mut added = pending::add(store, &lock, vec![item], &check)?;
     drop(lock);
     let item = added.remove(0).item;
@@ -4065,7 +4066,7 @@ fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
             let item = ids
                 .iter()
                 .filter_map(|id| list.get(*id))
-                .find(|i| i.action.needs_approval())?;
+                .find(|i| i.request.needs_approval())?;
             return Some(format!(
                 "applying {} needs a human's approval; ask the human to run `dw approve`",
                 item.summary
@@ -4115,8 +4116,13 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                             _ => unreachable!(),
                         };
                         let lock = store.lock()?;
-                        let ctx = track::Ctx::load(store)?;
-                        pending::add(store, &lock, vec![item], &track::stale_checker(store, &ctx))?;
+                        let ctx = crate::plan::Ctx::load(store)?;
+                        pending::add(
+                            store,
+                            &lock,
+                            vec![item],
+                            &crate::guard::stale_checker(store, &ctx),
+                        )?;
                         return Ok(report("Queued for human approval".into()));
                     }
                     let lock = store.lock()?;
@@ -4150,12 +4156,20 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     };
                     if changes::agent(store).is_some() {
                         let lock = store.lock()?;
-                        let ctx = track::Ctx::load(store)?;
-                        pending::add(store, &lock, vec![item], &track::stale_checker(store, &ctx))?;
+                        let ctx = crate::plan::Ctx::load(store)?;
+                        pending::add(
+                            store,
+                            &lock,
+                            vec![item],
+                            &crate::guard::stale_checker(store, &ctx),
+                        )?;
                         return Ok(report("Queued for human approval".into()));
                     }
-                    let done = track::apply_now(store, &[item])?;
-                    if let Some(bad) = done.iter().find(|r| r.status != track::Outcome::Applied) {
+                    let done = crate::review::apply_now(store, &[item])?;
+                    if let Some(bad) = done
+                        .iter()
+                        .find(|r| r.status != crate::review::Outcome::Applied)
+                    {
                         anyhow::bail!("{}", bad.message.as_deref().unwrap_or("operation refused"));
                     }
                 }
@@ -4264,7 +4278,11 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let mut origin = Vec::new();
             let mut added = Vec::new();
             for p in &paths {
-                match track::resolve_home_path(store, &p.to_string_lossy(), &store.dirs.home) {
+                match crate::home_paths::resolve_home_path(
+                    store,
+                    &p.to_string_lossy(),
+                    &store.dirs.home,
+                ) {
                     Ok(hp) => {
                         hps.push(hp);
                         origin.push(p);
@@ -4274,12 +4292,12 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             }
             for (p, result) in origin
                 .into_iter()
-                .zip(track::toggle_many(store, &hps, requester)?)
+                .zip(crate::toggle::toggle_many(store, &hps, requester)?)
             {
                 match result {
                     Ok(t) => {
                         match (&t.added, &t.dropped) {
-                            (Some(i), _) if matches!(i.action, pending::Action::Untrack { .. }) => {
+                            (Some(i), _) if matches!(i.request, pending::Request::Untrack(_)) => {
                                 untracks += 1
                             }
                             (Some(_), _) => tracks += 1,
@@ -4342,8 +4360,12 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             })
         }
         ActionReq::Hide(path, is_dir) => {
-            let hp = track::resolve_home_path(store, &path.to_string_lossy(), &store.dirs.home)?;
-            let t = track::toggle_hide(store, &hp, is_dir, "human")?;
+            let hp = crate::home_paths::resolve_home_path(
+                store,
+                &path.to_string_lossy(),
+                &store.dirs.home,
+            )?;
+            let t = crate::toggle::toggle_hide(store, &hp, is_dir, "human")?;
             if let Some(r) = apply_at_once(store, t.added.as_slice())? {
                 return Ok(r);
             }
@@ -4427,8 +4449,11 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             for p in &paths {
                 items.push(changes::plan_discard(store, p, "human")?);
             }
-            let results = track::apply_now(store, &items)?;
-            if let Some(bad) = results.iter().find(|r| r.status != track::Outcome::Applied) {
+            let results = crate::review::apply_now(store, &items)?;
+            if let Some(bad) = results
+                .iter()
+                .find(|r| r.status != crate::review::Outcome::Applied)
+            {
                 anyhow::bail!(
                     bad.message
                         .clone()
@@ -4439,7 +4464,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             Ok(report(format!(
                 "Discarded {} ({note})",
                 if paths.len() == 1 {
-                    track::tilde(&paths[0])
+                    crate::home_paths::tilde(&paths[0])
                 } else {
                     format!("{} items", paths.len())
                 }
@@ -4465,7 +4490,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     a.replaced_existing.len(),
                     a.replaced_existing
                         .iter()
-                        .map(|f| track::tilde(f))
+                        .map(|f| crate::home_paths::tilde(f))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
@@ -4591,28 +4616,32 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
         ActionReq::Assign(paths, edits) => {
             let mut homes = Vec::new();
             for p in &paths {
-                homes.push(track::resolve_home_path(store, p, &store.dirs.home)?);
+                homes.push(crate::home_paths::resolve_home_path(
+                    store,
+                    p,
+                    &store.dirs.home,
+                )?);
             }
-            let ctx = track::Ctx::load(store)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             let item = crate::machines::plan_assign(store, &ctx, &homes, &edits, false, "human")?;
             add_item(store, item)
         }
         ActionReq::Variant(path, target) => {
-            let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = track::Ctx::load(store)?;
+            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             let item = crate::variants::plan_add(store, &ctx, &hp, &target, "human")?;
             add_item(store, item)
         }
         ActionReq::VariantRemove(path, target) => {
-            let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = track::Ctx::load(store)?;
+            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             add_item(
                 store,
                 crate::variants::plan_remove(store, &ctx, &hp, &target, "human")?,
             )
         }
         ActionReq::Unset { name, target } => {
-            let ctx = track::Ctx::load(store)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             add_item(
                 store,
                 crate::values::plan_unset(store, &ctx, &name, target.as_deref(), "human")?,
@@ -4623,8 +4652,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             name,
             literal,
         } => {
-            let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = track::Ctx::load(store)?;
+            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             add_item(
                 store,
                 crate::values::plan_wire_literal(
@@ -4645,14 +4674,14 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             target,
             value,
         } => {
-            let ctx = track::Ctx::load(store)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             let item =
                 crate::values::plan_set(store, &ctx, &name, target.as_deref(), &value, "human")?;
             add_item(store, item)
         }
         ActionReq::Encrypt(path) => {
-            let hp = track::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = track::Ctx::load(store)?;
+            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+            let ctx = crate::plan::Ctx::load(store)?;
             let item = crate::encfile::plan(store, &ctx, &hp, "human")?;
             add_item(store, item)
         }
@@ -4675,10 +4704,10 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             Ok(report("Vault locked".into()))
         }
         ActionReq::Apply(ids) => {
-            let results = track::apply_pending(store, Some(&ids))?;
+            let results = crate::review::apply_pending(store, Some(&ids))?;
             let applied = results
                 .iter()
-                .filter(|r| r.status == track::Outcome::Applied)
+                .filter(|r| r.status == crate::review::Outcome::Applied)
                 .count();
             Ok(ActionReport {
                 confirm_untrack: Vec::new(),
@@ -5108,11 +5137,11 @@ mod tests {
             }),
             Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
                 id: None,
-                action: crate::pending::Action::SettingSet {
+                request: crate::pending::Request::SettingSet(kinds::SettingSet {
                     key: "default_branch=main".into(),
                     name: "default_branch".into(),
                     value: Some("main".into()),
-                },
+                }),
                 requester: "human".into(),
                 created: String::new(),
                 summary: "Set default_branch to main (repository-wide)".into(),

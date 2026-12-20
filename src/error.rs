@@ -93,6 +93,11 @@ pub fn to_json(kind: Kind, message: &str) -> serde_json::Value {
     serde_json::json!({"error": {"kind": kind.name(), "code": kind.code(), "message": message}})
 }
 
+/// A refusal: what was asked cannot be done as things are.
+pub(crate) fn refuse(message: String) -> anyhow::Error {
+    DwError::new(Kind::Error, message).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

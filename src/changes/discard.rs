@@ -1,6 +1,7 @@
 //! Discarding a Local change.
 
 use super::*;
+use crate::kinds;
 
 /// Snapshot `files` and write their committed version back to HOME. Returns
 /// the snapshot id when something was preserved.
@@ -50,36 +51,24 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
     if files.is_empty() {
         return Err(refuse(format!(
             "no local changes to discard at {}",
-            track::tilde(rel)
+            crate::home_paths::tilde(rel)
         )));
     }
-    let preview = Preview {
-        applies_to: None,
-        files: files
-            .iter()
-            .map(|f| FileChange {
-                action: "overwrite".into(),
-                target: f.clone(),
-                source: String::new(),
-                kind: "file".into(),
-            })
-            .collect(),
-        data: Vec::new(),
-        rules: Vec::new(),
-        notes: vec!["a snapshot of the current files is taken first (`dw snapshot list`)".into()],
-        ..Preview::default()
-    };
     let summary = format!(
         "Discard local changes to {} (requested by {requester})",
         if files.len() == 1 {
-            track::tilde(&files[0])
+            crate::home_paths::tilde(&files[0])
         } else {
-            format!("{} files under {}", files.len(), track::tilde(rel))
+            format!(
+                "{} files under {}",
+                files.len(),
+                crate::home_paths::tilde(rel)
+            )
         }
     );
-    let action = Action::Discard {
+    let action = Request::Discard(kinds::Discard {
         path: rel.to_string(),
         files,
-    };
-    track::new_item(store, requester, action, summary, preview, &ctx)
+    });
+    crate::plan::new_item(store, requester, action, summary, Vec::new(), &ctx)
 }

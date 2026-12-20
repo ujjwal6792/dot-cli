@@ -1,8 +1,8 @@
 //! Local branches. Git protects the index; HOME is never a checkout target.
+use crate::kinds;
 use crate::{
-    pending::{Action, Item, Preview},
+    pending::{Item, Request},
     store::Store,
-    track,
 };
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -55,7 +55,7 @@ fn valid(store: &Store, name: &str) -> Result<()> {
 }
 pub fn change(store: &Store, name: &str, create: bool, dry: bool) -> Result<Vec<String>> {
     let _lock = store.lock()?;
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     valid(store, name)?;
     let branches = list(store)?;
     if create && branches.iter().any(|b| b.name == name) {
@@ -121,26 +121,23 @@ pub fn check_delete(store: &Store, name: &str, force: bool) -> Result<()> {
 }
 pub fn plan_delete(store: &Store, name: &str, force: bool) -> Result<Item> {
     check_delete(store, name, force)?;
-    track::new_item(
+    crate::plan::new_item(
         store,
         &crate::pending::requester(store),
-        Action::BranchDelete {
+        Request::BranchDelete(kinds::BranchDelete {
             name: name.into(),
             force,
-        },
+        }),
         format!(
             "Delete {}branch {name}",
             if force { "unmerged/forced " } else { "" }
         ),
-        Preview {
-            notes: vec!["HOME is unchanged; the branch tip is checked again at approval".into()],
-            ..Default::default()
-        },
-        &track::Ctx::load(store)?,
+        Vec::new(),
+        &crate::plan::Ctx::load(store)?,
     )
 }
 pub fn delete_locked(store: &Store, name: &str, force: bool) -> Result<()> {
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     check_delete(store, name, force)?;
     store.git(&["branch", if force { "-D" } else { "-d" }, "--", name])?;
     Ok(())

@@ -44,8 +44,9 @@ use crate::machine::{self, Machine};
 use crate::pending::{self, Item};
 use crate::remote::{self, Confirm, Host};
 use crate::repo::{self, Registration};
+use crate::requests::{Plan, Planned};
+use crate::review::ItemResult;
 use crate::store::Store;
-use crate::track::{self, ItemResult, Plan, Planned};
 use crate::vault::{self, NewVault};
 
 /// The three paths of the onboarding screen.
@@ -164,7 +165,7 @@ pub fn create(store: &Store, name: &str, branch: &str) -> Result<Registration> {
 pub fn vault_preview(store: &Store) -> Result<Vec<String>> {
     human_only(store, "creating the vault")?;
     if vault::exists(store) {
-        return Err(track::refuse("the vault already exists".into()));
+        return Err(crate::error::refuse("the vault already exists".into()));
     }
     Ok(vec![
         "The passphrase protects the secrets in the vault; every machine needs it to unlock them."
@@ -395,12 +396,12 @@ pub fn track_suggestions(store: &Store) -> Vec<String> {
 
 pub fn track_preview(store: &Store, paths: &[String]) -> Result<Planned> {
     let requester = pending::requester(store);
-    Ok(track::plan_each(store, Plan::Track, paths, &store.dirs.home, &requester)?.0)
+    Ok(crate::requests::plan_each(store, Plan::Track, paths, &store.dirs.home, &requester)?.0)
 }
 
 /// Apply the previewed items as one review.
 pub fn track_run(store: &Store, items: &[Item]) -> Result<Vec<ItemResult>> {
-    track::apply_now(store, items)
+    crate::review::apply_now(store, items)
 }
 
 // ---- clone -------------------------------------------------------------------
@@ -539,5 +540,5 @@ pub fn import_preview(store: &Store, dir: &str) -> Result<ImportPlan> {
 
 /// Apply the previewed import items as one review.
 pub fn import_run(store: &Store, plan: &ImportPlan) -> Result<Vec<ItemResult>> {
-    track::apply_now(store, &plan.planned.items)
+    crate::review::apply_now(store, &plan.planned.items)
 }

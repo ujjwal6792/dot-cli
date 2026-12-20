@@ -25,8 +25,8 @@ use crate::import::ImportPlan;
 use crate::onboard::{self, Gh, RemoteChoice, Start, Step};
 use crate::pending::Item;
 use crate::repo::DEFAULT_BRANCH;
+use crate::review::Outcome;
 use crate::store::Store;
-use crate::track::Outcome;
 use crate::vault::NewVault;
 
 const PATHS: [(Start, &str, &str); 3] = [
@@ -765,7 +765,7 @@ impl Onboarding {
                     planned
                         .skipped
                         .iter()
-                        .map(|k| crate::track::skip_line(&k.path, &k.reason)),
+                        .map(|k| crate::requests::skip_line(&k.path, &k.reason)),
                 );
                 if planned.items.is_empty() {
                     return Err(lines.join("; "));
@@ -1167,7 +1167,7 @@ fn remote_fact(url: &str, warning: Option<String>) -> String {
     }
 }
 
-fn results_fact(verb: &str, results: &[crate::track::ItemResult]) -> String {
+fn results_fact(verb: &str, results: &[crate::review::ItemResult]) -> String {
     let done = results
         .iter()
         .filter(|r| r.status == Outcome::Applied)
@@ -1223,7 +1223,7 @@ fn import_lines(plan: &ImportPlan) -> Vec<String> {
             plan.planned
                 .skipped
                 .iter()
-                .map(|s| format!("  {}", crate::track::skip_line(&s.path, &s.reason)))
+                .map(|s| format!("  {}", crate::requests::skip_line(&s.path, &s.reason)))
                 .collect(),
             LIST_CAP,
         ));

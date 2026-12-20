@@ -13,9 +13,9 @@ use super::files::Entry;
 use crate::exec::CancelToken;
 use crate::hide::{HideRules, HideStamp};
 use crate::pending::List;
+use crate::review::ItemResult;
 use crate::source::Tracked;
 use crate::status::Status;
-use crate::track::ItemResult;
 
 /// Job keys; at most one job per key is current.
 pub const KEY_STATUS: &str = "status";

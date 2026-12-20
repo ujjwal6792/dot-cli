@@ -4,7 +4,6 @@ use crate::{
     git_state::{HomeFile, SourceView},
     lock::Lock,
     store::Store,
-    track,
     txn::{Scope, Txn},
 };
 use anyhow::{Result, bail};
@@ -63,12 +62,12 @@ pub fn plan(
     dry: bool,
 ) -> Result<Vec<Candidate>> {
     let _lock = store.lock()?;
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     let hash = crate::history::resolve(store, rev)?;
     let view = SourceView::new(store, &hash)?;
     let historical = view.targets()?;
     let current = changes::targets(store)?;
-    let normal = changes::scan(store, &track::Ctx::load(store)?)?;
+    let normal = changes::scan(store, &crate::plan::Ctx::load(store)?)?;
     let guard = crate::git_state::fingerprint(store)?;
     let mut chosen = Vec::new();
     for (path, t) in historical.iter().filter(|(p, _)| selected(paths, p)) {
@@ -83,7 +82,7 @@ pub fn plan(
             path: path.clone(),
             commit: hash.clone(),
             guard: guard.clone(),
-            home: track::home_fingerprint(&store.dirs.home.join(path)),
+            home: crate::guard::home_fingerprint(&store.dirs.home.join(path)),
             desired: t.sha(),
             conflict: normal.changes.iter().any(|c| {
                 c.path == *path && matches!(c.state, State::Local | State::Staged | State::Conflict)
@@ -126,7 +125,7 @@ pub fn under_review(store: &Store) -> Result<Vec<Change>> {
         .map(|c| {
             let conflict = c.conflict
                 || c.guard != guard
-                || c.home != track::home_fingerprint(&store.dirs.home.join(&c.path));
+                || c.home != crate::guard::home_fingerprint(&store.dirs.home.join(&c.path));
             let state = if conflict {
                 State::Conflict
             } else {
@@ -166,7 +165,7 @@ pub fn apply(
     if chosen.is_empty() {
         return Ok(vec![]);
     }
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     let locked = crate::values::locked_files(store)?;
     if chosen.iter().any(|c| locked.contains(&c.path)) {
         return Err(crate::vault::locked());
@@ -176,7 +175,9 @@ pub fn apply(
     let mut rendered = BTreeMap::new();
     let mut before = BTreeMap::new();
     for c in &chosen {
-        if c.guard != guard || c.home != track::home_fingerprint(&store.dirs.home.join(&c.path)) {
+        if c.guard != guard
+            || c.home != crate::guard::home_fingerprint(&store.dirs.home.join(&c.path))
+        {
             return Err(crate::error::DwError::new(
                 crate::error::Kind::Stale,
                 format!(

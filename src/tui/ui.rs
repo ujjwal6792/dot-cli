@@ -14,8 +14,8 @@ use super::app::{App, BulkEntry, Dialog, Load, Panel, Review, ScreenMode};
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
+use crate::review::Outcome;
 use crate::source::TrackState;
-use crate::track::Outcome;
 
 thread_local! {
     static PALETTE: Cell<Palette> = Cell::new(Palette::of(Theme::Dark));
@@ -1681,7 +1681,7 @@ fn state_text(app: &App, e: &super::files::Entry) -> String {
     let state = if e.hidden {
         "hidden".to_string()
     } else {
-        crate::track::state_label(app.tracked.state_of(&rel, e.is_dir)).to_string()
+        crate::ls::state_label(app.tracked.state_of(&rel, e.is_dir)).to_string()
     };
     match marks.get(&rel) {
         Some(p) => format!("[{state}] pending: {p}"),
@@ -2015,10 +2015,10 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
     let checked = |i: &crate::pending::Item| i.id.is_some_and(|id| !unchecked.contains(&id));
     let ticked = r.items.iter().filter(|i| checked(i)).count();
     let own: Vec<usize> = (0..r.items.len())
-        .filter(|&n| !r.items[n].action.needs_approval())
+        .filter(|&n| !r.items[n].request.needs_approval())
         .collect();
     let theirs: Vec<usize> = (0..r.items.len())
-        .filter(|&n| r.items[n].action.needs_approval())
+        .filter(|&n| r.items[n].request.needs_approval())
         .collect();
     let build = |detail: usize| -> Vec<Line<'static>> {
         let mut l = vec![Line::styled(
@@ -2051,9 +2051,9 @@ fn review_lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'
                 });
                 let details: Vec<String> = match i.id.and_then(|id| r.now.get(&id)) {
                     Some(now) => {
-                        let shown = match (&i.action, detail) {
-                            (crate::pending::Action::Discard { .. }, 0) => 1,
-                            (crate::pending::Action::Discard { .. }, d) => d * 3,
+                        let shown = match (&i.request, detail) {
+                            (crate::pending::Request::Discard(_), 0) => 1,
+                            (crate::pending::Request::Discard(_), d) => d * 3,
                             _ => detail.max(1),
                         };
                         now.iter().take(shown).cloned().collect()

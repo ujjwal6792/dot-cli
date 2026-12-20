@@ -19,15 +19,17 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::error::refuse;
 use crate::error::{DwError, Kind};
 use crate::exec;
 use crate::lock::Lock;
-use crate::pending::{Action, FileChange, Item, Preview};
+use crate::pending::{Item, Request};
+use crate::plan::Ctx;
 use crate::snapshot;
 use crate::source::{self, decode_source_path};
+use crate::staging::git_literal;
 use crate::statcache::{Inputs, Memo};
 use crate::store::Store;
-use crate::track::{self, Ctx, git_literal, refuse};
 use crate::txn::{Scope, Txn};
 
 mod apply;
@@ -113,7 +115,7 @@ impl Change {
     /// The path as people read it: `~/x`, or what a repository file is.
     pub fn shown(&self) -> String {
         match self.place {
-            Place::Home => track::tilde(&self.path),
+            Place::Home => crate::home_paths::tilde(&self.path),
             Place::Repository => crate::repo::shared(&self.path),
         }
     }
@@ -205,7 +207,7 @@ fn no_match(sel: &[String], matched: impl Fn(&str) -> bool, verb: &str) -> Resul
         "nothing to {verb} at {}",
         missing
             .iter()
-            .map(|s| track::tilde(s))
+            .map(|s| crate::home_paths::tilde(s))
             .collect::<Vec<_>>()
             .join(", ")
     )))

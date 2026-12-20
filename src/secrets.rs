@@ -13,8 +13,8 @@ use age::x25519;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::error::refuse;
 use crate::store::Store;
-use crate::track::refuse;
 use crate::values::{self, Override, Var};
 use crate::vault;
 

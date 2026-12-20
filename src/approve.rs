@@ -6,10 +6,10 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::changes;
-use crate::pending::{Action, Item};
+use crate::kinds::{self, Human};
+use crate::pending::{Item, Request};
 use crate::remote;
 use crate::store::Store;
-use crate::track;
 
 const COMMITS_SHOWN: usize = 8;
 const DIFF_LINES_SHOWN: usize = 40;
@@ -39,8 +39,8 @@ pub fn title(item: &Item) -> String {
 pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
     let mut lines = Vec::new();
     let mut nothing_left = false;
-    let question = match &item.action {
-        Action::Push { remotes, .. } => {
+    let question = match &item.request {
+        Request::Push(kinds::Push { remotes, .. }) => {
             let chosen = if remotes.is_empty() {
                 remote::names(store)?
             } else {
@@ -69,7 +69,7 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
                 chosen.join(", ")
             )
         }
-        Action::Discard { path, files } => {
+        Request::Discard(kinds::Discard { path, files }) => {
             lines
                 .push("The + lines are removed from HOME (a snapshot is taken first):".to_string());
             let diff: Vec<String> = changes::diff(store, Some(files))?
@@ -79,11 +79,14 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
             if diff.is_empty() {
                 lines.push(format!(
                     "no local changes are left at {}",
-                    track::tilde(path)
+                    crate::home_paths::tilde(path)
                 ));
             }
             capped(&mut lines, diff, DIFF_LINES_SHOWN);
-            format!("Discard local changes to {}?", track::tilde(path))
+            format!(
+                "Discard local changes to {}?",
+                crate::home_paths::tilde(path)
+            )
         }
         _ => {
             let rendered = item.render();
@@ -91,17 +94,16 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
             format!("{}?", title(item))
         }
     };
-    let covered = matches!(
-        item.action,
-        Action::Push { .. }
-            | Action::RemoteAdd { .. }
-            | Action::Discard { .. }
-            | Action::Resolve { .. }
+    let yes = matches!(
+        item.request.kind().human(),
+        Human::Approval {
+            yes_by_default: true
+        }
     );
     Ok(Preview {
         lines,
         question,
-        default_yes: item.requester == "human" && covered,
+        default_yes: item.requester == "human" && yes,
         nothing_left,
     })
 }

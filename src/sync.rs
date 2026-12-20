@@ -10,7 +10,6 @@ use crate::changes::{self, Change, ChangeKind, Place, State};
 use crate::error::{self, DwError, Kind};
 use crate::remote::{self, PullMode};
 use crate::store::Store;
-use crate::track;
 
 /// How the push step runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,10 +177,13 @@ impl Plan {
             l.push(format!("  stage   {f}{new}"));
         }
         for s in &self.skipped {
-            l.push(format!("  {}", track::skip_line(&s.path, &s.reason)));
+            l.push(format!(
+                "  {}",
+                crate::requests::skip_line(&s.path, &s.reason)
+            ));
         }
         for f in &self.vault_locked {
-            l.push(format!("  {}", track::skip_line(f, VAULT_SKIP)));
+            l.push(format!("  {}", crate::requests::skip_line(f, VAULT_SKIP)));
         }
         for n in &self.notes {
             l.push(format!("  note    {n}"));
@@ -264,10 +266,10 @@ impl Done {
             l.push(format!("staged  {f}"));
         }
         for s in &self.skipped {
-            l.push(track::skip_line(&s.path, &s.reason));
+            l.push(crate::requests::skip_line(&s.path, &s.reason));
         }
         for f in &self.vault_locked {
-            l.push(track::skip_line(f, VAULT_SKIP));
+            l.push(crate::requests::skip_line(f, VAULT_SKIP));
         }
         if let Some(c) = &self.commit {
             l.push(format!(
@@ -476,13 +478,21 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
     };
     let found = changes::classify(store)?;
     let a = changes::apply_incoming(store, None, true)?;
-    plan.apply = a.applied.iter().map(|f| track::tilde(f)).collect();
+    plan.apply = a
+        .applied
+        .iter()
+        .map(|f| crate::home_paths::tilde(f))
+        .collect();
     plan.replaced_existing = a
         .replaced_existing
         .iter()
-        .map(|f| track::tilde(f))
+        .map(|f| crate::home_paths::tilde(f))
         .collect();
-    plan.vault_locked = a.vault_locked.iter().map(|f| track::tilde(f)).collect();
+    plan.vault_locked = a
+        .vault_locked
+        .iter()
+        .map(|f| crate::home_paths::tilde(f))
+        .collect();
     if let Some(stop) = conflict_stop(&a.conflicts) {
         plan.stop = Some(Stop::from_error(&stop));
         return Ok(plan);
@@ -560,7 +570,10 @@ fn conflict_stop(conflicts: &[String]) -> Option<anyhow::Error> {
     if conflicts.is_empty() {
         return None;
     }
-    let files: Vec<String> = conflicts.iter().map(|f| track::tilde(f)).collect();
+    let files: Vec<String> = conflicts
+        .iter()
+        .map(|f| crate::home_paths::tilde(f))
+        .collect();
     let resolve: Vec<String> = files.iter().map(|f| format!("`dw resolve {f}`")).collect();
     Some(
         DwError::new(
@@ -614,12 +627,16 @@ fn steps(
 ) -> Result<()> {
     // 2. Apply Incoming files without a Local edit.
     let a = changes::apply_incoming(store, None, false)?;
-    done.applied = a.applied.iter().map(|f| track::tilde(f)).collect();
+    done.applied = a
+        .applied
+        .iter()
+        .map(|f| crate::home_paths::tilde(f))
+        .collect();
     done.snapshot = a.snapshot.clone();
     done.replaced_existing = a
         .replaced_existing
         .iter()
-        .map(|f| track::tilde(f))
+        .map(|f| crate::home_paths::tilde(f))
         .collect();
     if !a.failed.is_empty() {
         anyhow::bail!(
@@ -628,7 +645,11 @@ fn steps(
             a.error.as_deref().unwrap_or("chezmoi failed")
         );
     }
-    done.vault_locked = a.vault_locked.iter().map(|f| track::tilde(f)).collect();
+    done.vault_locked = a
+        .vault_locked
+        .iter()
+        .map(|f| crate::home_paths::tilde(f))
+        .collect();
     if let Some(stop) = conflict_stop(&a.conflicts) {
         return Err(stop);
     }
@@ -703,9 +724,13 @@ fn steps(
                 &crate::pending::requester(store),
             )?;
             let lock = store.lock()?;
-            let ctx = track::Ctx::load(store)?;
-            let added =
-                crate::pending::add(store, &lock, vec![item], &track::stale_checker(store, &ctx))?;
+            let ctx = crate::plan::Ctx::load(store)?;
+            let added = crate::pending::add(
+                store,
+                &lock,
+                vec![item],
+                &crate::guard::stale_checker(store, &ctx),
+            )?;
             if let Some(a) = added.first() {
                 done.pending_push = Some(format!(
                     "{} {}",
