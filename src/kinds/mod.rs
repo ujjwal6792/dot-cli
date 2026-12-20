@@ -123,6 +123,18 @@ pub trait Kind {
     fn touches(&self) -> crate::operation::Touched {
         crate::operation::Touched::ALL
     }
+    /// Applying it stages nothing: its result says what it did, or "done".
+    fn stages_nothing(&self) -> bool {
+        false
+    }
+    /// `dw pending show` asks the remote what approving it would do now.
+    fn previews_now(&self) -> bool {
+        false
+    }
+    /// How many lines of what it does now Review shows at `detail`.
+    fn review_lines(&self, detail: usize) -> usize {
+        detail.max(1)
+    }
 }
 
 /// What a kind asks a human before applying, made at this moment.

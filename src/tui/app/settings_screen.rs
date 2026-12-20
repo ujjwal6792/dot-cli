@@ -554,6 +554,7 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
                     Line::from(k.help.to_string()),
                     Line::from(format!("Default: {}", key_text(&k.default))),
                     Line::from(format!("Now: {}", key_text(&k.keys))),
+                    Line::from(also_reaches(&s.keys, k)),
                 ],
             )
         }
@@ -568,6 +569,26 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
         ),
         detail_area,
     );
+}
+
+/// What else the flat `[keys]` name of a row reaches: the rows of other
+/// scopes with the same name.
+fn also_reaches(rows: &[KeyRow], k: &KeyRow) -> String {
+    let others: Vec<String> = rows
+        .iter()
+        .filter(|o| o.name == k.name && o.scope != k.scope)
+        .map(|o| format!("{} ({})", o.scope.title(), key_text(&o.keys)))
+        .collect();
+    if others.is_empty() {
+        format!("[keys] {} reaches only this row", k.name)
+    } else {
+        format!(
+            "[keys] {} also reaches {} more: {}",
+            k.name,
+            others.len(),
+            others.join(", ")
+        )
+    }
 }
 
 /// Keys as help writes them: `j / ↓`.

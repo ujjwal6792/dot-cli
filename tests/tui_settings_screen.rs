@@ -542,3 +542,14 @@ impl Tui {
         self.settle();
     }
 }
+
+#[test]
+fn a_key_row_says_what_else_its_flat_name_reaches() {
+    let mut tui = open(env());
+    tui.open_settings_at("files: track");
+    let screen = tui.screen();
+    assert!(
+        screen.contains("[keys] track also reaches ") && screen.contains("more: All panels (t)"),
+        "{screen}"
+    );
+}

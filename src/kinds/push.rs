@@ -42,6 +42,10 @@ impl Kind for Push {
         }
     }
 
+    fn previews_now(&self) -> bool {
+        true
+    }
+
     fn alone(&self) -> bool {
         true
     }

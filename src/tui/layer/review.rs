@@ -147,11 +147,7 @@ fn lines(r: &Review, unchecked: &BTreeSet<u64>, area: Rect) -> Vec<Line<'static>
                 });
                 let details: Vec<String> = match i.id.and_then(|id| r.now.get(&id)) {
                     Some(now) => {
-                        let shown = match (&i.request, detail) {
-                            (crate::pending::Request::Discard(_), 0) => 1,
-                            (crate::pending::Request::Discard(_), d) => d * 3,
-                            _ => detail.max(1),
-                        };
+                        let shown = i.request.kind().review_lines(detail);
                         now.iter().take(shown).cloned().collect()
                     }
                     None => i

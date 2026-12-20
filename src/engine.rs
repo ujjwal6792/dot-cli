@@ -45,6 +45,9 @@ pub struct ItemResult {
     pub message: Option<String>,
     /// Repository paths staged in git.
     pub staged: Vec<String>,
+    /// Its kind stages nothing (see [`Kind::stages_nothing`]).
+    #[serde(skip)]
+    pub stages_nothing: bool,
     /// Targets an applied untrack removed; chezmoi's state for them is cleaned
     /// afterwards (see [`crate::review::cleanup_state`]).
     #[serde(skip)]
@@ -83,6 +86,7 @@ impl Entry<'_> {
             status,
             message,
             staged,
+            stages_nothing: self.kind.stages_nothing(),
             forgotten: Vec::new(),
         }
     }

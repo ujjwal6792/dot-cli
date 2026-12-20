@@ -90,7 +90,7 @@ fn print_results(results: &[ItemResult]) {
     for r in results {
         let id = r.id.map_or(String::new(), |i| format!("#{i} "));
         match r.status {
-            Outcome::Applied if r.kind == "discard" => println!(
+            Outcome::Applied if r.stages_nothing => println!(
                 "applied {id}{} ({})",
                 r.summary,
                 r.message.as_deref().unwrap_or("done")
@@ -629,9 +629,10 @@ pub fn pending_show(store: &Store, id: u64) -> Result<ExitCode> {
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
     let ctx = Ctx::load(store)?;
     let stale = crate::guard::stale_reason(store, &ctx, item);
-    let now = match item.request {
-        pending::Request::Push(_) => Some(approve::preview(store, item)?),
-        _ => None,
+    let now = if item.request.kind().previews_now() {
+        Some(approve::preview(store, item)?)
+    } else {
+        None
     };
     if json {
         print_json(&Listed { item, stale, now })?;
