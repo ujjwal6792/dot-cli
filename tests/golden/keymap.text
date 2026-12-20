@@ -423,6 +423,12 @@ setting_input · delete · Backspace · help · Delete the last character
 setting_confirm · add to pending · y · footer · Add the change to the pending list (apply it from there)
 setting_confirm · cancel · n / Esc · footer · Close without doing anything
 key_capture · cancel · Esc · footer · Keep the current key; Esc and Ctrl-C cannot be bound here
+text · fixed · ←/→  Home/End · help · Move by character, to the start or end of the line
+text · fixed · Ctrl-←/→  Alt-b/f · help · Move by word
+text · fixed · Delete · help · Delete the character after the cursor
+text · fixed · Ctrl-W  Alt-Backspace · help · Delete the word before the cursor
+text · fixed · Alt-d · help · Delete the word after the cursor
+text · fixed · Ctrl-U  Ctrl-K · help · Delete to the start or the end of the line
 
 # [keys] NAME = "f12": the rows it rebinds (137 names)
 abort → commits.abort

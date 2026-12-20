@@ -445,6 +445,9 @@ mod tests {
                 names.insert(a.name);
             }
         }
+        for (keys, help) in crate::tui::input::EDIT_KEYS {
+            out.push_str(&format!("text · fixed · {keys} · help · {help}\n"));
+        }
         out.push_str(&format!(
             "\n# [keys] NAME = \"f12\": the rows it rebinds ({} names)\n",
             names.len()
