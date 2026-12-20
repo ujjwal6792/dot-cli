@@ -317,7 +317,7 @@ pub fn recover(store: &Store, code: &str, new: &str) -> Result<()> {
 
 pub mod session {
     use super::*;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     #[derive(Serialize, Deserialize)]
     struct Payload {
@@ -411,37 +411,12 @@ pub mod session {
     /// Run an OS credential tool without ever blocking on it: stdin is `input`
     /// (or null), the child is killed after [`TOOL_TIMEOUT`], and any failure is
     /// an error (the caller falls back to the file store). Returns stdout.
-    fn run_tool(mut cmd: Command, input: Option<&str>) -> Result<String> {
-        use std::io::{Read, Write};
-        cmd.stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-        let mut child = cmd.spawn().context("starting the credential tool")?;
-        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(text.as_bytes())?;
-        }
-        let start = std::time::Instant::now();
-        let status = loop {
-            if let Some(s) = child.try_wait()? {
-                break s;
-            }
-            if start.elapsed() >= TOOL_TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(anyhow!("the credential tool timed out"));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        let mut out = String::new();
-        if let Some(mut o) = child.stdout.take() {
-            let _ = o.read_to_string(&mut out);
-        }
-        if status.success() {
-            Ok(out)
+    fn run_tool(cmd: Command, input: Option<&str>) -> Result<String> {
+        let input = input.map(|t| t.as_bytes().to_vec());
+        let out = crate::exec::run_within_input(cmd, input, TOOL_TIMEOUT, None)
+            .map_err(|_| anyhow!("the credential tool timed out or did not start"))?;
+        if out.success() {
+            Ok(out.stdout)
         } else {
             Err(anyhow!("the credential tool failed"))
         }

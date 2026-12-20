@@ -25,8 +25,7 @@ Recount (step 0), non-test source
 - `Command::new`: 26. Callers of the run helpers: 30 `exec::run*`, 94
   `store.git`/`git_cancellable`/`chezmoi` calls, 23 command builders. The ticket's 101
   matches none of these cuts.
-- Direct spawns left: `changes.rs:1486` (editor), `cmds.rs:1107` (delta pipe), both wait for
-  T35; `vault.rs:423` (OS credential tool; not in the ticket's list).
+- Direct spawns left then: the commit editor, the CLI delta pipe, `vault.rs` (see below).
 
 Decisions
 - The scripted adapter is thread-local; TUI jobs run on other threads and keep the real one.
@@ -35,8 +34,6 @@ Decisions
 - `./` is where the command runs (review): `expand_local` stores it absolute, like `~`, and
   `plan_add_item` does it too, so a queued agent request carries the absolute path. A
   re-ask for a new pane width keeps the scroll and the old diff (`ask_diff(refit)`).
-- `diffview::styled` duplicates the body of `changes::through_delta` (that file is off
-  limits): the last part of T37 should make the old one call the new one.
 
 Tests (48 binaries, 630 passed, 0 failed)
 - `exec`: a failing tool is a typed error; a slow tool times out, a cancelled one stops (scripted).
@@ -55,5 +52,20 @@ Changed messages
 - New refusals: "... is neither a URL nor a local path: ..."; "<path> is not a git repository: ...".
 
 Gaps
-- `changes.rs`/`cmds.rs` direct spawns and `changes::through_delta` (T35); `vault.rs` credential
-  tool still spawns directly.
+- See "Last part".
+
+Last part
+- One body for delta: `changes::styled(store, plain, width, cancel)`; `through_delta` is it with no
+  width, `diffview::styled` delegates (library code does not depend on `tui`).
+- The commit editor runs through `exec::hand_off`. `vault::run_tool` runs through the seam
+  (`exec::run_within_input`: stdin plus a 5 s limit); its own poll loop is gone.
+- Tests: `through_delta` answered by the scripted adapter; a failing delta gives `None`, so
+  callers show the plain diff. Suite 52 binaries, 733 passed.
+- Recount of `Command::new` outside `exec`/`scripted`: builders feeding the seam or a hand-off
+  (`store.rs`, `tool.rs`, `changes/commit.rs`, `changes/diff.rs` `diff_tool` shell, `diffview.rs`,
+  `conflicts.rs` merge command, `onboard.rs`, `remote.rs` probe hook, `vault.rs`); the TUI's
+  `ext.rs` hand-offs and openers; the doctor's version probes.
+- Gap: the CLI's `dw diff` pipe (`cmds.rs`) stays a direct spawn. It runs bare delta with
+  the user's own environment and gitconfig, delta's pager and the terminal as stdout; `styled`
+  uses `--no-gitconfig`, a theme, no pager and captured output. Sharing the body would change
+  what a person sees; a hand-off with stdin streaming would be needed to keep it identical.

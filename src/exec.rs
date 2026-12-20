@@ -229,6 +229,21 @@ pub fn run_within(cmd: Command, limit: Duration, cancel: Option<&CancelToken>) -
     })
 }
 
+/// [`run_within`] with `input` on the child's stdin.
+pub fn run_within_input(
+    cmd: Command,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<Output> {
+    dispatch(Call {
+        cmd,
+        input,
+        cancel,
+        timeout: Some(limit),
+    })
+}
+
 /// The real adapter: starts the program.
 pub struct Process;
 
