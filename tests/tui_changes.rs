@@ -866,3 +866,29 @@ fn a_diff_asked_again_for_a_new_pane_width_keeps_the_readers_place() {
     tui.screen_at(90, 30);
     assert_eq!(tui.app.main_scroll, place);
 }
+
+#[test]
+fn settings_binds_commit_to_a_letter_the_panel_answers_and_the_box_still_types_it() {
+    let mut tui = open(edited());
+    tui.press(',');
+    tui.press('/');
+    tui.typed("keys.commit");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    tui.press('C');
+    assert!(
+        fs::read_to_string(tui.t.home.join(".config/dotwarden/config.toml"))
+            .unwrap()
+            .contains("commit = \"C\""),
+        "{:?}",
+        tui.app.message
+    );
+    tui.send(KeyCode::Esc, KeyModifiers::NONE);
+    tui.press('a');
+    tui.press('C');
+    tui.typed("Cleanup");
+    match tui.app.top::<CommitBox>() {
+        Some(b) => assert_eq!(b.text(), "Cleanup"),
+        None => panic!("C opens the commit box, got {:?}", tui.app.scope()),
+    }
+}

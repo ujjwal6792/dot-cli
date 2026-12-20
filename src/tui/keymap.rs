@@ -134,6 +134,8 @@ struct Remap {
     keys: Vec<Key>,
     /// The preference as written: `keys.files.track` or `keys.track`.
     pref: String,
+    /// Written as a flat `[keys]` name.
+    flat: bool,
 }
 
 fn labels(keys: &[Key]) -> String {
@@ -202,6 +204,7 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
                         index,
                         keys,
                         pref,
+                        flat: false,
                     }),
                     Err(why) => problems.push(Problem::new(pref, why, keeps(scope, index))),
                 }
@@ -240,19 +243,22 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
                         index,
                         keys: keys.clone(),
                         pref: format!("keys.{name}"),
+                        flat: true,
                     });
                 }
             }
         }
     }
     wanted.extend(scoped);
-    // Text fields type the characters no action takes.
+    // Text fields type the characters no action takes. A flat name leaves
+    // such a row on its default; a scoped entry naming one is refused.
     wanted.retain(|r| {
         let typed = r
             .keys
             .iter()
             .find(|k| matches!(k.code, KeyCode::Char(_)) && k.mods.is_empty());
         match typed {
+            Some(_) if r.scope.is_text_input() && r.flat => false,
             Some(k) if r.scope.is_text_input() => {
                 problems.push(Problem::new(
                     &r.pref,
