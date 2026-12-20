@@ -3122,6 +3122,14 @@ mod tests {
                 ));
                 None
             }
+            Scope::Question => {
+                a.open(confirm::question(
+                    "Retire machine".into(),
+                    vec!["Retire srv?".into()],
+                    ActionReq::Lock,
+                ));
+                None
+            }
             Scope::Ask => layer(crate::tui::layer::ask::Ask::new(
                 "Add machine",
                 "New machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",

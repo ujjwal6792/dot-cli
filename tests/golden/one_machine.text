@@ -913,6 +913,10 @@ Git preview (keys.git_confirm)
   confirm                y
   cancel                 n Esc
 
+Question (keys.question)
+  yes                    y
+  cancel                 n Esc
+
 Ask (keys.ask)
   next                   Enter
   cancel                 Esc

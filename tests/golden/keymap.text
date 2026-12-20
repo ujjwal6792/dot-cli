@@ -340,6 +340,8 @@ confirm_revert · revert · y · footer · Create the revert commit
 confirm_revert · cancel · n / Esc · footer · Close without doing anything
 git_confirm · confirm · y · footer · Do what the preview says
 git_confirm · cancel · n / Esc · footer · Close without doing anything
+question · yes · y · footer · Do what the question says
+question · cancel · n / Esc · footer · Close without doing anything
 ask · next · Enter · footer · Go on with what was typed
 ask · cancel · Esc · footer · Close without doing anything
 ask · delete · Backspace · help · Delete the character before the cursor
@@ -476,7 +478,7 @@ back → files.back, commit_files.back, commit_diff.back, snapshot_files.back, s
 bigger view → global.bigger view
 both → conflict.both
 bottom → global.bottom, commit_diff.bottom, log.bottom
-cancel → value_input.cancel, conflict.cancel, conflict_confirm.cancel, review.cancel, commit.cancel, confirm_discard.cancel, confirm_untrack.cancel, confirm_apply.cancel, confirm_push.cancel, confirm_revert.cancel, git_confirm.cancel, ask.cancel, sync.cancel, sync_locked.cancel, new_branch.cancel, remote_name.cancel, remote_url.cancel, assign.cancel, variant.cancel, variant_remove.cancel, value_unset.cancel, setting_pick.cancel, setting_input.cancel, setting_confirm.cancel, key_capture.cancel
+cancel → value_input.cancel, conflict.cancel, conflict_confirm.cancel, review.cancel, commit.cancel, confirm_discard.cancel, confirm_untrack.cancel, confirm_apply.cancel, confirm_push.cancel, confirm_revert.cancel, git_confirm.cancel, question.cancel, ask.cancel, sync.cancel, sync_locked.cancel, new_branch.cancel, remote_name.cancel, remote_url.cancel, assign.cancel, variant.cancel, variant_remove.cancel, value_unset.cancel, setting_pick.cancel, setting_input.cancel, setting_confirm.cancel, key_capture.cancel
 change passphrase → values.change passphrase
 changes → global.changes
 check → pending.check, snapshot_files.check, review.check, onboard_pick.check
@@ -607,6 +609,6 @@ values → global.values, files.values
 variant → files.variant, changes_local.variant, changes_staged.variant, changes_incoming.variant, changes_conflicts.variant
 wire → values.wire, wire_path.wire
 write → conflict.write, conflict_confirm.write
-yes → onboard_ask.yes, onboard_confirm.yes
+yes → question.yes, onboard_ask.yes, onboard_confirm.yes
 
 # [keys.SCOPE] NAME = "f12": every row that rebinds more or less than itself

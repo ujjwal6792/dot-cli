@@ -117,7 +117,7 @@ fn paths_named(paths: &[String]) -> String {
 /// A plain y/n question: `lines` say what `yes` does.
 pub fn question(title: String, lines: Vec<String>, yes: ActionReq) -> Confirm {
     Confirm::new(
-        Scope::GitConfirm,
+        Scope::Question,
         title,
         lines.into_iter().map(Line::from).collect(),
         yes,

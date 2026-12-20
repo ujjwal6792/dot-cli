@@ -311,6 +311,7 @@ pub enum Scope {
     ConfirmPush,
     ConfirmRevert,
     GitConfirm,
+    Question,
     Ask,
     Sync,
     SyncLocked,
@@ -383,7 +384,7 @@ impl Scope {
         )
     }
 
-    pub const ALL: [Scope; 66] = [
+    pub const ALL: [Scope; 67] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -421,6 +422,7 @@ impl Scope {
         Scope::ConfirmPush,
         Scope::ConfirmRevert,
         Scope::GitConfirm,
+        Scope::Question,
         Scope::Ask,
         Scope::Sync,
         Scope::SyncLocked,
@@ -557,6 +559,7 @@ impl Scope {
             Scope::ConfirmPush => "Push",
             Scope::ConfirmRevert => "Revert",
             Scope::GitConfirm => "Git preview",
+            Scope::Question => "Question",
             Scope::Ask => "Ask",
             Scope::Sync | Scope::SyncLocked => "Sync",
             Scope::SyncUnlock => "Sync: unlock the vault",
@@ -2132,6 +2135,14 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Do what the preview says",
                         F
                     ),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::Question => {
+            const {
+                &[
+                    a!(Act::Yes, &[ch('y')], "yes", "Do what the question says", F),
                     CANCEL,
                 ]
             }

@@ -36,7 +36,7 @@ fn srv(t: &TestEnv) {
 
 fn confirm(tui: &mut Tui) {
     assert!(
-        tui.app.scope() == dotwarden::tui::actions::Scope::GitConfirm,
+        tui.app.scope() == dotwarden::tui::actions::Scope::Question,
         "{}",
         tui.screen()
     );
@@ -108,7 +108,7 @@ fn retiring_this_machine_is_refused_as_the_cli_refuses() {
     tui.press('4');
     tui.press('d');
     let said = tui.said();
-    assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::GitConfirm);
+    assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::Question);
     let cli = tui.t.dw(&["machine", "retire", "alpha", "--yes"]);
     let err = String::from_utf8_lossy(&cli.stderr).to_string();
     let first = err
@@ -265,7 +265,7 @@ fn u_on_status_upgrades_the_templates_and_says_so_when_they_are_current() {
     assert!(!tui.screen().contains("templates outdated"));
     tui.press('U');
     assert!(tui.said().contains("up to date"), "{}", tui.said());
-    assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::GitConfirm);
+    assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::Question);
     let _ = KeyCode::Esc;
 }
 

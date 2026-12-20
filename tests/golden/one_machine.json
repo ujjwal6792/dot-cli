@@ -5638,6 +5638,34 @@ exit 0
       "actions": [
         {
           "current": [
+            "y"
+          ],
+          "default": [
+            "y"
+          ],
+          "help": "Do what the question says",
+          "name": "yes"
+        },
+        {
+          "current": [
+            "n",
+            "Esc"
+          ],
+          "default": [
+            "n",
+            "Esc"
+          ],
+          "help": "Close without doing anything",
+          "name": "cancel"
+        }
+      ],
+      "scope": "question",
+      "title": "Question"
+    },
+    {
+      "actions": [
+        {
+          "current": [
             "Enter"
           ],
           "default": [
