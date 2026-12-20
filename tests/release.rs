@@ -173,3 +173,226 @@ fn a_bundle_has_the_spec_layout_a_matching_manifest_and_finds_its_own_tools() {
         .clone();
     assert_eq!(detail, dir.join("libexec").to_str().unwrap());
 }
+
+/// `scripts/install.sh` as the release workflow fills it in.
+fn install_sh(dir: &Path, version: &str, prerelease: &str) -> PathBuf {
+    let template =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh"))
+            .unwrap();
+    let p = dir.join("install.sh");
+    fs::write(
+        &p,
+        template
+            .replace("@VERSION@", version)
+            .replace("@PRERELEASE@", prerelease),
+    )
+    .unwrap();
+    p
+}
+
+/// A release directory holding `archives` and their `SHA256SUMS`.
+fn release(dir: &Path, archives: &[&Path]) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let mut sums = String::new();
+    for a in archives {
+        let name = a.file_name().unwrap().to_str().unwrap();
+        fs::copy(a, dir.join(name)).unwrap();
+        sums += &format!("{}  {name}\n", sha256_hex(a));
+    }
+    fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    dir.to_path_buf()
+}
+
+/// `bundle` (a bundle directory) re-archived as `version`.
+fn repack(bundle: &Path, version: &str) -> PathBuf {
+    let out = bundle.parent().unwrap();
+    let name = format!("dotwarden-{version}-{}", platform());
+    let renamed = out.join(&name);
+    fs::rename(bundle, &renamed).unwrap();
+    let archive = out.join(format!("{name}.tar.gz"));
+    let ok = Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(out)
+        .arg(&name)
+        .status()
+        .unwrap();
+    fs::rename(&renamed, bundle).unwrap();
+    assert!(ok.success());
+    archive
+}
+
+/// Run an install script with `shell` in a clean environment: `home`, a
+/// system PATH plus `extra_path`, downloads from `from`.
+fn run_install(
+    shell: &str,
+    script: &Path,
+    home: &Path,
+    from: &Path,
+    extra_path: &str,
+) -> (bool, String) {
+    let o = Command::new(shell)
+        .arg(script)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", format!("{extra_path}/usr/bin:/bin:/usr/sbin:/sbin"))
+        .env("TMPDIR", home.parent().unwrap())
+        .env(
+            "DOTWARDEN_DOWNLOAD_URL",
+            format!("file://{}", from.display()),
+        )
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    (o.status.success(), text)
+}
+
+fn link(p: &Path) -> String {
+    fs::read_link(p).unwrap().to_string_lossy().into_owned()
+}
+
+#[test]
+fn install_sh_verifies_installs_versioned_links_and_upgrades_keeping_the_previous() {
+    let t = TestEnv::new();
+    let base = t.root.path().canonicalize().unwrap();
+    let archive = bundle(&base.join("out"));
+    let v1 = release(&base.join("v1"), &[&archive]);
+    let script = install_sh(&v1, "1.0.0", "1.0.0-rc.2");
+
+    // macOS's sh, and dash (Ubuntu's sh) to keep it POSIX.
+    for shell in ["/bin/sh", "/bin/dash"] {
+        let home = base.join(format!("home{}", shell.replace('/', "-")));
+        fs::create_dir_all(&home).unwrap();
+        let (ok, out) = run_install(shell, &script, &home, &v1, "");
+        assert!(ok, "{shell}: {out}");
+        let root = home.join(".local/share/dotwarden");
+        assert!(root.join("releases/1.0.0/bin/dotwarden").is_file());
+        assert_eq!(link(&root.join("current")), "releases/1.0.0");
+        assert!(!root.join("previous").exists());
+        let dw = home.join(".local/bin/dw");
+        assert_eq!(link(&dw), root.join("current/bin/dw").to_str().unwrap());
+        assert!(
+            out.contains("is not on your PATH") && out.contains("export PATH="),
+            "{out}"
+        );
+        let o = Command::new(&dw).arg("--version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dotwarden 1.0.0");
+
+        // Re-running keeps the verified release; with ~/.local/bin on PATH, no advice.
+        let bin = format!("{}:", home.join(".local/bin").display());
+        let (ok, out) = run_install(shell, &script, &home, &v1, &bin);
+        assert!(
+            ok && out.contains("already in") && !out.contains("not on your PATH"),
+            "{out}"
+        );
+    }
+
+    // An upgrade switches current and keeps the old release as previous.
+    let home = base.join("home-bin-dash");
+    let bundle_dir = archive.with_file_name(format!("dotwarden-1.0.0-{}", platform()));
+    let v2 = release(&base.join("v2"), &[&repack(&bundle_dir, "1.0.1")]);
+    let script = install_sh(&v2, "1.0.1", "");
+    let (ok, out) = run_install("/bin/sh", &script, &home, &v2, "");
+    assert!(ok, "{out}");
+    let root = home.join(".local/share/dotwarden");
+    assert_eq!(link(&root.join("current")), "releases/1.0.1");
+    assert_eq!(link(&root.join("previous")), "releases/1.0.0");
+    assert!(root.join("releases/1.0.0/bin/dotwarden").is_file());
+    assert!(out.contains("--rollback"), "{out}");
+}
+
+/// A tiny stand-in bundle archive for `version`, optionally with a file that
+/// does not match its manifest.
+fn fake_archive(dir: &Path, version: &str, tamper: bool) -> PathBuf {
+    let name = format!("dotwarden-{version}-{}", platform());
+    let b = dir.join(&name);
+    fs::create_dir_all(b.join("bin")).unwrap();
+    fs::write(b.join("bin/dotwarden"), "#!/bin/sh\n").unwrap();
+    fs::write(
+        b.join("SHA256SUMS"),
+        format!("{}  bin/dotwarden\n", sha256_hex(&b.join("bin/dotwarden"))),
+    )
+    .unwrap();
+    if tamper {
+        fs::write(b.join("bin/dotwarden"), "#!/bin/sh\necho evil\n").unwrap();
+    }
+    let archive = dir.join(format!("{name}.tar.gz"));
+    let ok = Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(dir)
+        .arg(&name)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    archive
+}
+
+#[test]
+fn install_sh_refuses_bad_downloads_and_targets_a_release_does_not_publish() {
+    let t = TestEnv::new();
+    let base = t.root.path().canonicalize().unwrap();
+    let home = &t.home;
+    let installed =
+        || home.join(".local/share/dotwarden").exists() || home.join(".local/bin").exists();
+
+    // The archive does not match the release's SHA256SUMS.
+    let good = fake_archive(&base.join("a"), "1.0.0", false);
+    let rel = release(&base.join("r1"), &[&good]);
+    fs::write(rel.join(good.file_name().unwrap()), "garbage").unwrap();
+    let (ok, out) = run_install("/bin/sh", &install_sh(&rel, "1.0.0", ""), home, &rel, "");
+    assert!(!ok && out.contains("checksum mismatch"), "{out}");
+    assert!(!installed());
+
+    // The archive matches, but a file inside does not match the bundle's manifest.
+    let bad = fake_archive(&base.join("b"), "1.0.0", true);
+    let rel = release(&base.join("r2"), &[&bad]);
+    let (ok, out) = run_install("/bin/sh", &install_sh(&rel, "1.0.0", ""), home, &rel, "");
+    assert!(
+        !ok && out.contains("does not match its own manifest"),
+        "{out}"
+    );
+    assert!(!installed());
+
+    // A stable release without this machine's target names the prerelease to use.
+    let other = base.join("c/dotwarden-1.0.0-linux-arm64.tar.gz");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "x").unwrap();
+    let rel = release(&base.join("r3"), &[&other]);
+    let (ok, out) = run_install(
+        "/bin/sh",
+        &install_sh(&rel, "1.0.0", "1.0.0-rc.2"),
+        home,
+        &rel,
+        "",
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains(&format!(
+        "dotwarden 1.0.0 is not published for {}",
+        platform()
+    )));
+    assert!(
+        out.contains("Install the prerelease 1.0.0-rc.2 instead"),
+        "{out}"
+    );
+    assert!(
+        out.contains("releases/download/v1.0.0-rc.2/install.sh | sh"),
+        "{out}"
+    );
+    // A prerelease without it just says so.
+    let (ok, out) = run_install(
+        "/bin/sh",
+        &install_sh(&rel, "1.1.0-rc.1", ""),
+        home,
+        &rel,
+        "",
+    );
+    assert!(
+        !ok && out.contains("not published for") && !out.contains("prerelease"),
+        "{out}"
+    );
+    assert!(!installed());
+}
