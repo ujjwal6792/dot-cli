@@ -4,6 +4,8 @@ use std::fmt;
 
 /// Exit codes: 0 ok, 1 error, 2 usage, 3 needs approval (added to pending),
 /// 4 vault locked, 5 conflict, 6 refused public remote, 7 stale (state changed).
+/// Busy (another command holds the lock) has no code of its own: the CLI
+/// reports it as an error; the TUI says to try again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Error,
@@ -13,10 +15,11 @@ pub enum Kind {
     Conflict,
     PublicRemote,
     Stale,
+    Busy,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Error,
         Kind::Usage,
         Kind::NeedsApproval,
@@ -24,11 +27,12 @@ impl Kind {
         Kind::Conflict,
         Kind::PublicRemote,
         Kind::Stale,
+        Kind::Busy,
     ];
 
     pub fn code(self) -> u8 {
         match self {
-            Kind::Error => 1,
+            Kind::Error | Kind::Busy => 1,
             Kind::Usage => 2,
             Kind::NeedsApproval => 3,
             Kind::VaultLocked => 4,
@@ -41,7 +45,7 @@ impl Kind {
     /// Stable identifier used in JSON error objects.
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Error => "error",
+            Kind::Error | Kind::Busy => "error",
             Kind::Usage => "usage",
             Kind::NeedsApproval => "needs_approval",
             Kind::VaultLocked => "vault_locked",
@@ -79,12 +83,15 @@ impl fmt::Display for DwError {
 impl std::error::Error for DwError {}
 
 /// The kind and message to report for any error: a [`DwError`] anywhere in the
-/// chain decides the kind, everything else is a plain error.
+/// chain decides the kind, a held lock is busy, everything else is a plain
+/// error.
 pub fn classify(e: &anyhow::Error) -> (Kind, String) {
     let kind = e
         .chain()
         .find_map(|c| c.downcast_ref::<DwError>())
-        .map_or(Kind::Error, |d| d.kind);
+        .map(|d| d.kind)
+        .or_else(|| crate::lock::is_busy(e).then_some(Kind::Busy))
+        .unwrap_or(Kind::Error);
     (kind, format!("{e:#}"))
 }
 
@@ -105,7 +112,7 @@ mod tests {
     #[test]
     fn exit_codes_match_the_spec() {
         let codes: Vec<u8> = Kind::ALL.iter().map(|k| k.code()).collect();
-        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 1]);
     }
 
     #[test]

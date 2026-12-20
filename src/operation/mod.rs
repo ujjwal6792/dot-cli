@@ -1,0 +1,256 @@
+//! Operations (GLOSSARY, spec §8): one thing a person or an agent asks for,
+//! planned, then run, under the same rules in the CLI and the TUI. The plan is
+//! what `--dry-run` prints, what a confirmation shows and what a pending item
+//! previews; a run whose plan no longer holds is refused as stale (exit 7)
+//! with a fresh plan.
+//!
+//! The approval rule of ADR 0007 is decided here and nowhere else ([`rule`]).
+//! An operation reads who is asking from the store; a caller says only whether
+//! a human saw the plan and said yes.
+//!
+//! The sentences written here name neither a key nor a command: the CLI adds
+//! its command to the typed [`Advice`], the TUI its key.
+
+pub mod push;
+
+use anyhow::Result;
+
+use crate::error::{DwError, Kind};
+use crate::kinds::Human;
+use crate::lock::Lock;
+use crate::pending::{self, Added, Item};
+use crate::plan::Ctx;
+use crate::store::Store;
+
+/// Who asks for an operation, read from the store's environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asker {
+    Human,
+    Agent(String),
+}
+
+impl Asker {
+    pub fn of(store: &Store) -> Self {
+        crate::agent::name(store.env()).map_or(Asker::Human, Asker::Agent)
+    }
+
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Asker::Agent(_))
+    }
+}
+
+/// What ADR 0007 lets happen to a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    Apply,
+    Pending,
+}
+
+/// The approval rule of ADR 0007: what needs no human applies for anyone who
+/// asks; what needs a human applies only when a human asked, saw the plan and
+/// said yes, and otherwise becomes a pending item.
+pub fn rule(asker: &Asker, needs: Human, agreed: bool) -> Rule {
+    match (needs, asker) {
+        (Human::Nothing, _) => Rule::Apply,
+        (Human::Approval { .. }, Asker::Human) if agreed => Rule::Apply,
+        (Human::Approval { .. }, _) => Rule::Pending,
+    }
+}
+
+/// What an operation did (GLOSSARY: Outcome), with the next step and what it
+/// touched. A refusal is an error.
+#[derive(Debug)]
+pub struct Outcome<T> {
+    pub what: What<T>,
+    pub advice: Vec<Advice>,
+    pub touched: Touched,
+}
+
+#[derive(Debug)]
+pub enum What<T> {
+    /// It ran; `T` says what it did, or that there was nothing to do.
+    Ran(T),
+    /// It became pending items that wait for a human; `why` says what made a
+    /// human's request wait.
+    Pending {
+        added: Vec<Added>,
+        why: Option<String>,
+    },
+}
+
+impl<T> Outcome<T> {
+    /// The exit code of spec §9.
+    pub fn code(&self) -> u8 {
+        match self.what {
+            What::Ran(_) => 0,
+            What::Pending { .. } => Kind::NeedsApproval.code(),
+        }
+    }
+}
+
+/// The next step, typed: the CLI names its command, the TUI its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Advice {
+    /// A human approves these pending items.
+    Approve(Vec<u64>),
+}
+
+/// What an operation changed, so that a screen reads again only that.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Touched {
+    /// The branch, its upstream and the backup state.
+    pub status: bool,
+    /// The commit list.
+    pub commits: bool,
+    pub pending: bool,
+}
+
+/// Add `items` to the pending list under `lock`, an identical pending item
+/// standing for its request.
+pub(crate) fn queue(store: &Store, lock: &Lock, items: Vec<Item>) -> Result<Vec<Added>> {
+    let ctx = Ctx::load(store)?;
+    pending::add(
+        store,
+        lock,
+        items,
+        &crate::guard::stale_checker(store, &ctx),
+    )
+}
+
+/// What became pending, one sentence per item.
+pub fn pending_lines(added: &[Added], why: Option<&str>) -> Vec<String> {
+    let why = why.map_or(String::new(), |w| format!(" ({w})"));
+    added
+        .iter()
+        .map(|a| {
+            format!(
+                "{}waiting for a human: {} {}{why}",
+                if a.already_pending { "already " } else { "" },
+                a.item.label(),
+                crate::approve::title(&a.item)
+            )
+        })
+        .collect()
+}
+
+/// The advice for pending items.
+pub(crate) fn approve(added: &[Added]) -> Vec<Advice> {
+    vec![Advice::Approve(
+        added.iter().filter_map(|a| a.item.id).collect(),
+    )]
+}
+
+/// `item` still describes the world under `lock`; otherwise a stale error
+/// that shows `fresh`, the plan as things are now.
+pub(crate) fn recheck(
+    store: &Store,
+    lock: &Lock,
+    item: &Item,
+    fresh: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<()> {
+    let Err(e) = crate::guard::recheck(store, lock, std::slice::from_ref(item)) else {
+        return Ok(());
+    };
+    if crate::error::classify(&e).0 != Kind::Stale {
+        return Err(e);
+    }
+    let mut message = format!("{e:#}");
+    if let Ok(lines) = fresh() {
+        message.push_str("; the plan is now:");
+        for l in lines {
+            message.push_str("\n  ");
+            message.push_str(&l);
+        }
+    }
+    Err(DwError::new(Kind::Stale, message).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_human_who_agreed_applies_what_needs_a_human() {
+        let agent = Asker::Agent("fable".into());
+        let needs = Human::Approval {
+            yes_by_default: true,
+        };
+        let cases = [
+            (Asker::Human, Human::Nothing, false, Rule::Apply),
+            (agent.clone(), Human::Nothing, false, Rule::Apply),
+            (Asker::Human, needs, true, Rule::Apply),
+            (Asker::Human, needs, false, Rule::Pending),
+            (agent.clone(), needs, true, Rule::Pending),
+            (agent, needs, false, Rule::Pending),
+        ];
+        for (asker, human, agreed, want) in cases {
+            assert_eq!(
+                rule(&asker, human, agreed),
+                want,
+                "{asker:?} {human:?} {agreed}"
+            );
+        }
+    }
+
+    /// Every sentence the operations write, in each of its forms.
+    fn sentences() -> Vec<String> {
+        use crate::remote::Pushed;
+        let item = |id, already_pending| Added {
+            item: Item {
+                id: Some(id),
+                request: pending::Request::Push(crate::kinds::Push {
+                    remotes: vec!["origin".into()],
+                    branch: "main".into(),
+                }),
+                requester: "fable".into(),
+                created: String::new(),
+                summary: "Push main to origin (requested by fable)".into(),
+                preview: Default::default(),
+                guard: Default::default(),
+                import: None,
+            },
+            already_pending,
+            replaced: false,
+        };
+        let added = [item(1, false), item(2, true)];
+        let satisfied = vec![crate::remote::satisfied_line(&added[0].item)];
+        let mut out = pending_lines(&added, Some("the host cannot be checked"));
+        out.extend(
+            push::Done::Pushed {
+                pushed: vec![Pushed {
+                    remote: "origin".into(),
+                    branch: "main".into(),
+                    warning: Some("could not check whether it is public".into()),
+                }],
+                satisfied: satisfied.clone(),
+            }
+            .lines(),
+        );
+        for agent in [false, true] {
+            out.extend(
+                push::Done::UpToDate {
+                    remotes: vec!["origin".into()],
+                    branch: "main".into(),
+                    agent,
+                    satisfied: satisfied.clone(),
+                }
+                .lines(),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn no_sentence_names_a_key_or_a_command() {
+        let keys = ["Enter", "Esc", "Space", "Tab"];
+        for s in sentences() {
+            assert!(!s.contains('`') && !s.contains("dw "), "a command in: {s}");
+            for word in s.split_whitespace() {
+                let word = word.trim_matches(|c: char| c.is_ascii_punctuation());
+                let single =
+                    word.chars().count() == 1 && word != "a" && word.parse::<u64>().is_err();
+                assert!(!single && !keys.contains(&word), "a key in: {s}");
+            }
+        }
+    }
+}

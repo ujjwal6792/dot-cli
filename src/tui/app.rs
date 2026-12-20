@@ -17,9 +17,9 @@ use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
 use super::jobs::{
-    ActionReport, Done, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE, KEY_LISTING,
-    KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING, KEY_STATUS,
-    KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
+    ActionReport, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
+    KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
+    KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
 };
 use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
@@ -1103,6 +1103,10 @@ impl App {
                 .map_err(|e: anyhow::Error| format!("{e:#}")),
             )
         });
+        self.refresh_pending();
+    }
+
+    fn refresh_pending(&mut self) {
         let store = Arc::clone(&self.store);
         self.jobs.spawn(KEY_PENDING, move |_| {
             Payload::Pending(
@@ -1141,12 +1145,8 @@ impl App {
             }
             sync();
             Payload::Action(result.map_err(|e| {
-                if crate::lock::is_busy(&e) {
-                    "Busy: another dotwarden command holds the lock; nothing was changed, try again"
-                        .to_string()
-                } else {
-                    format!("{e:#}")
-                }
+                let (kind, message) = crate::error::classify(&e);
+                Failure { kind, message }
             }))
         });
     }
@@ -1486,13 +1486,20 @@ impl App {
             },
             Payload::Action(r) => {
                 self.action_running = false;
+                // A failed action may have changed anything before it failed.
+                let touched = r.as_ref().ok().and_then(|report| report.touched);
                 match r {
                     Ok(report) => {
                         if report.merge_conflicts {
                             self.focus = Panel::Changes;
                             self.select_on_status = Some(State::Conflict);
                         }
-                        self.message = Some(report.message);
+                        let mut message = report.message;
+                        for a in &report.advice {
+                            message.push_str(" · ");
+                            message.push_str(&self.advised(a));
+                        }
+                        self.message = Some(message);
                         self.refused_paths
                             .lock()
                             .expect("refused set")
@@ -1513,20 +1520,38 @@ impl App {
                             self.dialog = Some(Dialog::ConfirmUntrack(report.confirm_untrack));
                         }
                     }
-                    Err(e) => {
-                        if e.starts_with("Busy:") {
-                            self.message = Some(e);
-                        } else {
-                            self.show_details(e);
+                    Err(Failure {
+                        kind: crate::error::Kind::Busy,
+                        ..
+                    }) => {
+                        self.message = Some(
+                            "Busy: another dotwarden command holds the lock; nothing was changed, try again"
+                                .into(),
+                        );
+                    }
+                    Err(e) => self.show_details(e.message),
+                }
+                match touched {
+                    None => {
+                        self.reload_staging();
+                        self.reload_values();
+                        self.refresh_commits();
+                        self.refresh_tracking();
+                        self.refresh_hide();
+                        self.refresh_status();
+                    }
+                    Some(t) => {
+                        if t.commits {
+                            self.refresh_commits();
+                        }
+                        if t.pending {
+                            self.refresh_pending();
+                        }
+                        if t.status {
+                            self.refresh_status();
                         }
                     }
                 }
-                self.reload_staging();
-                self.reload_values();
-                self.refresh_commits();
-                self.refresh_tracking();
-                self.refresh_hide();
-                self.refresh_status();
                 self.pump_actions();
             }
             Payload::Onboard(reply) => self.onboarding_reply(*reply),
@@ -1542,6 +1567,20 @@ impl App {
                     };
                 }
             }
+        }
+    }
+
+    /// `advice` with the key that takes it.
+    fn advised(&self, advice: &crate::operation::Advice) -> String {
+        use crate::operation::Advice;
+        match advice {
+            Advice::Approve(_) if changes::agent(&self.store).is_some() => {
+                "a human approves it in Pending".into()
+            }
+            Advice::Approve(_) => format!(
+                "{} reviews it",
+                self.keymap.key_of(Scope::Global, Act::Review)
+            ),
         }
     }
 
@@ -3868,6 +3907,8 @@ fn report(message: String) -> ActionReport {
         detail: None,
         refused: Vec::new(),
         sync_plan: None,
+        advice: Vec::new(),
+        touched: None,
     }
 }
 
@@ -4051,7 +4092,6 @@ fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
 fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
     changes::agent(store)?;
     let (what, way) = match req {
-        ActionReq::Push => ("pushing", "`dw push` asks a human to approve it"),
         ActionReq::Sync(plan) if plan.push_commits > 0 => (
             "pushing in a sync",
             "`dw sync` asks a human to approve the push",
@@ -4357,6 +4397,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail,
                 refused,
                 sync_plan: None,
+                advice: Vec::new(),
+                touched: None,
             })
         }
         ActionReq::Hide(path, is_dir) => {
@@ -4378,6 +4420,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail: None,
                 refused: Vec::new(),
                 sync_plan: None,
+                advice: Vec::new(),
+                touched: None,
             })
         }
         ActionReq::Drop(id) => {
@@ -4392,6 +4436,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail: None,
                 refused: Vec::new(),
                 sync_plan: None,
+                advice: Vec::new(),
+                touched: None,
             })
         }
         ActionReq::Stage(sel) => {
@@ -4534,16 +4580,15 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             }))
         }
         ActionReq::Push => {
-            let done = crate::remote::push(store, &[crate::remote::default_remote(store)?])?;
-            let mut msg = format!("Pushed {} to {}", done[0].branch, done[0].remote);
-            let satisfied = crate::remote::forget_satisfied(store, &done);
-            if !satisfied.is_empty() {
-                msg.push_str(&format!(
-                    "; removed {} satisfied pending push(es)",
-                    satisfied.len()
-                ));
-            }
-            Ok(report(msg))
+            use crate::operation::push;
+            let plan = push::plan(store, &[crate::remote::default_remote(store)?])?;
+            // The y in the push dialog is the human's yes.
+            let outcome = push::run(store, plan, true)?;
+            Ok(ActionReport {
+                advice: outcome.advice.clone(),
+                touched: Some(outcome.touched),
+                ..report(push::lines(&outcome).join("; "))
+            })
         }
         ActionReq::SyncPlan => {
             let opts = crate::sync::Opts::default();
@@ -4718,6 +4763,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail: None,
                 refused: Vec::new(),
                 sync_plan: None,
+                advice: Vec::new(),
+                touched: None,
             })
         }
     }

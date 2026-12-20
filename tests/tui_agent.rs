@@ -1,6 +1,6 @@
-//! An agent (`DOTWARDEN_AGENT`) in the TUI is refused what the CLI refuses it:
-//! each action changes nothing and the screen says why (T31; T35 later turns
-//! these into pending items).
+//! An agent (`DOTWARDEN_AGENT`) in the TUI gets what it gets in the CLI: what
+//! needs a human becomes a pending item (T35). Actions not yet carried by an
+//! operation are still refused, change nothing and the screen says why (T31).
 
 mod common;
 
@@ -67,17 +67,34 @@ fn remote_head(t: &TestEnv, remote: &Path) -> String {
 }
 
 #[test]
-fn push_is_refused_and_the_remote_does_not_move() {
+fn an_agent_pressing_push_leaves_one_pending_push_and_the_remote_unmoved() {
     let (t, remote) = pushed();
     write(&t, ".a", "two\n");
     t.dw_ok(&["stage", ".a"]);
     t.dw_ok(&["commit", "-m", "ahead"]);
     let before = remote_head(&t, &remote);
     let mut tui = open(t);
-    tui.press('P');
-    tui.press('y');
+    for _ in 0..2 {
+        tui.press('P');
+        tui.press('y');
+    }
     assert_eq!(remote_head(&tui.t, &remote), before);
-    tui.says_humans_only("pushing");
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        flat.contains(
+            "already waiting for a human: #1 Push main to origin · a human approves it in Pending"
+        ),
+        "{flat}"
+    );
+    let list = tui.t.dw_json(&["pending", "list"]);
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{list}");
+    assert_eq!(items[0]["kind"], "push");
+    assert_eq!(items[0]["requester"], "fable");
 }
 
 #[test]

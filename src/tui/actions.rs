@@ -2684,7 +2684,7 @@ impl Keymap {
     }
 
     /// The first key of `act` in `scope` (`?` for help when the scope has none).
-    fn key_of(&self, scope: Scope, act: Act) -> String {
+    pub fn key_of(&self, scope: Scope, act: Act) -> String {
         self.table(scope)
             .iter()
             .chain(self.table(Scope::Global))

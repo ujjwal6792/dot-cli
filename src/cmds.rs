@@ -1468,32 +1468,22 @@ fn request_approval(
 ) -> Result<ExitCode> {
     let lock = store.lock()?;
     crate::guard::recheck(store, &lock, &items)?;
-    let ctx = Ctx::load(store)?;
-    let added = pending::add(
-        store,
-        &lock,
-        items,
-        &crate::guard::stale_checker(store, &ctx),
-    )?;
+    let added = crate::operation::queue(store, &lock, items)?;
     drop(lock);
-    let ids: Vec<String> = added
-        .iter()
-        .filter_map(|a| a.item.id)
-        .map(|i| i.to_string())
-        .collect();
-    let command = format!("dw approve {}", ids.join(" "));
-    let why = why.map_or(String::new(), |w| format!(" ({w})"));
-    let lines: Vec<String> = added
-        .iter()
-        .map(|a| {
-            format!(
-                "{}waiting for a human: {} {}{why}",
-                if a.already_pending { "already " } else { "" },
-                a.item.label(),
-                crate::approve::title(&a.item)
-            )
-        })
-        .collect();
+    let advice = crate::operation::approve(&added);
+    print_pending(store, &added, &advice, why.as_deref(), json)
+}
+
+/// Say what became pending and give the hint the current actor can act on.
+fn print_pending(
+    store: &Store,
+    added: &[pending::Added],
+    advice: &[crate::operation::Advice],
+    why: Option<&str>,
+    json: bool,
+) -> Result<ExitCode> {
+    let command = advice.iter().map(advised).collect::<Vec<_>>().join("; ");
+    let lines = crate::operation::pending_lines(added, why);
     if json {
         print_json(&json!({
             "added": added,
@@ -1505,6 +1495,17 @@ fn request_approval(
         println!("next: {}", for_actor(store, &command));
     }
     Ok(ExitCode::from(Kind::NeedsApproval.code()))
+}
+
+/// The command that takes `advice`.
+fn advised(advice: &crate::operation::Advice) -> String {
+    use crate::operation::Advice;
+    match advice {
+        Advice::Approve(ids) => {
+            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+            format!("dw approve {}", ids.join(" "))
+        }
+    }
 }
 
 /// A hint naming a command only a human may run, worded for the current actor (R2):
@@ -2273,70 +2274,80 @@ pub fn push_cmd(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
+    use crate::operation::{self, push};
     require_initialised(store)?;
     let targets = match (target, all) {
         (Some(r), _) => vec![r.to_string()],
         (None, true) => remote::names(store)?,
         (None, false) => vec![remote::default_remote(store)?],
     };
-    if targets
-        .iter()
-        .all(|r| remote::unpushed(store, r) == Some(0))
-    {
-        // Refused rather than added as a pending item (spec §6); a human's
-        // push still settles pending pushes that are already satisfied.
-        let branch = remote::current_branch(store)?;
-        let agent = changes::agent(store).is_some();
-        let satisfied = if agent || dry_run {
-            Vec::new()
-        } else {
-            let up_to_date: Vec<remote::Pushed> = targets
-                .iter()
-                .map(|r| remote::Pushed {
-                    remote: r.clone(),
-                    branch: branch.clone(),
-                    warning: None,
-                })
-                .collect();
-            remote::forget_satisfied(store, &up_to_date)
-        };
-        if json {
-            print_json(
-                &json!({"pushed": [], "nothing_to_push": true, "pending_removed": satisfied}),
-            )?;
-        } else {
-            println!(
-                "Nothing to push: {} already has {branch}{}.",
-                targets.join(", "),
-                if agent {
-                    "; no pending item was added"
-                } else {
-                    ""
-                }
+    let plan = push::plan(store, &targets)?;
+    let agreed = match &plan {
+        push::Plan::Push { item, .. } if dry_run => {
+            return submit(store, vec![(**item).clone()], false, true, json);
+        }
+        push::Plan::Push { item, .. } => agreed(store, item, yes, json)?,
+        push::Plan::UpToDate { .. } if dry_run => {
+            let push::Plan::UpToDate { remotes, branch } = plan else {
+                unreachable!()
+            };
+            let done = push::Done::UpToDate {
+                remotes,
+                branch,
+                agent: changes::agent(store).is_some(),
+                satisfied: Vec::new(),
+            };
+            return print_push(
+                store,
+                &operation::Outcome {
+                    what: operation::What::Ran(done),
+                    advice: Vec::new(),
+                    touched: operation::Touched::default(),
+                },
+                json,
             );
-            satisfied.iter().for_each(|l| println!("{l}"));
         }
-        return Ok(ExitCode::SUCCESS);
+        push::Plan::UpToDate { .. } => yes,
+    };
+    let outcome = push::run(store, plan, agreed)?;
+    print_push(store, &outcome, json)
+}
+
+/// Whether a human saw `item` and said yes: `--yes`, or a yes on a terminal.
+/// An agent is never asked; a human who says no stops here.
+fn agreed(store: &Store, item: &Item, yes: bool, json: bool) -> Result<bool> {
+    use std::io::IsTerminal;
+    if changes::agent(store).is_some() || yes || !item.request.needs_approval() {
+        return Ok(yes);
     }
-    let item = remote::plan_push_item(store, &targets, &pending::requester(store))?;
-    gated(store, item, yes, dry_run, json, || {
-        let done = remote::push(store, &targets)?;
-        let satisfied = remote::forget_satisfied(store, &done);
-        if json {
-            print_json(&json!({"pushed": done, "pending_removed": satisfied}))?;
-        } else {
-            for p in &done {
-                println!("Pushed {} to {}", p.branch, p.remote);
-                if let Some(w) = &p.warning {
-                    println!("warning: {w}");
-                }
-            }
-            for line in &satisfied {
-                println!("{line}");
-            }
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !json;
+    if tty && !confirm(store, &[item])? {
+        return Err(anyhow::anyhow!("cancelled; nothing was changed"));
+    }
+    Ok(tty)
+}
+
+fn print_push(
+    store: &Store,
+    outcome: &crate::operation::Outcome<crate::operation::push::Done>,
+    json: bool,
+) -> Result<ExitCode> {
+    use crate::operation::{What, push::Done};
+    match &outcome.what {
+        What::Pending { added, why } => {
+            return print_pending(store, added, &outcome.advice, why.as_deref(), json);
         }
-        Ok(ExitCode::SUCCESS)
-    })
+        What::Ran(done) if json => print_json(&match done {
+            Done::Pushed { pushed, satisfied } => {
+                json!({"pushed": pushed, "pending_removed": satisfied})
+            }
+            Done::UpToDate { satisfied, .. } => {
+                json!({"pushed": [], "nothing_to_push": true, "pending_removed": satisfied})
+            }
+        })?,
+        What::Ran(done) => done.lines().iter().for_each(|l| println!("{l}")),
+    }
+    Ok(ExitCode::from(outcome.code()))
 }
 
 // ---- sync ------------------------------------------------------------------

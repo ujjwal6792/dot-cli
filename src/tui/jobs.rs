@@ -94,6 +94,17 @@ pub struct ActionReport {
     pub sync_plan: Option<Box<crate::sync::Plan>>,
     /// Tracked entries `a` asks to untrack, for the confirmation dialog.
     pub confirm_untrack: Vec<crate::tui::app::BulkEntry>,
+    /// The next step, said with its key.
+    pub advice: Vec<crate::operation::Advice>,
+    /// What to read again; `None`: everything.
+    pub touched: Option<crate::operation::Touched>,
+}
+
+/// Why an action failed: its kind (busy among them) and the message.
+#[derive(Debug)]
+pub struct Failure {
+    pub kind: crate::error::Kind,
+    pub message: String,
 }
 
 /// Branches, stashes and remotes for the Git panel tabs.
@@ -135,7 +146,7 @@ pub enum Payload {
     Pending(Result<Box<List>, String>),
     /// The diff of the selected change, styled by delta when available.
     Diff(Result<ratatui::text::Text<'static>, String>),
-    Action(Result<ActionReport, String>),
+    Action(Result<ActionReport, Failure>),
     /// A background fetch: `None` when there was nothing to fetch from.
     Fetch(Result<Option<String>, String>),
     Registry(Result<Box<RegistryView>, String>),
