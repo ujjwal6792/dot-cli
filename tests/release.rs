@@ -313,6 +313,12 @@ fn install_sh_verifies_installs_versioned_links_and_upgrades_keeping_the_previou
     assert_eq!(link(&root.join("previous")), "releases/1.0.0");
     assert!(root.join("releases/1.0.0/bin/dotwarden").is_file());
     assert!(out.contains("--rollback"), "{out}");
+    let mut left: Vec<_> = fs::read_dir(root.join("releases"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["1.0.0", "1.0.1"], "no work directory is left");
 }
 
 /// A tiny stand-in bundle archive for `version`, optionally with a file that
@@ -365,6 +371,28 @@ fn install_sh_refuses_bad_downloads_and_targets_a_release_does_not_publish() {
     let (ok, out) = run_install("/bin/sh", &install_sh(&rel, "1.0.0", ""), home, &rel, "");
     assert!(
         !ok && out.contains("does not match its own manifest"),
+        "{out}"
+    );
+    assert!(!installed());
+
+    // A manifest that does not cover the binary.
+    let unlisted = fake_archive(&base.join("u"), "1.0.0", false);
+    let dir = base.join(format!("u/dotwarden-1.0.0-{}", platform()));
+    fs::write(dir.join("SHA256SUMS"), "").unwrap();
+    fs::remove_file(&unlisted).unwrap();
+    let ok = Command::new("tar")
+        .arg("-czf")
+        .arg(&unlisted)
+        .arg("-C")
+        .arg(base.join("u"))
+        .arg(dir.file_name().unwrap())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let rel = release(&base.join("r4"), &[&unlisted]);
+    let (ok, out) = run_install("/bin/sh", &install_sh(&rel, "1.0.0", ""), home, &rel, "");
+    assert!(
+        !ok && out.contains("manifest does not list bin/dotwarden"),
         "{out}"
     );
     assert!(!installed());
