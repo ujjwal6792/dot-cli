@@ -6,57 +6,13 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::{KeyCode, KeyModifiers};
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
-use dotwarden::tui::app::App;
-use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
-
-fn key_with(code: KeyCode, modifiers: KeyModifiers) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
-}
-
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
-}
-
-fn write(t: &TestEnv, rel: &str, content: &str) {
-    let p = t.home.join(rel);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, content).unwrap();
-}
+use common::{TestEnv, Tui};
 
 fn open(t: TestEnv) -> Tui {
-    let store = Arc::new(t.store());
-    let rules = HideRules::for_store(&store).unwrap();
-    let (tx, rx) = channel();
-    let mut app = App::new(store, rules, tx.clone());
-    app.start();
-    let mut tui = Tui {
-        t,
-        app,
-        rx,
-        _tx: tx,
-    };
-    tui.settle();
+    let mut tui = Tui::start(t).sized(110, 30);
     tui.press('2');
     for _ in 0..3 {
         tui.press(']');
@@ -65,41 +21,6 @@ fn open(t: TestEnv) -> Tui {
 }
 
 impl Tui {
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn send(&mut self, code: KeyCode, m: KeyModifiers) {
-        self.app.handle_event(key_with(code, m));
-        self.settle();
-    }
-
-    fn press(&mut self, c: char) {
-        self.send(KeyCode::Char(c), KeyModifiers::NONE);
-    }
-
-    fn screen(&mut self) -> String {
-        let (w, h) = (110, 30);
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     fn changes(&self) -> Vec<String> {
         let v = self.t.dw_json(&["status"]);
         v["changes"]
@@ -109,6 +30,12 @@ impl Tui {
             .map(|c| format!("{}:{}", c["path"], c["state"]).replace('"', ""))
             .collect()
     }
+}
+
+fn write(t: &TestEnv, rel: &str, content: &str) {
+    let p = t.home.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, content).unwrap();
 }
 
 fn read(t: &TestEnv, rel: &str) -> String {

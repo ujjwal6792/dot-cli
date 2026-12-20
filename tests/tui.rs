@@ -18,7 +18,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 
-use common::TestEnv;
+use common::{TestEnv, buffer_rows, ch, key};
 use dotwarden::hide::HideRules;
 use dotwarden::paths::{Dirs, Env};
 use dotwarden::store::Store;
@@ -27,31 +27,8 @@ use dotwarden::tui::app::{App, Load, Panel};
 use dotwarden::tui::event::Event;
 use dotwarden::tui::{run_loop, ui};
 
-fn key(c: KeyCode) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code: c,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
-}
-
-fn ch(c: char) -> Event {
-    key(KeyCode::Char(c))
-}
-
 fn text(buf: &Buffer) -> String {
-    let area = buf.area;
-    (0..area.height)
-        .map(|y| {
-            (0..area.width)
-                .map(|x| buf[(x, y)].symbol().to_string())
-                .collect::<String>()
-                .trim_end()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    buffer_rows(buf).join("\n")
 }
 
 /// A HOME with a few files, no Dotwarden repository, and tools that do not exist.

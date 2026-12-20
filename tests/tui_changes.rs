@@ -4,36 +4,29 @@
 mod common;
 
 use std::fs;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::{Event as TermEvent, KeyCode, KeyModifiers};
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
-use dotwarden::tui::app::{App, Dialog, Load, Panel};
+use common::{TestEnv, Tui};
+use dotwarden::tui::app::{Dialog, Load, Panel};
 use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
 
-fn key_with(code: KeyCode, modifiers: KeyModifiers) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
+fn open(t: TestEnv) -> Tui {
+    let mut tui = Tui::start(t).sized(110, 30);
+    tui.press('2');
+    tui
 }
 
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
+impl Tui {
+    fn changes(&self) -> Vec<String> {
+        let v = self.t.dw_json(&["status"]);
+        v["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| format!("{}:{}", c["path"], c["state"]).replace('"', ""))
+            .collect()
+    }
 }
 
 fn write(t: &TestEnv, rel: &str, content: &str) {
@@ -53,81 +46,13 @@ fn edited() -> TestEnv {
     t
 }
 
-fn open(t: TestEnv) -> Tui {
-    let store = Arc::new(t.store());
-    let rules = HideRules::for_store(&store).unwrap();
-    let (tx, rx) = channel();
-    let mut app = App::new(store, rules, tx.clone());
-    app.start();
-    let mut tui = Tui {
-        t,
-        app,
-        rx,
-        _tx: tx,
-    };
-    tui.settle();
-    tui.press('2');
-    tui
-}
-
-impl Tui {
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn send(&mut self, code: KeyCode, m: KeyModifiers) {
-        self.app.handle_event(key_with(code, m));
-        self.settle();
-    }
-
-    fn press(&mut self, c: char) {
-        self.send(KeyCode::Char(c), KeyModifiers::NONE);
-    }
-
-    fn type_text(&mut self, s: &str) {
-        s.chars().for_each(|c| self.press(c));
-    }
-
-    fn screen(&mut self) -> String {
-        let (w, h) = (110, 30);
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn changes(&self) -> Vec<String> {
-        let v = self.t.dw_json(&["status"]);
-        v["changes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| format!("{}:{}", c["path"], c["state"]).replace('"', ""))
-            .collect()
-    }
-}
-
 #[test]
 fn git_branches_create_switch_and_delete_have_previews() {
     let mut tui = open(edited());
     tui.press('3');
     tui.press(']');
     tui.press('n');
-    tui.type_text("other");
+    tui.typed("other");
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     assert!(matches!(tui.app.dialog, Some(Dialog::GitConfirm { .. })));
     tui.press('y');
@@ -220,7 +145,7 @@ fn remotes_tab_adds_an_unverifiable_host_on_confirmation_and_removes() {
     assert!(screen.contains("Name: origin█"), "{screen}");
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     let url = "ssh://git.example.test/dots.git";
-    tui.type_text(url);
+    tui.typed(url);
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     let screen = tui.screen();
     assert!(screen.contains("cannot be checked"), "{screen}");
@@ -228,7 +153,7 @@ fn remotes_tab_adds_an_unverifiable_host_on_confirmation_and_removes() {
     assert!(tui.app.remotes.is_empty(), "n adds nothing");
     tui.press('n');
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
-    tui.type_text(url);
+    tui.typed(url);
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     tui.press('y');
     let list = tui.t.dw_json(&["remote", "list"]);
@@ -427,10 +352,10 @@ fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
         matches!(tui.app.dialog, Some(Dialog::Commit(_))),
         "an empty message does not commit"
     );
-    tui.type_text("Subject");
+    tui.typed("Subject");
     tui.send(KeyCode::Char('j'), KeyModifiers::CONTROL);
     tui.send(KeyCode::Enter, KeyModifiers::ALT);
-    tui.type_text("Body line");
+    tui.typed("Body line");
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     assert!(tui.app.dialog.is_none());
     let repo = tui.t.dirs().repo();
@@ -782,9 +707,7 @@ fn m_u_and_a_have_their_own_colours() {
     tui.press('j');
     tui.press(' ');
     let (w, h) = (110, 30);
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| ui::draw(f, &mut tui.app)).unwrap();
-    let buf = term.backend().buffer().clone();
+    let buf = tui.buffer_at(w, h);
     // The colour of the status letter on the row that names `file`.
     let colour = |file: &str| {
         (0..h)
@@ -801,8 +724,7 @@ fn m_u_and_a_have_their_own_colours() {
     };
     let (m, a) = (colour("a.conf"), colour("c.conf"));
     tui.press(' ');
-    term.draw(|f| ui::draw(f, &mut tui.app)).unwrap();
-    let buf2 = term.backend().buffer().clone();
+    let buf2 = tui.buffer_at(w, h);
     let row: Vec<String> = (0..h)
         .map(|y| (0..w).map(|x| buf2[(x, y)].symbol()).collect())
         .collect();
@@ -818,17 +740,8 @@ fn m_u_and_a_have_their_own_colours() {
 #[test]
 fn a_loading_dialog_names_each_step_until_the_first_status_is_read() {
     let t = nested();
-    let store = Arc::new(t.store());
-    let rules = HideRules::for_store(&store).unwrap();
-    let (tx, rx) = channel();
-    let mut app = App::new(store, rules, tx.clone());
-    app.start();
-    let mut tui = Tui {
-        t,
-        app,
-        rx,
-        _tx: tx,
-    };
+    let store = t.store();
+    let mut tui = Tui::launch(t, store).sized(110, 30);
     // No job result handled yet: the status is still being read.
     let screen = tui.screen();
     for needle in [
@@ -854,13 +767,6 @@ fn a_loading_dialog_names_each_step_until_the_first_status_is_read() {
         log.contains("status read in") && log.contains("Rendering tracked files (chezmoi):"),
         "the first read leaves its steps in the log:\n{log}"
     );
-}
-
-impl Tui {
-    fn screen_at(&mut self, w: u16, h: u16) {
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-    }
 }
 
 #[test]

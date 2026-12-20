@@ -4,112 +4,17 @@
 mod common;
 
 use std::fs;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
-use dotwarden::tui::app::{App, Dialog, Panel};
-use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
+use common::{TestEnv, Tui};
+use dotwarden::tui::app::{Dialog, Panel};
 
-fn key(c: KeyCode) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code: c,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
-}
-
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
-}
-
-impl Tui {
-    fn open(t: TestEnv) -> Self {
-        let store = Arc::new(t.store());
-        let rules = HideRules::for_store(&store).unwrap();
-        let (tx, rx) = channel();
-        let mut app = App::new(store, rules, tx.clone());
-        app.start();
-        let mut tui = Tui {
-            t,
-            app,
-            rx,
-            _tx: tx,
-        };
-        tui.settle();
-        // These tests start in Files; with tracked files the TUI opens on Changes.
-        tui.press('t');
-        tui
-    }
-
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn press(&mut self, c: char) {
-        self.app.handle_event(key(KeyCode::Char(c)));
-        self.settle();
-    }
-
-    fn press_key(&mut self, k: KeyCode) {
-        self.app.handle_event(key(k));
-        self.settle();
-    }
-
-    fn select(&mut self, name: &str) {
-        let i = self
-            .app
-            .files
-            .visible()
-            .iter()
-            .position(|e| e.display() == name)
-            .unwrap_or_else(|| panic!("{name} is not listed"));
-        self.app.files.selected = i;
-    }
-
-    fn screen(&mut self) -> String {
-        self.screen_at(100, 30)
-    }
-
-    fn screen_at(&mut self, w: u16, h: u16) -> String {
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| {
-                (0..w)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
+fn open(t: TestEnv) -> Tui {
+    let mut tui = Tui::start(t);
+    // These tests start in Files; with tracked files the TUI opens on Changes.
+    tui.press('t');
+    tui
 }
 
 /// Two tracked files: `.a` includes darwin, `.b` has no assignment. srv is a linux machine.
@@ -150,7 +55,7 @@ fn assignments(t: &TestEnv, paths: &[&str]) -> Vec<(String, Vec<String>, Vec<Str
 
 #[test]
 fn the_editor_is_tri_state_on_a_mixed_selection_and_leaves_mixed_targets_alone() {
-    let mut tui = Tui::open(setup());
+    let mut tui = open(setup());
     tui.select(".a");
     tui.press('v');
     tui.select(".b");
@@ -208,7 +113,7 @@ fn pending_free(t: &TestEnv) -> bool {
 fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
     let t = setup();
     fs::write(t.home.join(".b"), "b changed\n").unwrap();
-    let mut tui = Tui::open(t);
+    let mut tui = open(t);
     tui.select(".loose");
     tui.press('m');
     assert!(tui.app.dialog.is_none());
@@ -249,7 +154,7 @@ fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
 fn files_show_assignment_badges_and_the_machines_panel_previews_a_machine() {
     let t = setup();
     t.dw_ok(&["assign", ".b", "--exclude", "machine:srv", "--apply"]);
-    let mut tui = Tui::open(t);
+    let mut tui = open(t);
     let screen = tui.screen();
     let line = |needle: &str| {
         screen
@@ -290,7 +195,7 @@ fn the_editor_scrolls_to_keep_the_cursor_visible_with_many_machines() {
     }
     dotwarden::repo::write_registry(&t.dirs().repo(), &registry).unwrap();
     t.git(&t.dirs().repo(), &["add", "-A"]);
-    let mut tui = Tui::open(t);
+    let mut tui = open(t);
     tui.select(".b");
     tui.press('m');
     let first = tui.screen_at(80, 24);
@@ -323,7 +228,7 @@ fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_variant() {
     fs::write(t.home.join(".b"), "b for srv\n").unwrap();
     t.dw_ok(&["variant", "add", ".b", "--target", "machine:srv", "--apply"]);
     t.dw_ok(&["commit", "-m", "variant"]);
-    let mut tui = Tui::open(t);
+    let mut tui = open(t);
     tui.select(".b");
     let screen = tui.screen();
     assert!(screen.contains(".b ◆2"), "badge in Files:\n{screen}");

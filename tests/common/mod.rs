@@ -1,15 +1,30 @@
 #![allow(dead_code)]
 //! Shared helpers: an isolated HOME with its own XDG directories, global git
-//! identity, and the bundled tools from the checkout's `libexec/`.
+//! identity, and the bundled tools from the checkout's `libexec/`; the one TUI
+//! test driver (`Tui`).
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
+use crossterm::event::{
+    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
+};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+
+use dotwarden::hide::HideRules;
 use dotwarden::paths::{Dirs, Env};
 use dotwarden::store::Store;
 use dotwarden::toolchain::Toolchain;
+use dotwarden::tui::app::App;
+use dotwarden::tui::event::Event;
+use dotwarden::tui::ui;
 
 pub fn libexec() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("libexec");
@@ -153,6 +168,189 @@ impl TestEnv {
             String::from_utf8_lossy(&o.stderr)
         );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+}
+
+/// A key press with modifiers, as the terminal sends it.
+pub fn key_with(code: KeyCode, modifiers: KeyModifiers) -> Event {
+    Event::Input(TermEvent::Key(KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    }))
+}
+
+pub fn key(code: KeyCode) -> Event {
+    key_with(code, KeyModifiers::NONE)
+}
+
+pub fn ch(c: char) -> Event {
+    key(KeyCode::Char(c))
+}
+
+/// The rows of a drawn buffer, trailing blanks trimmed.
+pub fn buffer_rows(buf: &Buffer) -> Vec<String> {
+    let area = buf.area;
+    (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The TUI driven with real key events against the real bundled tools: the
+/// one driver every TUI test file shares.
+pub struct Tui {
+    pub t: TestEnv,
+    pub app: App,
+    pub rx: Receiver<Event>,
+    pub tx: Sender<Event>,
+    /// What `screen` and `rows` draw at.
+    pub size: (u16, u16),
+    /// How long no event may arrive before an idle TUI counts as settled.
+    pub quiet: Duration,
+}
+
+impl Tui {
+    /// The TUI on `t`'s machine, settled.
+    pub fn start(t: TestEnv) -> Self {
+        let store = t.store();
+        Self::start_with(t, store)
+    }
+
+    pub fn start_with(t: TestEnv, store: Store) -> Self {
+        let mut tui = Self::launch(t, store);
+        tui.settle();
+        tui
+    }
+
+    /// Started, with no job's result handled yet.
+    pub fn launch(t: TestEnv, store: Store) -> Self {
+        let store = Arc::new(store);
+        let rules = HideRules::for_store(&store).unwrap();
+        let (tx, rx) = channel();
+        let mut app = App::new(store, rules, tx.clone());
+        app.start();
+        Self::of(t, app, rx, tx)
+    }
+
+    /// The TUI on a HOME without a repository: the onboarding screen, settled.
+    pub fn onboarding(t: TestEnv) -> Self {
+        let store = Arc::new(t.store());
+        let rules = HideRules::defaults(&t.home).unwrap();
+        let (tx, rx) = channel();
+        let mut app = App::new(store, rules, tx.clone());
+        app.open_onboarding_if_needed();
+        app.start();
+        let mut tui = Self::of(t, app, rx, tx);
+        tui.settle();
+        tui
+    }
+
+    fn of(t: TestEnv, app: App, rx: Receiver<Event>, tx: Sender<Event>) -> Self {
+        Tui {
+            t,
+            app,
+            rx,
+            tx,
+            size: (100, 30),
+            quiet: Duration::from_millis(300),
+        }
+    }
+
+    pub fn sized(mut self, w: u16, h: u16) -> Self {
+        self.size = (w, h);
+        self
+    }
+
+    /// Handle events until no job or action is running or queued.
+    pub fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            match self.rx.recv_timeout(self.quiet) {
+                Ok(ev) => self.app.handle_event(ev),
+                Err(_) => {
+                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
+                        return;
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline, "the TUI never settled");
+        }
+    }
+
+    pub fn send(&mut self, code: KeyCode, m: KeyModifiers) {
+        self.app.handle_event(key_with(code, m));
+        self.settle();
+    }
+
+    pub fn press_key(&mut self, code: KeyCode) {
+        self.send(code, KeyModifiers::NONE);
+    }
+
+    pub fn press(&mut self, c: char) {
+        self.press_key(KeyCode::Char(c));
+    }
+
+    pub fn typed(&mut self, s: &str) {
+        s.chars().for_each(|c| self.press(c));
+    }
+
+    pub fn enter(&mut self) {
+        self.press_key(KeyCode::Enter);
+    }
+
+    pub fn esc(&mut self) {
+        self.press_key(KeyCode::Esc);
+    }
+
+    /// Put the file browser's cursor on the entry shown as `name`.
+    pub fn select(&mut self, name: &str) {
+        self.app.files.selected = self
+            .app
+            .files
+            .visible()
+            .iter()
+            .position(|e| e.display() == name)
+            .unwrap_or_else(|| panic!("{name} is not listed"));
+    }
+
+    pub fn buffer_at(&mut self, w: u16, h: u16) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
+        term.backend().buffer().clone()
+    }
+
+    pub fn buffer(&mut self) -> Buffer {
+        let (w, h) = self.size;
+        self.buffer_at(w, h)
+    }
+
+    pub fn rows_at(&mut self, w: u16, h: u16) -> Vec<String> {
+        buffer_rows(&self.buffer_at(w, h))
+    }
+
+    pub fn rows(&mut self) -> Vec<String> {
+        let (w, h) = self.size;
+        self.rows_at(w, h)
+    }
+
+    pub fn screen_at(&mut self, w: u16, h: u16) -> String {
+        self.rows_at(w, h).join("\n")
+    }
+
+    pub fn screen(&mut self) -> String {
+        self.rows().join("\n")
+    }
+
+    /// The footer feedback of the last action.
+    pub fn said(&self) -> String {
+        self.app.message.clone().unwrap_or_default()
     }
 }
 
