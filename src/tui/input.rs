@@ -4,6 +4,8 @@
 //! and Delete, and with Ctrl or Alt the word and line keys of [`EDIT_KEYS`].
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 /// What drawing puts at the cursor.
 pub const CURSOR: char = '█';
@@ -24,6 +26,11 @@ pub const EDIT_KEYS: [(&str, &str); 6] = [
         "Delete to the start or the end of the line",
     ),
 ];
+
+/// A letter or digit of a word, or a mark (an accent) drawn on one.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || unicode_width::UnicodeWidthChar::width(c) == Some(0)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInput {
@@ -109,13 +116,13 @@ impl TextInput {
         }
     }
 
-    /// The text as drawn: the masked part one bullet per character.
+    /// The text as drawn: the masked part one bullet per character as seen.
     pub fn drawn(&self, bullet: char) -> String {
         match self.mask_start() {
             None => self.text.clone(),
             Some(m) => {
                 let mut out = self.text[..m].to_string();
-                out.extend(self.text[m..].chars().map(|_| bullet));
+                out.extend(self.text[m..].graphemes(true).map(|_| bullet));
                 out
             }
         }
@@ -172,10 +179,24 @@ impl TextInput {
         edited
     }
 
+    /// The length of the character as seen (a grapheme cluster, so `e` with
+    /// its accent) before the cursor.
+    fn before(&self) -> Option<usize> {
+        self.text[..self.at]
+            .graphemes(true)
+            .next_back()
+            .map(str::len)
+    }
+
+    /// The length of the character as seen after the cursor.
+    fn after(&self) -> Option<usize> {
+        self.text[self.at..].graphemes(true).next().map(str::len)
+    }
+
     /// Backspace: the character before the cursor.
     pub fn delete_back(&mut self) -> Edited {
-        match self.text[..self.at].chars().next_back() {
-            Some(c) => self.cut(self.at - c.len_utf8(), self.at),
+        match self.before() {
+            Some(n) => self.cut(self.at - n, self.at),
             None => Edited::Nothing,
         }
     }
@@ -198,19 +219,19 @@ impl TextInput {
             _ if ctrl || alt => return Edited::Nothing,
             KeyCode::Char(c) => return self.insert(c),
             KeyCode::Delete => {
-                return match self.text[self.at..].chars().next() {
-                    Some(c) => self.cut(self.at, self.at + c.len_utf8()),
+                return match self.after() {
+                    Some(n) => self.cut(self.at, self.at + n),
                     None => Edited::Nothing,
                 };
             }
             KeyCode::Left => {
-                if let Some(c) = self.text[..self.at].chars().next_back() {
-                    self.at -= c.len_utf8();
+                if let Some(n) = self.before() {
+                    self.at -= n;
                 }
             }
             KeyCode::Right => {
-                if let Some(c) = self.text[self.at..].chars().next() {
-                    self.at += c.len_utf8();
+                if let Some(n) = self.after() {
+                    self.at += n;
                 }
             }
             KeyCode::Home => self.at = self.line_start(),
@@ -260,11 +281,11 @@ impl TextInput {
             Some(m) if self.at > m => return m,
             _ => {}
         }
-        let before = self.text[..self.at].trim_end_matches(|c: char| !c.is_alphanumeric());
+        let before = self.text[..self.at].trim_end_matches(|c: char| !in_word(c));
         before
             .char_indices()
             .rev()
-            .find(|(_, c)| !c.is_alphanumeric())
+            .find(|(_, c)| !in_word(*c))
             .map_or(0, |(i, c)| i + c.len_utf8())
     }
 
@@ -280,25 +301,18 @@ impl TextInput {
 
     fn plain_word_end(&self) -> usize {
         let after = &self.text[self.at..];
-        let skipped = after.len()
-            - after
-                .trim_start_matches(|c: char| !c.is_alphanumeric())
-                .len();
+        let skipped = after.len() - after.trim_start_matches(|c: char| !in_word(c)).len();
         let rest = &after[skipped..];
-        self.at
-            + skipped
-            + rest
-                .find(|c: char| !c.is_alphanumeric())
-                .unwrap_or(rest.len())
+        self.at + skipped + rest.find(|c: char| !in_word(c)).unwrap_or(rest.len())
     }
 
     /// `shown` (the text, or the text masked one character for one) with
     /// [`CURSOR`] where the cursor is.
     pub fn with_cursor(&self, shown: &str) -> String {
-        let at = self.text[..self.at].chars().count();
-        let mut out: String = shown.chars().take(at).collect();
+        let at = self.text[..self.at].graphemes(true).count();
+        let mut out: String = shown.graphemes(true).take(at).collect();
         out.push(CURSOR);
-        out.extend(shown.chars().skip(at));
+        out.extend(shown.graphemes(true).skip(at));
         out
     }
 
@@ -307,18 +321,29 @@ impl TextInput {
         self.with_cursor(&self.text)
     }
 
-    /// [`TextInput::with_cursor`] cut to `width` columns around the cursor,
-    /// for a line that does not wrap: the end shows while the cursor is
-    /// there, and the window scrolls left as the cursor goes past its start.
+    /// [`TextInput::with_cursor`] cut to `width` terminal columns around the
+    /// cursor, for a line that does not wrap: the end shows while the cursor
+    /// is there, and the window scrolls left as the cursor goes past its
+    /// start. A wide character cut by an edge is left out.
     pub fn fit(&self, shown: &str, width: usize) -> String {
         let line = self.with_cursor(shown);
-        let total = line.chars().count();
+        let total = line.width();
         if total <= width {
             return line;
         }
-        let at = self.text[..self.at].chars().count();
-        let skip = (total - width).min(at);
-        line.chars().skip(skip).take(width).collect()
+        let at = self.text[..self.at].graphemes(true).count();
+        let cursor: usize = line.graphemes(true).take(at).map(str::width).sum();
+        let skip = (total - width).min(cursor);
+        let mut col = 0;
+        let mut out = String::new();
+        for g in line.graphemes(true) {
+            let w = g.width();
+            if col >= skip && col + w <= skip + width {
+                out.push_str(g);
+            }
+            col += w;
+        }
+        out
     }
 }
 
@@ -414,5 +439,34 @@ mod tests {
         press(&mut i, KeyCode::Right);
         press(&mut i, KeyCode::Right);
         assert_eq!(i.with_cursor(&"•".repeat(i.chars().count())), "••█••••••");
+    }
+
+    #[test]
+    fn wide_text_past_the_right_edge_keeps_the_cursor_on_screen() {
+        let mut i = TextInput::new("");
+        for c in "東京都千代田区丸の内一丁目".chars() {
+            i.insert(c);
+        }
+        let shown = i.fit(&i, 10);
+        assert!(shown.width() <= 10, "{shown}");
+        assert!(shown.ends_with("目█"), "{shown}");
+        for _ in 0..12 {
+            press(&mut i, KeyCode::Left);
+        }
+        let shown = i.fit(&i, 10);
+        assert!(shown.width() <= 10 && shown.starts_with("█京"), "{shown}");
+    }
+
+    #[test]
+    fn an_accent_typed_as_its_own_mark_moves_and_deletes_with_its_letter() {
+        let mut i = TextInput::new("cafe\u{301}!");
+        press(&mut i, KeyCode::Left);
+        press(&mut i, KeyCode::Left);
+        assert_eq!(i.shown(), "caf█e\u{301}!");
+        press(&mut i, KeyCode::Delete);
+        assert_eq!(i.text(), "caf!");
+        let mut i = TextInput::new("cafe\u{301}");
+        i.delete_back();
+        assert_eq!(i.text(), "caf");
     }
 }
