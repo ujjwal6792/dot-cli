@@ -64,7 +64,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "undo", "log", "show", "revert", "restore", "snapshot", "stash", "branch", "archive",
         ],
     ),
-    ("Maintenance", &["doctor", "upgrade-templates"]),
+    (
+        "Maintenance",
+        &["doctor", "upgrade-templates", "self-update"],
+    ),
     ("Rarely used", &["tui", "completions", "man", "help"]),
 ];
 
@@ -267,6 +270,25 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
         /// Show exactly what would change without adding or applying anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Update dotwarden to the newest release (install.sh installs only)
+    ///
+    /// Reads the published releases, verifies the bundle's checksums and switches
+    /// ~/.local/share/dotwarden/current to it, keeping the version it replaces for
+    /// --rollback. Disabled for source builds and packages.
+    SelfUpdate {
+        /// Only report whether a newer release is available.
+        #[arg(long, conflicts_with = "rollback")]
+        check: bool,
+        /// Include prereleases (-rc versions).
+        #[arg(long, conflicts_with = "rollback")]
+        pre: bool,
+        /// Switch back to the version the last update replaced.
+        #[arg(long)]
+        rollback: bool,
+        /// Show exactly what would change without downloading or switching anything.
         #[arg(long)]
         dry_run: bool,
     },
@@ -1247,7 +1269,8 @@ fn command_path(matches: &clap::ArgMatches) -> String {
 /// Record the command in the activity log, once the repository exists. Reads
 /// and dry-runs are not logged (they write nothing, spec §9), nor are chezmoi's helper calls.
 fn log_activity(command: &str, code: &ExitCode) {
-    if is_read_only(command) || std::env::args_os().any(|a| a == "--dry-run") {
+    let check = command == "self-update" && std::env::args_os().any(|a| a == "--check");
+    if is_read_only(command) || check || std::env::args_os().any(|a| a == "--dry-run") {
         return;
     }
     let env = crate::paths::process_env();
@@ -1327,6 +1350,21 @@ fn report(kind: error::Kind, message: &str, json: bool) -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Some(Command::SelfUpdate {
+        check,
+        pre,
+        rollback,
+        dry_run,
+    }) = cli.command
+    {
+        let flags = crate::self_update::Flags {
+            check,
+            pre,
+            rollback,
+            dry_run,
+        };
+        return crate::self_update::run(&crate::paths::process_env(), flags);
+    }
     let store = Store::from_process()?;
     let json = cmds::json();
     match cli.command.unwrap_or(Command::Tui) {
@@ -1459,6 +1497,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return vault_cmds::helper_secret(&store, &name, &targets);
         }
         Command::HelperFile { id } => return vault_cmds::helper_file(&store, &id),
+        Command::SelfUpdate { .. } => unreachable!("self-update runs without a store"),
         Command::Values { action } => {
             return match action {
                 ValuesCmd::AddSecret {

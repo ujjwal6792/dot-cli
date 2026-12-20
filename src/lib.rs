@@ -50,6 +50,7 @@ pub mod review;
 #[cfg(test)]
 pub mod scripted;
 pub mod secrets;
+pub mod self_update;
 pub mod settings;
 pub mod settings_cmds;
 pub mod share;

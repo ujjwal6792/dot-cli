@@ -396,3 +396,169 @@ fn install_sh_refuses_bad_downloads_and_targets_a_release_does_not_publish() {
     );
     assert!(!installed());
 }
+
+/// A GitHub-shaped releases list entry whose assets are in the release directory `dir`.
+fn index_entry(tag: &str, prerelease: bool, draft: bool, dir: &Path) -> serde_json::Value {
+    let assets: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            serde_json::json!({
+                "name": p.file_name().unwrap().to_str().unwrap(),
+                "browser_download_url": format!("file://{}", p.display()),
+            })
+        })
+        .collect();
+    serde_json::json!({"tag_name": tag, "prerelease": prerelease, "draft": draft, "assets": assets})
+}
+
+#[test]
+fn self_update_is_disabled_for_a_source_build() {
+    let mut t = TestEnv::new();
+    let index = t.root.path().join("missing-index.json");
+    t.set(
+        "DOTWARDEN_RELEASE_INDEX",
+        format!("file://{}", index.display()),
+    );
+    let o = t.dw(&["self-update", "--check"]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("self-update is disabled") && err.contains("not installed by install.sh"),
+        "{err}"
+    );
+    let o = t.dw(&["self-update", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["error"]["code"], 1);
+}
+
+#[test]
+fn self_update_checks_updates_prereleases_rolls_back_and_refuses_a_bad_download() {
+    let mut t = TestEnv::new();
+    let base = t.root.path().canonicalize().unwrap();
+    let archive = bundle(&base.join("out"));
+    let bundle_dir = archive.with_file_name(format!("dotwarden-1.0.0-{}", platform()));
+    let v100 = release(&base.join("v1.0.0"), &[&archive]);
+    let (ok, out) = run_install(
+        "/bin/sh",
+        &install_sh(&v100, "1.0.0", ""),
+        &t.home,
+        &v100,
+        "",
+    );
+    assert!(ok, "{out}");
+
+    let v101 = release(&base.join("v1.0.1"), &[&repack(&bundle_dir, "1.0.1")]);
+    let rc = release(
+        &base.join("v1.1.0-rc.1"),
+        &[&repack(&bundle_dir, "1.1.0-rc.1")],
+    );
+    // 1.2.0's archive does not match its SHA256SUMS.
+    let bad = release(
+        &base.join("v1.2.0"),
+        &[&fake_archive(&base.join("f"), "1.2.0", false)],
+    );
+    let bad_archive = bad.join(format!("dotwarden-1.2.0-{}.tar.gz", platform()));
+    fs::write(&bad_archive, "garbage").unwrap();
+    let index = base.join("index.json");
+    let write_index = |entries: Vec<serde_json::Value>| {
+        fs::write(&index, serde_json::Value::Array(entries).to_string()).unwrap();
+    };
+    write_index(vec![
+        index_entry("v1.1.0-rc.1", true, false, &rc),
+        index_entry("v1.0.1", false, false, &v101),
+        index_entry("v1.0.0", false, false, &v100),
+        index_entry("v9.0.0", false, true, &v101),
+    ]);
+    t.set(
+        "DOTWARDEN_RELEASE_INDEX",
+        format!("file://{}", index.display()),
+    );
+    let dw = t.home.join(".local/bin/dw");
+    let dw = dw.to_str().unwrap();
+    let root = t.home.join(".local/share/dotwarden");
+    let run = |args: &[&str]| {
+        let o = t.run(dw, args);
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}{text}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        text
+    };
+    let json = |args: &[&str]| -> serde_json::Value {
+        let mut a = args.to_vec();
+        a.push("--json");
+        serde_json::from_str(&run(&a)).unwrap()
+    };
+
+    let v = json(&["self-update", "--check"]);
+    assert_eq!(
+        (&v["current"], &v["latest"], &v["update_available"]),
+        (&"1.0.0".into(), &"1.0.1".into(), &true.into()),
+        "{v}"
+    );
+    assert_eq!(
+        json(&["self-update", "--check", "--pre"])["latest"],
+        "1.1.0-rc.1"
+    );
+    assert!(run(&["self-update", "--check"]).contains("1.0.1 is available"));
+
+    let v = json(&["self-update", "--dry-run"]);
+    assert_eq!(
+        (&v["action"], &v["to"], &v["dry_run"]),
+        (&"update".into(), &"1.0.1".into(), &true.into())
+    );
+    assert_eq!(link(&root.join("current")), "releases/1.0.0");
+    assert!(!root.join("releases/1.0.1").exists());
+
+    let out = run(&["self-update"]);
+    assert!(out.contains("Updated dotwarden 1.0.0 -> 1.0.1"), "{out}");
+    assert_eq!(link(&root.join("current")), "releases/1.0.1");
+    assert_eq!(link(&root.join("previous")), "releases/1.0.0");
+    assert!(run(&["self-update"]).contains("is up to date"));
+
+    // A prerelease update keeps only current and previous.
+    let v = json(&["self-update", "--pre"]);
+    assert_eq!(
+        (&v["to"], &v["removed"]),
+        (&"1.1.0-rc.1".into(), &serde_json::json!(["1.0.0"])),
+        "{v}"
+    );
+    assert_eq!(link(&root.join("current")), "releases/1.1.0-rc.1");
+    assert_eq!(link(&root.join("previous")), "releases/1.0.1");
+    let mut left: Vec<_> = fs::read_dir(root.join("releases"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["1.0.1", "1.1.0-rc.1"]);
+
+    let out = run(&["self-update", "--rollback"]);
+    assert!(
+        out.contains("Rolled back dotwarden 1.1.0-rc.1 -> 1.0.1"),
+        "{out}"
+    );
+    assert_eq!(link(&root.join("current")), "releases/1.0.1");
+    assert_eq!(link(&root.join("previous")), "releases/1.1.0-rc.1");
+
+    // A download that does not match the release's checksums changes nothing.
+    write_index(vec![index_entry("v1.2.0", false, false, &bad)]);
+    let o = t.run(dw, &["self-update"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !o.status.success() && err.contains("checksum mismatch"),
+        "{err}"
+    );
+    assert_eq!(link(&root.join("current")), "releases/1.0.1");
+    assert!(!root.join("releases/1.2.0").exists());
+    let stray = fs::read_dir(&root).unwrap().filter(|e| {
+        e.as_ref()
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')
+    });
+    assert_eq!(stray.count(), 0);
+}
