@@ -1,59 +1,59 @@
 # T36 report: a TUI screen or dialog as one module
 
 ## Built
-- `layer.rs`: one stack for help, `x` menu, dialogs, full screens, onboarding
-  and the filter; keys go to the top layer (`act` or `driver`), else to the
-  focused panel. `ui::draw` walks the same stack: the one place for a
-  background (T38). Drawing takes `&App`/`&self`, so it changes nothing.
-- One module per dialog, screen and panel (state, keys, drawing); a new
-  dialog is one module plus one `App::open`. One `TextInput` for all 13
-  fields; `list::step` is the one list cursor.
-- Keys: shared actions declared once (15 consts); `?` lists the editing keys;
-  the sync `y` comes from the table. A key clashes only if it reaches two
-  different names in one live scope (e0d1be3). Settings: one row per name,
-  writes the flat entry (380dbe0). Discard line, `pending show` push preview
-  and Review's discard lines come from `Kind`; CLI bytes unchanged.
+- One layer stack (keys to the top layer, else the focused panel; `ui::draw`
+  walks it, the one place for a T38 background). One module per dialog,
+  screen, panel; one `TextInput` (13 fields); one list cursor; shared actions
+  declared once; kind special cases in `Kind`. A key clashes only if it
+  reaches two names in one live scope (e0d1be3); Settings writes flat (380dbe0).
 
-## Recounted figures
-- 137 names, 63 scopes, 424 rows; Down/Cancel/Submit declared 8/10/20 times
-  (was 15/14/22). 171 TUI tests, 84 pure send-keys/read-screen (brief: 116).
-- Part 6, from 261b365: 2,266+/2,087− raw (4,353), 1,884 moved, 585 real.
-  Part 7, from 13fd8e1: 567+/367− raw (934), 73 moved, 788 real.
+## Review fixes (one commit each)
+- ca5eded: a masked value is never drawn in clear; a cut taking its separator
+  is refused; a masked part is one word for word moves.
+- 320cd9b: a flat name leaves a text-field row on its default when its key is
+  typed (or, 4667888, an editing key) there; the other rows take it.
+- 6d08657: a flat name takes only its first row in a scope (`back` in Files).
+- c48536b: a key write is refused on any new problem, whoever is blamed.
+- e98193d: `Step::Try`: a refused commit, new branch or remote (preview or
+  action) opens its dialog again with the text; a refused value input stays.
+- 2abeb8b: columns, not chars; cursor/Backspace/Delete/bullets by grapheme.
+  `unicode-width` 0.2.2, `unicode-segmentation` 1.13.3: lock versions, offline.
+- 4667888: a bare CR in a paste ends the line; a scoped remap onto an editing
+  key in a text-field scope is refused ("Ctrl-W is an editing key of …").
+- 67ecf77: the walk test checks each label reaches the row offering it; the
+  14 editing keys edit every field; word keys edit a commit end to end.
 
-## Acceptance
-- No-`App` dialog: `a_long_apply_list_gives_way_to_the_keys_and_y_runs_the_apply`;
-  `every_key_a_footer_or_help_offers_is_handled_there`;
-  `a_long_commit_subject_is_edited_in_the_middle_before_it_commits`.
-- Pure TUI tests unchanged except the exception below; other edits: `app.rs`
-  unit helpers, one field in `tests/track.rs`.
-- Keymap golden: d918984 adds only 6 help-only `text · fixed` rows; bcc00ec
-  drops the 18 `!` clash lines, and each of those 17 names' `→` line gains
-  only the row the old rule dropped (`global.<name>`; `back`: 2 `files.back`).
-- Suite at 380dbe0: 753 passed, 0 failed, 52 binaries; fmt, clippy clean;
-  no flake. Hand breaks all caught (latest: clash rule, flat write, scoped
-  flag). e0d1be3 alone fails only the keymap golden test, fixed by bcc00ec.
+## Figures
+- Part 6, from 261b365: 4,353 raw, 1,884 moved, 585 real. Part 7, from
+  13fd8e1: 1,128+/487− raw (1,615), 90 moved, 1,435 real; of it the review
+  fixes, from dbf22b7: 587+/146− raw (733), 23 moved, 687 real.
+- Suite at 67ecf77: 763 passed, 0 failed, 52 binaries; fmt, clippy clean; no
+  flake. Each fix's hand break was caught (2 for fault 7, 2 for fault 9).
 
-## TUI messages and behaviour changed
-- Cursor inside text (and passphrase), long lines scroll, word/line keys,
-  Review walks rows in drawn order, Esc returns to the screen below.
-- Settings: rows are named `track`, not `Files: track`; detail `[keys] NAME
-  reaches N: Scope (keys), …`; capture "Press the new key for NAME, on every
-  row it reaches."; reset says "is back to its built-in keys"; a doubled
-  "; nothing was changed" is gone. New help group: "Typing in a text field".
-- Scoped entries (chose "say it still wins"): a hand-written `[keys.files]
-  track` is read as before; its row and the save message say it still wins.
-- CLI: `dw settings set keys.push X` (and the 16 other shared names) is now
-  accepted, not refused. No CLI text golden or `tests/approvals.rs` changed.
-- Backspace help "Delete the character before the cursor" (7782724): golden
-  diff is that string only, 12 `"help"` lines in `one_machine.json` (same
-  shape) and 12 cells in `keymap.text`.
+## Goldens
+- `keymap.text`: d918984 +6 `text · fixed` rows; bcc00ec drops the 18 `!`
+  lines, 17 `→` lines gain the dropped row; ada8aae: `back →` loses its 2
+  later `files.back`. The 11 text-field rows do not move: the golden binds
+  F12, never typed. Backspace help string (7782724): 12 cells here, 12
+  `"help"` lines in `one_machine.json`. No CLI text golden or
+  `tests/approvals.rs` changed.
 
-## Send-keys test exception (flat name only)
-- `tests/tui_dialogs.rs:173` filter `keys.track`. `tests/tui_settings_screen.rs`:
-  86/89/92 filter, label, `Files (Space)`; 235–237 `remap_track`; 249/252–261
-  flat file, `N` (`n` is create in Branches), N opens Files (`t` moved too);
-  280/286 reset message; 302 filter; 549–575 my own also-reaches test became
-  the two new tests (shared-name edit; scoped entry still wins).
-## Gap
-- A flat name on several rows of one scope (`back`: 3 in Files) gives them one
-  key and the first row answers: one name, so no clash by the rule.
+## Changes people see
+- CLI: `dw settings set keys.push X` (and 16 other shared names) refused →
+  accepted. Newly refused: a write causing another entry's problem (c48536b);
+  a scoped editing key in a text-field scope.
+- Settings: rows named `track`; `[keys] NAME reaches N: Scope (keys), …`;
+  a hand-written scoped entry is read and "still wins" (row, save message).
+- Test exception (flat name): `tests/tui_dialogs.rs:173`;
+  `tests/tui_settings_screen.rs` 86/89/92, 235–237, 249/252–261, 280/286,
+  302, 549–575 (became the shared-name and scoped-wins tests).
+
+## Decisions to confirm
+- A flat name on a fixed editing key leaves text-field rows on default, as
+  for typed keys (fault 2 rule, extended). Esc on a git preview still drops
+  the typed dialog.
+
+## Gaps
+- Up/Down do not move between lines in the commit box.
+- The no-`App` dialog test re-implements dispatch.
+- A Values save the operation refuses (not the local check) loses its text.
