@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::error::refuse;
+use crate::error::{DwError, Kind, refuse};
 use crate::paths::Env;
 
 pub const RELEASE_INDEX_ENV: &str = "DOTWARDEN_RELEASE_INDEX";
@@ -58,13 +58,20 @@ pub struct Version {
 impl Version {
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.strip_prefix('v').unwrap_or(s);
-        let (core, pre) = match s.split_once('-') {
+        let (core, pre): (&str, Vec<String>) = match s.split_once('-') {
             Some((c, p)) => (c, p.split('.').map(str::to_string).collect()),
             None => (s, Vec::new()),
         };
+        // Identifiers are `[0-9A-Za-z-]+`, so a version is always a plain directory name.
+        let ident =
+            |i: &str| !i.is_empty() && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        if !pre.iter().all(|i| ident(i)) {
+            return None;
+        }
         let nums: Vec<u64> = core
             .split('.')
-            .map(|n| n.parse().ok())
+            .map(|n| digits(n).then(|| n.parse().ok()).flatten())
             .collect::<Option<_>>()?;
         let core: [u64; 3] = nums.try_into().ok()?;
         Some(Self {
@@ -208,12 +215,13 @@ fn archive_name(v: &Version, platform: &str) -> String {
     format!("dotwarden-{v}-{platform}.tar.gz")
 }
 
-fn curl(url: &str, to: &Path) -> Result<()> {
+/// Downloads `url` to `to`: only over https unless the releases list is overridden.
+fn curl(url: &str, to: &Path, local: bool) -> Result<()> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
-            "=https,file",
+            if local { "=https,file" } else { "=https" },
             "-H",
             "Accept: application/vnd.github+json",
         ])
@@ -247,10 +255,13 @@ fn listed_sum(manifest: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Check every file a bundle's own `SHA256SUMS` lists.
+/// Check every file a bundle's own `SHA256SUMS` lists, which must include the binary.
 fn verify_bundle(dir: &Path) -> Result<()> {
     let manifest = fs::read_to_string(dir.join("SHA256SUMS"))
         .with_context(|| format!("{} has no SHA256SUMS", dir.display()))?;
+    if listed_sum(&manifest, "bin/dotwarden").is_none() {
+        bail!("{}/SHA256SUMS does not list bin/dotwarden", dir.display());
+    }
     for line in manifest.lines() {
         let Some((sum, file)) = line.split_once("  ") else {
             bail!("malformed line in {}/SHA256SUMS", dir.display());
@@ -278,11 +289,16 @@ fn point(root: &Path, name: &str, v: &Version) -> Result<()> {
     Ok(())
 }
 
-/// Release directories other than `keep`.
+/// Release directories other than `keep`; anything not named as a version stays.
 fn others(root: &Path, keep: &[&Version]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for e in fs::read_dir(root.join("releases"))? {
-        let name = e?.file_name().to_string_lossy().into_owned();
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let versioned = Version::parse(&name).is_some_and(|v| v.text == name);
+        if !versioned || !e.file_type()?.is_dir() {
+            continue;
+        }
         if !keep.iter().any(|v| v.to_string() == name) {
             out.push(name);
         }
@@ -316,6 +332,13 @@ pub fn run(env: &Env, flags: Flags) -> Result<ExitCode> {
     let install = install_root(env)
         .and_then(|root| locate(&root, &exe))
         .ok_or_else(|| disabled(&exe))?;
+    if !(flags.check || flags.dry_run) && crate::agent::name(env).is_some() {
+        return Err(DwError::new(
+            Kind::NeedsApproval,
+            "needs a human: an agent cannot replace dotwarden (--check and --dry-run only look)",
+        )
+        .into());
+    }
     let outcome = if flags.rollback {
         rollback(&install, flags.dry_run)?
     } else {
@@ -355,15 +378,17 @@ fn rollback(install: &Install, dry_run: bool) -> Result<Outcome> {
 
 fn update(env: &Env, install: &Install, flags: Flags) -> Result<Outcome> {
     let root = &install.root;
+    sweep(root);
     let work = tempfile::Builder::new()
         .prefix(".self-update-")
         .tempdir_in(root)?;
-    let index_url = env
+    let custom = env
         .get(std::ffi::OsStr::new(RELEASE_INDEX_ENV))
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| RELEASE_INDEX.to_string());
+        .map(|s| s.to_string_lossy().into_owned());
+    let local = custom.is_some();
+    let index_url = custom.unwrap_or_else(|| RELEASE_INDEX.to_string());
     let index_path = work.path().join("index.json");
-    curl(&index_url, &index_path)?;
+    curl(&index_url, &index_path, local)?;
     let index: serde_json::Value = serde_json::from_slice(&fs::read(&index_path)?)
         .with_context(|| format!("{index_url} is not a releases list"))?;
     let latest = newest(&index, platform(), flags.pre);
@@ -399,11 +424,11 @@ fn update(env: &Env, install: &Install, flags: Flags) -> Result<Outcome> {
 
     let name = archive_name(v, platform());
     let sums = work.path().join("SHA256SUMS");
-    curl(&release.sums_url, &sums)?;
+    curl(&release.sums_url, &sums, local)?;
     let want = listed_sum(&fs::read_to_string(&sums)?, &name)
         .ok_or_else(|| refuse(format!("the release's SHA256SUMS does not list {name}")))?;
     let archive = work.path().join(&name);
-    curl(&release.archive_url, &archive)?;
+    curl(&release.archive_url, &archive, local)?;
     let got = sha256_hex(&archive)?;
     if got != want {
         return Err(refuse(format!(
@@ -432,10 +457,28 @@ fn update(env: &Env, install: &Install, flags: Flags) -> Result<Outcome> {
     }
     point(root, "previous", &install.current)?;
     point(root, "current", v)?;
-    for old in &outcome.removed {
-        fs::remove_dir_all(root.join("releases").join(old))?;
-    }
+    // `current` has switched: a release that cannot be removed only warns.
+    outcome.removed.retain(|old| {
+        let dir = root.join("releases").join(old);
+        let gone = fs::remove_dir_all(&dir);
+        if let Err(e) = &gone {
+            eprintln!("warning: cannot remove {}: {e}", dir.display());
+        }
+        gone.is_ok()
+    });
     Ok(outcome)
+}
+
+/// Removes the work directories of earlier self-updates that were interrupted.
+fn sweep(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with(".self-update-") {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 fn human(o: &Outcome) -> String {
@@ -529,6 +572,16 @@ mod tests {
         }
         assert_eq!(v("v1.2.3").to_string(), "1.2.3");
         assert!(Version::parse("1.2").is_none() && Version::parse("x.1.2").is_none());
+        for bad in [
+            "1.0.0-rc/1",
+            "1.0.0-rc..1",
+            "1.0.0-",
+            "1.0.0-rc.1+b",
+            "+1.0.0",
+            "1.0.0-../x",
+        ] {
+            assert!(Version::parse(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

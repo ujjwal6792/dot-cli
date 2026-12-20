@@ -544,6 +544,25 @@ fn self_update_checks_updates_prereleases_rolls_back_and_refuses_a_bad_download(
     );
     assert!(run(&["self-update", "--check"]).contains("1.0.1 is available"));
 
+    // An agent may look but not update.
+    let agent = |args: &[&str]| {
+        Command::new(dw)
+            .args(args)
+            .env_clear()
+            .envs(&t.env)
+            .env("DOTWARDEN_AGENT", "claude")
+            .output()
+            .unwrap()
+    };
+    assert!(agent(&["self-update", "--check"]).status.success());
+    assert!(agent(&["self-update", "--dry-run"]).status.success());
+    let o = agent(&["self-update", "--json"]);
+    assert_eq!(o.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["error"]["kind"], "needs_approval", "{v}");
+    assert_eq!(agent(&["self-update", "--rollback"]).status.code(), Some(3));
+    assert_eq!(link(&root.join("current")), "releases/1.0.0");
+
     let v = json(&["self-update", "--dry-run"]);
     assert_eq!(
         (&v["action"], &v["to"], &v["dry_run"]),
@@ -552,13 +571,20 @@ fn self_update_checks_updates_prereleases_rolls_back_and_refuses_a_bad_download(
     assert_eq!(link(&root.join("current")), "releases/1.0.0");
     assert!(!root.join("releases/1.0.1").exists());
 
+    // An interrupted update's work directory is swept.
+    fs::create_dir_all(root.join(".self-update-stale/x")).unwrap();
     let out = run(&["self-update"]);
     assert!(out.contains("Updated dotwarden 1.0.0 -> 1.0.1"), "{out}");
+    assert!(!root.join(".self-update-stale").exists());
     assert_eq!(link(&root.join("current")), "releases/1.0.1");
     assert_eq!(link(&root.join("previous")), "releases/1.0.0");
     assert!(run(&["self-update"]).contains("is up to date"));
 
-    // A prerelease update keeps only current and previous.
+    // A prerelease update keeps only current and previous of the releases;
+    // what is not named as a version is not its to remove.
+    for d in ["notes", ".tmp.abc123"] {
+        fs::create_dir_all(root.join("releases").join(d)).unwrap();
+    }
     let v = json(&["self-update", "--pre"]);
     assert_eq!(
         (&v["to"], &v["removed"]),
@@ -572,7 +598,7 @@ fn self_update_checks_updates_prereleases_rolls_back_and_refuses_a_bad_download(
         .map(|e| e.unwrap().file_name())
         .collect();
     left.sort();
-    assert_eq!(left, ["1.0.1", "1.1.0-rc.1"]);
+    assert_eq!(left, [".tmp.abc123", "1.0.1", "1.1.0-rc.1", "notes"]);
 
     let out = run(&["self-update", "--rollback"]);
     assert!(

@@ -808,6 +808,7 @@ need the vault; `u` unlocks and makes the plan again.
   vault itself refuses unlock and secret storage to an agent, and an agent's
   conflict text picked by hand in the TUI is refused: it is file content that
   may hold a secret, which a pending item never holds.
+- `dw self-update` refuses an agent (exit 3) except with `--check` or `--dry-run`.
 - This is a guard against agent mistakes, not a security boundary against a
   hostile process running as the same user.
 - Agent identity: `DOTWARDEN_AGENT=<name>` (and known agent environments) label the
