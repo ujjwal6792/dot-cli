@@ -25,7 +25,6 @@ use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::conflicts::Pick;
 use crate::hide::HideRules;
-use crate::kinds;
 use crate::pending::{self, Item, List};
 use crate::review::ItemResult;
 use crate::source::{self, Tracked};
@@ -4030,70 +4029,50 @@ fn render_diff(
     }
 }
 
-/// The most files a folder may hold to be tracked at once from the TUI; a
-/// larger one stays in the pending list, where the review lists its files.
-const AT_ONCE_FILES: usize = 100;
-
-/// A human's items are applied as soon as they are added, like a stage in
-/// lazygit, and `z` takes them back (spec §8). An agent's items, and a
-/// folder of more than [`AT_ONCE_FILES`] files, stay pending. `None` when
-/// nothing was applied.
-fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionReport>> {
-    if changes::agent(store).is_some() {
+/// Apply at once what was just added to the pending list, by the rule (see
+/// [`items::at_once`]); `None` when nothing was applied or left.
+///
+/// [`items::at_once`]: crate::operation::items::at_once
+fn apply_at_once(store: &Store, added: Vec<Item>) -> anyhow::Result<Option<ActionReport>> {
+    use crate::operation::{What, items};
+    let outcome = items::at_once(store, added)?;
+    if let What::Ran(items::Done::Applied { results, left, .. }) = &outcome.what
+        && results.is_empty()
+        && left.is_empty()
+    {
         return Ok(None);
     }
-    let big = |i: &Item| matches!(&i.request, pending::Request::Track(kinds::Track { files, .. }) if files.len() > AT_ONCE_FILES);
-    let ids: Vec<u64> = items
-        .iter()
-        .filter(|i| !big(i) && !i.request.needs_approval())
-        .filter_map(|i| i.id)
-        .collect();
-    let left: Vec<&Item> = items.iter().filter(|i| big(i)).collect();
-    if ids.is_empty() {
-        return Ok(left.first().map(|i| {
-            report(format!(
-                "{} is large: left in Pending, W reviews it",
-                i.summary
-            ))
-        }));
-    }
-    let results = crate::review::apply_pending(store, Some(&ids))?;
-    let applied: Vec<&ItemResult> = results
-        .iter()
-        .filter(|r| r.status == crate::review::Outcome::Applied)
-        .collect();
-    let mut message = match applied.as_slice() {
-        [] => "Nothing applied".to_string(),
-        [one] => format!("{}: done · z undoes", one.summary),
-        many => format!("{} items done · z undoes", many.len()),
-    };
-    if let Some(n) = applied.iter().find_map(|r| r.message.as_deref()) {
-        message.push_str(&format!("; {n}"));
-    }
-    if let Some(i) = left.first() {
-        message.push_str(&format!("; {} left in Pending (large)", i.summary));
-    }
-    let all = applied.len() == results.len();
-    Ok(Some(ActionReport {
-        results: (!all).then_some(results),
-        ..report(message)
-    }))
+    items_said(outcome).map(Some)
 }
 
-/// Add one planned item to the pending list, as `dw … ` without `--apply`
-/// does, then apply it at once when a human asked (see [`apply_at_once`]).
+/// Add one planned item to the pending list, then apply it at once by the
+/// rule (see [`apply_at_once`]).
 fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
-    let lock = store.lock()?;
-    crate::guard::recheck(store, &lock, std::slice::from_ref(&item))?;
-    let ctx = crate::plan::Ctx::load(store)?;
-    let check = crate::guard::stale_checker(store, &ctx);
-    let mut added = pending::add(store, &lock, vec![item], &check)?;
-    drop(lock);
-    let item = added.remove(0).item;
-    if let Some(r) = apply_at_once(store, std::slice::from_ref(&item))? {
-        return Ok(r);
+    use crate::operation::items;
+    items_said(items::run(store, vec![item], items::Mode::AtOnce, false)?)
+}
+
+/// What items did, as the report of an action: when not every item applied,
+/// the results open in a dialog.
+fn items_said(
+    outcome: crate::operation::Outcome<crate::operation::items::Done>,
+) -> anyhow::Result<ActionReport> {
+    use crate::operation::{What, items};
+    let lines = items::lines(&outcome);
+    let exit = outcome.exit();
+    if let What::Ran(items::Done::Applied { results, .. }) = outcome.what
+        && results
+            .iter()
+            .any(|r| r.status != crate::review::Outcome::Applied)
+    {
+        return Ok(ActionReport {
+            results: Some(results),
+            advice: outcome.advice,
+            touched: Some(outcome.touched),
+            ..report(lines.join("; "))
+        });
     }
-    Ok(report(format!("Added {}: {}", item.label(), item.summary)))
+    said(lines, &outcome.advice, outcome.touched, exit)
 }
 
 /// What an operation said, as the report of an action: an exit other than
@@ -4134,17 +4113,6 @@ fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
             "resolving a conflict",
             "`dw resolve PATH` asks a human to approve it",
         ),
-        ActionReq::Apply(ids) => {
-            let list = pending::load(store).ok()?;
-            let item = ids
-                .iter()
-                .filter_map(|id| list.get(*id))
-                .find(|i| i.request.needs_approval())?;
-            return Some(format!(
-                "applying {} needs a human's approval; ask the human to run `dw approve`",
-                item.summary
-            ));
-        }
         _ => return None,
     };
     Some(format!("{what} is for humans; agents cannot do it: {way}"))
@@ -4300,7 +4268,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             Ok(r)
         }
         ActionReq::Toggle(paths) => {
-            let requester = "human";
+            let requester = &pending::requester(store);
             let mut messages = Vec::new();
             let (mut tracks, mut untracks, mut dropped) = (0, 0, 0);
             let mut refused = Vec::new();
@@ -4362,9 +4330,17 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 _ => parts.join(", "),
             };
             let mut results = None;
-            if let Some(r) = apply_at_once(store, &added)? {
+            let mut advice = Vec::new();
+            let mut touched = crate::operation::Touched {
+                tracked: true,
+                pending: true,
+                ..crate::operation::Touched::NONE
+            };
+            if let Some(r) = apply_at_once(store, added)? {
                 message = r.message;
                 results = r.results;
+                advice = r.advice;
+                touched = r.touched.unwrap_or(crate::operation::Touched::ALL);
                 if !refused.is_empty() {
                     message.push_str(&format!(", {} refused", refused.len()));
                 }
@@ -4387,8 +4363,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail,
                 refused,
                 sync_plan: None,
-                advice: Vec::new(),
-                touched: None,
+                advice,
+                touched: Some(touched),
             })
         }
         ActionReq::Hide(path, is_dir) => {
@@ -4397,8 +4373,8 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 &path.to_string_lossy(),
                 &store.dirs.home,
             )?;
-            let t = crate::toggle::toggle_hide(store, &hp, is_dir, "human")?;
-            if let Some(r) = apply_at_once(store, t.added.as_slice())? {
+            let t = crate::toggle::toggle_hide(store, &hp, is_dir, &pending::requester(store))?;
+            if let Some(r) = apply_at_once(store, t.added.into_iter().collect())? {
                 return Ok(r);
             }
             Ok(ActionReport {
@@ -4411,24 +4387,21 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 refused: Vec::new(),
                 sync_plan: None,
                 advice: Vec::new(),
-                touched: None,
+                touched: Some(crate::operation::Touched {
+                    hide: true,
+                    tracked: true,
+                    pending: true,
+                    ..crate::operation::Touched::NONE
+                }),
             })
         }
         ActionReq::Drop(id) => {
-            let lock = store.lock()?;
-            let gone = pending::drop_items(store, &lock, &[id])?;
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message: format!("Dropped {}: {}", gone[0].label(), gone[0].summary),
-                results: None,
-                amend_message: None,
-                detail: None,
-                refused: Vec::new(),
-                sync_plan: None,
-                advice: Vec::new(),
-                touched: None,
-            })
+            use crate::operation::{What, items};
+            let outcome = items::drop_items(store, &[id])?;
+            let What::Ran(gone) = &outcome.what else {
+                unreachable!("dropping needs no human")
+            };
+            said(items::dropped_lines(gone), &[], outcome.touched, 0)
         }
         ActionReq::Stage(sel) => {
             let d = changes::stage(store, sel.as_deref(), false)?;
@@ -4631,13 +4604,21 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 )?);
             }
             let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::machines::plan_assign(store, &ctx, &homes, &edits, false, "human")?;
+            let item = crate::machines::plan_assign(
+                store,
+                &ctx,
+                &homes,
+                &edits,
+                false,
+                &pending::requester(store),
+            )?;
             add_item(store, item)
         }
         ActionReq::Variant(path, target) => {
             let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
             let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::variants::plan_add(store, &ctx, &hp, &target, "human")?;
+            let item =
+                crate::variants::plan_add(store, &ctx, &hp, &target, &pending::requester(store))?;
             add_item(store, item)
         }
         ActionReq::VariantRemove(path, target) => {
@@ -4645,14 +4626,26 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let ctx = crate::plan::Ctx::load(store)?;
             add_item(
                 store,
-                crate::variants::plan_remove(store, &ctx, &hp, &target, "human")?,
+                crate::variants::plan_remove(
+                    store,
+                    &ctx,
+                    &hp,
+                    &target,
+                    &pending::requester(store),
+                )?,
             )
         }
         ActionReq::Unset { name, target } => {
             let ctx = crate::plan::Ctx::load(store)?;
             add_item(
                 store,
-                crate::values::plan_unset(store, &ctx, &name, target.as_deref(), "human")?,
+                crate::values::plan_unset(
+                    store,
+                    &ctx,
+                    &name,
+                    target.as_deref(),
+                    &pending::requester(store),
+                )?,
             )
         }
         ActionReq::Wire {
@@ -4670,7 +4663,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     &hp,
                     &name,
                     literal.as_deref(),
-                    "human",
+                    &pending::requester(store),
                 )?,
             )
         }
@@ -4683,14 +4676,20 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             value,
         } => {
             let ctx = crate::plan::Ctx::load(store)?;
-            let item =
-                crate::values::plan_set(store, &ctx, &name, target.as_deref(), &value, "human")?;
+            let item = crate::values::plan_set(
+                store,
+                &ctx,
+                &name,
+                target.as_deref(),
+                &value,
+                &pending::requester(store),
+            )?;
             add_item(store, item)
         }
         ActionReq::Encrypt(path) => {
             let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
             let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::encfile::plan(store, &ctx, &hp, "human")?;
+            let item = crate::encfile::plan(store, &ctx, &hp, &pending::requester(store))?;
             add_item(store, item)
         }
         ActionReq::SecretSet {
@@ -4711,23 +4710,17 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             crate::vault::session::end(store)?;
             Ok(report("Vault locked".into()))
         }
+        // The human's yes in the review; the results open in a dialog.
         ActionReq::Apply(ids) => {
-            let results = crate::review::apply_pending(store, Some(&ids))?;
-            let applied = results
-                .iter()
-                .filter(|r| r.status == crate::review::Outcome::Applied)
-                .count();
+            use crate::operation::{What, items};
+            let outcome = items::apply_pending(store, Some(&ids), true)?;
+            let results = match &outcome.what {
+                What::Ran(items::Done::Applied { results, .. }) => Some(results.clone()),
+                What::Ran(items::Done::Added(_)) | What::Pending { .. } => None,
+            };
             Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message: format!("Applied {applied} of {} item(s)", results.len()),
-                results: Some(results),
-                amend_message: None,
-                detail: None,
-                refused: Vec::new(),
-                sync_plan: None,
-                advice: Vec::new(),
-                touched: None,
+                results,
+                ..items_said(outcome)?
             })
         }
     }
@@ -5147,7 +5140,7 @@ mod tests {
             }),
             Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
                 id: None,
-                request: crate::pending::Request::SettingSet(kinds::SettingSet {
+                request: crate::pending::Request::SettingSet(crate::kinds::SettingSet {
                     key: "default_branch=main".into(),
                     name: "default_branch".into(),
                     value: Some("main".into()),

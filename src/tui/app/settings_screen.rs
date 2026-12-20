@@ -229,9 +229,14 @@ impl App {
             let store = Arc::clone(&self.store);
             self.jobs.spawn(KEY_SETTING_PLAN, move |_| {
                 Payload::SettingPlan(
-                    settings::plan(&store, d, value.as_deref(), "human")
-                        .map(Box::new)
-                        .map_err(|e| format!("{e:#}")),
+                    settings::plan(
+                        &store,
+                        d,
+                        value.as_deref(),
+                        &crate::pending::requester(&store),
+                    )
+                    .map(Box::new)
+                    .map_err(|e| format!("{e:#}")),
                 )
             });
             return;

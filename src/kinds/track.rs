@@ -34,6 +34,16 @@ impl Kind for Track {
         Human::Nothing
     }
 
+    fn touches(&self) -> crate::operation::Touched {
+        crate::operation::Touched {
+            changes: true,
+            tracked: true,
+            status: true,
+            pending: true,
+            ..crate::operation::Touched::NONE
+        }
+    }
+
     fn words(&self) -> Words {
         Words {
             one: "file",

@@ -432,9 +432,12 @@ mod tests {
             out.extend(items::lines(&ran(items::Done::Applied {
                 results,
                 fresh: vec!["Discard local changes to ~/.a".into()],
+                left: added.iter().map(|a| a.item.clone()).collect(),
             })));
         }
         out.extend(items::lines(&ran(items::Done::Added(added.to_vec()))));
+        let items: Vec<Item> = added.iter().map(|a| a.item.clone()).collect();
+        out.extend(items::dropped_lines(&items));
         out
     }
 

@@ -19,3 +19,11 @@
   "Applied N file(s), snapshot X; replaced …: undo with `dw snapshot restore`"
   → one sentence each for applied, replaced, conflicts, vault-locked, failed,
   with advice ("Enter in Changes · Conflicts resolves", "u in Values unlocks").
+- Part 5 (track family, pending list): an agent's Space/`a`/`i`/values/assign
+  edits apply at once like a human's (were "Added #N: …"); "X: done · z undoes;
+  note" → "X: note · z undoes"; "2 items done · z undoes, 1 refused" → "2 items
+  done, 1 refused · z undoes"; "X is large: left in Pending, W reviews it" →
+  "#N Track ~/x left pending: more than 100 files · W reviews it"; review apply
+  "Applied N of M item(s)" → the items' own lines (results dialog kept); an
+  agent applying an item that needs a human → "already waiting for a human: #N
+  …" (was a refusal); "Dropped #N: X (requested by …)" → "Dropped #N: X".

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::approve;
 use crate::changes::{self, CommitOpts};
-use crate::error::{self, DwError, Kind};
+use crate::error::{DwError, Kind};
 use crate::pending::{self, Item};
 use crate::plan::Ctx;
 use crate::remote;
@@ -234,6 +234,8 @@ struct Extras<'a> {
     verbose: bool,
     /// After staging, name the next step toward a backup (track, import).
     toward_backup: bool,
+    /// A human saw the items and said yes.
+    agreed: bool,
 }
 
 fn submit_with(
@@ -250,6 +252,7 @@ fn submit_with(
         brief,
         verbose,
         toward_backup,
+        agreed,
     } = extras;
     let skipped_out = |skipped: &[crate::requests::Skipped]| print_skipped(store, skipped, verbose);
     let print_json = |v: serde_json::Value| print_json_with(v, extra);
@@ -286,8 +289,20 @@ fn submit_with(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    if apply {
-        let results = crate::review::apply_now(store, &items)?;
+    use crate::operation::{What, items};
+    let mode = if apply {
+        items::Mode::Apply
+    } else {
+        items::Mode::Queue
+    };
+    let outcome = items::run(store, items, mode, agreed)?;
+    let done = match outcome.what {
+        What::Pending { added, why } => {
+            return print_pending(store, &added, &outcome.advice, why.as_deref(), json);
+        }
+        What::Ran(done) => done,
+    };
+    if let items::Done::Applied { results, .. } = done {
         let staged = results
             .iter()
             .any(|r| r.status == Outcome::Applied && !r.staged.is_empty());
@@ -328,13 +343,9 @@ fn submit_with(
         }
         return Ok(results_exit(&results));
     }
-    // Planning ran without the lock; under it the items must still be fresh.
-    let lock = store.lock()?;
-    crate::guard::recheck(store, &lock, &items)?;
-    let ctx = Ctx::load(store)?;
-    let stale = crate::guard::stale_checker(store, &ctx);
-    let added = pending::add(store, &lock, items, &stale)?;
-    drop(lock);
+    let items::Done::Added(added) = done else {
+        unreachable!("queued items are added")
+    };
     let own: Vec<u64> = added
         .iter()
         .filter(|a| !a.item.request.needs_approval())
@@ -521,6 +532,7 @@ pub fn import_cmd(
             brief,
             verbose,
             toward_backup: true,
+            agreed: false,
         },
         apply,
         dry_run,
@@ -654,7 +666,6 @@ pub fn pending_drop(
     if ids.is_empty() && !all {
         return Err(no_ids("drop", store));
     }
-    let lock = if dry_run { None } else { Some(store.lock()?) };
     let ids: Vec<u64> = if all {
         pending::load(store)?
             .items
@@ -670,7 +681,12 @@ pub fn pending_drop(
             .map(|i| list.get(*i).cloned().ok_or_else(|| pending::not_found(*i)))
             .collect::<Result<Vec<_>>>()?
     } else {
-        pending::drop_items(store, lock.as_ref().expect("held unless dry-run"), &ids)?
+        let crate::operation::What::Ran(gone) =
+            crate::operation::items::drop_items(store, &ids)?.what
+        else {
+            unreachable!("dropping needs no human")
+        };
+        gone
     };
     if json {
         print_json(&json!({"dry_run": dry_run, "dropped": gone}))?;
@@ -748,13 +764,19 @@ pub fn pending_apply(
             ExitCode::SUCCESS
         });
     }
-    let results = crate::review::apply_pending(store, if all { None } else { Some(ids) })?;
-    if json {
-        print_json(&json!({"dry_run": false, "applied": results}))?;
-    } else {
-        print_results(&results);
+    // Past the gate, what needs a human was agreed to.
+    let ids = if all { None } else { Some(ids) };
+    let outcome = crate::operation::items::apply_pending(store, ids, true)?;
+    print_items(store, &outcome, json)
+}
+
+/// Apply pending item `id`; `agreed`: the human said yes to it.
+fn approved(store: &Store, id: u64, agreed: bool) -> Result<Vec<ItemResult>> {
+    use crate::operation::{What, items};
+    match items::apply_pending(store, Some(&[id]), agreed)?.what {
+        What::Ran(items::Done::Applied { results, .. }) => Ok(results),
+        What::Ran(items::Done::Added(_)) | What::Pending { .. } => Ok(Vec::new()),
     }
-    Ok(results_exit(&results))
 }
 
 /// `dw approve [ID...]` (spec §8): in a terminal, each item with a preview made
@@ -852,7 +874,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
     for (n, item) in chosen.iter().enumerate() {
         let id = item.id.unwrap_or_default();
         if !item.request.needs_approval() {
-            let r = crate::review::apply_pending(store, Some(&[id]))?;
+            let r = approved(store, id, false)?;
             print_results(&r);
             results.extend(r);
             continue;
@@ -876,7 +898,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
         }
         match approve::ask(&p.question, p.default_yes, chosen.len() > 1)? {
             Answer::Yes => {
-                let r = crate::review::apply_pending(store, Some(&[id]))?;
+                let r = approved(store, id, true)?;
                 // The header above named the item and its requester (R2).
                 match r.as_slice() {
                     [one] if one.status == Outcome::Applied => println!(
@@ -1717,33 +1739,6 @@ pub fn snapshot_restore(
 }
 
 // ---- remotes, fetch, pull, apply, push ------------------------------------
-
-/// Dry run, or the approval gate (agents and non-terminals go to the pending
-/// list, exit 3), then `run`. `run` may itself ask for approval (exit 3).
-fn gated(
-    store: &Store,
-    item: Item,
-    yes: bool,
-    dry_run: bool,
-    json: bool,
-    run: impl FnOnce() -> Result<ExitCode>,
-) -> Result<ExitCode> {
-    if dry_run {
-        return submit(store, vec![item], false, true, json);
-    }
-    if let Err(e) = approval_gate(store, &[&item], yes, json) {
-        return match error::classify(&e).0 {
-            Kind::NeedsApproval => request_approval(store, vec![item], None, json),
-            _ => Err(e),
-        };
-    }
-    match run() {
-        Err(e) if error::classify(&e).0 == Kind::NeedsApproval => {
-            request_approval(store, vec![item], Some(error::classify(&e).1), json)
-        }
-        other => other,
-    }
-}
 
 pub fn remote_add(
     store: &Store,
@@ -2729,13 +2724,12 @@ pub fn values_remove(
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::values::plan_remove(store, &ctx, name, force, &pending::requester(store))?;
-    if apply && !dry_run && item.request.needs_approval() {
-        let again = item.clone();
-        return gated(store, item, false, false, json, || {
-            submit(store, vec![again], true, false, json)
-        });
-    }
-    submit(store, vec![item], apply, dry_run, json)
+    let agreed = apply && !dry_run && agreed(store, std::slice::from_ref(&item), false, json)?;
+    let extras = Extras {
+        agreed,
+        ..Extras::default()
+    };
+    submit_with(store, vec![item], &[], extras, apply, dry_run, json)
 }
 
 pub fn values_wire(
@@ -2883,16 +2877,17 @@ pub fn machine_retire(
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::machines::plan_retire(store, &ctx, name, &pending::requester(store))?;
-    let run_item = item.clone();
-    gated(store, item, yes, dry_run, json, || {
-        let results = crate::review::apply_now(store, &[run_item])?;
-        if json {
-            print_json(&json!({"dry_run": false, "applied": results}))?;
-        } else {
-            print_results(&results);
-        }
-        Ok(results_exit(&results))
-    })
+    if dry_run {
+        return submit(store, vec![item], false, true, json);
+    }
+    let agreed = agreed(store, std::slice::from_ref(&item), yes, json)?;
+    let outcome = crate::operation::items::run(
+        store,
+        vec![item],
+        crate::operation::items::Mode::Apply,
+        agreed,
+    )?;
+    print_items(store, &outcome, json)
 }
 
 pub fn machine_preview(store: &Store, name: &str, diff: bool, json: bool) -> Result<ExitCode> {

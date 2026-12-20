@@ -249,5 +249,50 @@ fn applying_an_item_that_needs_a_human_is_refused_and_it_stays_pending() {
     assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
     let screen = tui.screen();
     let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("needs a human's approval"), "{screen}");
+    assert!(
+        flat.contains("already waiting for a human: #1 Push main to origin"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn an_agents_space_tracks_at_once_as_dw_track_apply_does() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    write(&t, ".zshrc", "export A=1\n");
+    let mut tui = open(t);
+    tui.press('t');
+    tui.select(".zshrc");
+    tui.press(' ');
+    assert!(tui.app.tracked.files.contains_key(".zshrc"));
+    let list = tui.t.dw_json(&["pending", "list"]);
+    assert!(list["items"].as_array().unwrap().is_empty(), "{list}");
+    assert!(
+        tui.screen().contains("Track ~/.zshrc: done · z undoes"),
+        "{}",
+        tui.screen()
+    );
+}
+
+#[test]
+fn a_folder_of_more_than_a_hundred_files_stays_pending() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    fs::create_dir_all(t.home.join("big")).unwrap();
+    for i in 0..101 {
+        write(&t, &format!("big/f{i}"), "x\n");
+    }
+    let mut tui = open(t);
+    tui.press('t');
+    tui.select("big");
+    tui.press(' ');
+    assert!(!tui.app.tracked.files.keys().any(|f| f.starts_with("big")));
+    let list = tui.t.dw_json(&["pending", "list"]);
+    assert_eq!(list["items"][0]["kind"], "track", "{list}");
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("left pending: more than 100 files"), "{flat}");
 }

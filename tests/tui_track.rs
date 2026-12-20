@@ -366,10 +366,7 @@ fn a_flagged_file_is_refused_with_details_and_a_second_a_still_deselects_all() {
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(!got.iter().any(|s| s.contains("leak")), "{got:?}");
     let screen = tui.screen();
-    assert!(
-        screen.contains("2 items done · z undoes, 1 refused"),
-        "{screen}"
-    );
+    assert!(screen.contains("2 items done, 1 refused:"), "{screen}");
     assert!(
         screen.contains("leak.txt") && screen.contains("line 2, TOKEN"),
         "details dialog:\n{screen}"

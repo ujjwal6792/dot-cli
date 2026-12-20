@@ -33,6 +33,17 @@ impl Kind for MachineRetire {
         }
     }
 
+    fn touches(&self) -> crate::operation::Touched {
+        crate::operation::Touched {
+            machines: true,
+            tracked: true,
+            changes: true,
+            status: true,
+            pending: true,
+            ..crate::operation::Touched::NONE
+        }
+    }
+
     fn words(&self) -> Words {
         Words {
             one: "machine",

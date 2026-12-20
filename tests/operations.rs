@@ -75,7 +75,7 @@ fn items_got(r: anyhow::Result<Outcome<items::Done>>) -> Got {
     let what = match &o.what {
         What::Pending { .. } => "pending",
         What::Ran(items::Done::Added(_)) => "added",
-        What::Ran(items::Done::Applied { results, fresh }) => {
+        What::Ran(items::Done::Applied { results, fresh, .. }) => {
             match dotwarden::review::result_kind(results) {
                 None => "applied",
                 Some(error::Kind::Stale) => {
@@ -369,5 +369,231 @@ fn apply() {
         assert_eq!(home, want);
         assert!(pending(&t).is_empty());
         (what, o.exit())
+    });
+}
+
+/// Plan tracking `.b` as `who`; refused (already tracked) in `Nothing`.
+fn plan_track(
+    t: &TestEnv,
+    store: &Store,
+    state: State,
+) -> anyhow::Result<dotwarden::pending::Item> {
+    use dotwarden::requests::{Plan, plan_paths};
+    if !matches!(state, Nothing) {
+        write(t, ".b", "b\n");
+    }
+    let requester = dotwarden::pending::requester(store);
+    let rel = if matches!(state, Nothing) { ".a" } else { ".b" };
+    let mut planned = plan_paths(store, Plan::Track, &[rel.into()], &t.home, &requester)?;
+    Ok(planned.items.remove(0))
+}
+
+/// Make the planned `.b` stale: it changes after the plan.
+fn stale_b(t: &TestEnv, state: State) {
+    if matches!(state, Stale) {
+        write(t, ".b", "changed\n");
+    }
+}
+
+fn tracks_b(t: &TestEnv) -> bool {
+    repo_git(t, &["ls-files"])
+        .lines()
+        .any(|l| l.ends_with("dot_b"))
+        || t.dirs().repo().join("home/dot_b").exists()
+}
+
+#[test]
+fn track_apply() {
+    use dotwarden::operation::items::{Mode, run};
+    // Tracking needs no human, so an agent's `--apply` applies too.
+    let table = [
+        (Agreed, Ready, ("applied", 0)),
+        (NotAgreed, Ready, ("applied", 0)),
+        (Agent, Ready, ("applied", 0)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        // An already tracked file is refused when planned.
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        let store = who.store(&t);
+        let item = match plan_track(&t, &store, state) {
+            Ok(i) => i,
+            Err(e) => return failed(&e),
+        };
+        stale_b(&t, state);
+        let got = items_got(run(&store, vec![item], Mode::Apply, who.agreed()));
+        assert_eq!(tracks_b(&t), got.0 == "applied");
+        assert!(pending(&t).is_empty());
+        got
+    });
+}
+
+#[test]
+fn track_queue() {
+    use dotwarden::operation::items::{Mode, run};
+    // Without --apply the item is added to the pending list, whoever asks;
+    // a stale plan is refused before it is added.
+    let table = [
+        (Agreed, Ready, ("added", 0)),
+        (NotAgreed, Ready, ("added", 0)),
+        (Agent, Ready, ("added", 0)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        let store = who.store(&t);
+        let item = match plan_track(&t, &store, state) {
+            Ok(i) => i,
+            Err(e) => return failed(&e),
+        };
+        stale_b(&t, state);
+        let got = items_got(run(&store, vec![item], Mode::Queue, who.agreed()));
+        assert!(!tracks_b(&t));
+        assert_eq!(pending(&t) == ["track"], got.0 == "added");
+        got
+    });
+}
+
+#[test]
+fn track_at_once() {
+    use dotwarden::operation::items::{Mode, run};
+    // The TUI's Space: added, then applied at once by the rule, for an agent
+    // too. A stale plan is refused before it is added. (A folder of more than
+    // 100 files stays pending: tests/tui_agent.rs.)
+    let table = [
+        (Agreed, Ready, ("applied", 0)),
+        (NotAgreed, Ready, ("applied", 0)),
+        (Agent, Ready, ("applied", 0)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        let store = who.store(&t);
+        let item = match plan_track(&t, &store, state) {
+            Ok(i) => i,
+            Err(e) => return failed(&e),
+        };
+        stale_b(&t, state);
+        let got = items_got(run(&store, vec![item], Mode::AtOnce, who.agreed()));
+        assert_eq!(tracks_b(&t), got.0 == "applied");
+        assert!(pending(&t).is_empty());
+        got
+    });
+}
+
+#[test]
+fn machine_retire() {
+    use dotwarden::operation::items::{Mode, run};
+    check(&human_only_applied(), |who, state| {
+        let t = machine();
+        t.dw_ok(&[
+            "machine",
+            "add",
+            "beta",
+            "--platform",
+            "linux",
+            "--distribution",
+            "ubuntu",
+            "--family",
+            "debian",
+            "--apply",
+        ]);
+        let store = who.store(&t);
+        let ctx = dotwarden::plan::Ctx::load(&store).unwrap();
+        let requester = dotwarden::pending::requester(&store);
+        let name = if matches!(state, Nothing) {
+            "gone"
+        } else {
+            "beta"
+        };
+        let item = match dotwarden::machines::plan_retire(&store, &ctx, name, &requester) {
+            Ok(i) => i,
+            Err(e) => return failed(&e),
+        };
+        if matches!(state, Stale) {
+            t.dw_ok(&["machine", "rename", "beta", "gamma", "--apply"]);
+        }
+        let got = items_got(run(&store, vec![item], Mode::Apply, who.agreed()));
+        assert_eq!(pending(&t) == ["machine_retire"], got.0 == "pending");
+        got
+    });
+}
+
+/// [`human_only`] for an operation whose items say "applied".
+fn human_only_applied() -> [(Who, State, Got); 9] {
+    human_only().map(|(w, s, g)| (w, s, if g.0 == "ran" { ("applied", g.1) } else { g }))
+}
+
+#[test]
+fn pending_apply() {
+    use dotwarden::operation::items::apply_pending;
+    // A discard waits in the list. A stale one asked for by someone who may not
+    // apply it still waits: nothing is applied, so nothing is found stale.
+    let table = [
+        (Agreed, Ready, ("applied", 0)),
+        (NotAgreed, Ready, ("pending", 3)),
+        (Agent, Ready, ("pending", 3)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("pending", 3)),
+        (Agent, Stale, ("pending", 3)),
+        // No such item.
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        write(&t, ".a", "edited\n");
+        t.dw(&["discard", ".a"]);
+        assert_eq!(pending(&t), ["discard"]);
+        if matches!(state, Stale) {
+            write(&t, ".a", "edited again\n");
+        }
+        let store = who.store(&t);
+        let id = if matches!(state, Nothing) { 9 } else { 1 };
+        let got = items_got(apply_pending(&store, Some(&[id]), who.agreed()));
+        let kept = fs::read_to_string(t.home.join(".a")).unwrap();
+        assert_eq!(kept == "one\n", got.0 == "applied");
+        assert_eq!(pending(&t).is_empty(), got.0 == "applied");
+        got
+    });
+}
+
+#[test]
+fn pending_drop() {
+    use dotwarden::operation::items::drop_items;
+    // Dropping needs no human and checks nothing that can go stale.
+    let table = [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("ran", 0)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        write(&t, ".b", "b\n");
+        t.dw_ok(&["track", ".b"]);
+        let store = who.store(&t);
+        let id = if matches!(state, Nothing) { 9 } else { 1 };
+        let got = one_got(drop_items(&store, &[id]));
+        assert_eq!(pending(&t).is_empty(), got.0 == "ran");
+        got
     });
 }
