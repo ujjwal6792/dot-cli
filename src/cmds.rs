@@ -1247,12 +1247,9 @@ pub fn resolve_cmd(
         Some(_) => How::Incoming,
         None => How::Merge,
     };
-    if how != How::Local && agent.is_some() {
+    if how != How::Local && agent.is_some() && dry_run {
         let item = conflicts::plan_resolve(store, &rel, merge, &requester)?;
-        if dry_run {
-            return submit(store, vec![item], false, true, json);
-        }
-        return request_approval(store, vec![item], None, json);
+        return submit(store, vec![item], false, true, json);
     }
     if dry_run {
         let l = (how == How::Merge)
@@ -1278,7 +1275,8 @@ pub fn resolve_cmd(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let how = if how == How::Merge {
+    // An agent's merge becomes a pending item as asked; a human's is read here.
+    let how = if how == How::Merge && agent.is_none() {
         let l = conflicts::load(store, &rel)?;
         match l.clean() {
             Some(t) => How::Text(t),
@@ -1300,7 +1298,10 @@ pub fn resolve_cmd(
     } else {
         how
     };
-    let r = conflicts::resolve(store, &rel, how, &requester)?;
+    let r = match resolved(store, &rel, how, json)? {
+        Ok(r) => r,
+        Err(code) => return Ok(code),
+    };
     if json {
         print_json(&r)?;
     } else {
@@ -1367,7 +1368,10 @@ fn resolve_merge_cmd(
             }
         }
     };
-    let r = conflicts::resolve(store, rel, how, "human")?;
+    let r = match resolved(store, rel, how, json)? {
+        Ok(r) => r,
+        Err(code) => return Ok(code),
+    };
     let left = remote::unmerged(store)?;
     if json {
         print_json(&json!({"resolved": r, "remaining": left}))?;
@@ -1383,6 +1387,28 @@ fn resolve_merge_cmd(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Resolve `rel` by `how`, asked for on the command line: what it did, or
+/// the exit code once its pending item is said.
+fn resolved(
+    store: &Store,
+    rel: &str,
+    how: crate::conflicts::How,
+    json: bool,
+) -> Result<std::result::Result<crate::conflicts::Resolved, ExitCode>> {
+    use crate::operation::What;
+    let o = crate::operation::resolve::run(store, rel, how, true)?;
+    match o.what {
+        What::Ran(r) => Ok(Ok(r)),
+        What::Pending { added, why } => Ok(Err(print_pending(
+            store,
+            &added,
+            &o.advice,
+            why.as_deref(),
+            json,
+        )?)),
+    }
 }
 
 /// Show both sides of the conflict at `rel` and ask which to take (F14):
@@ -1495,22 +1521,6 @@ fn confirm(store: &Store, items: &[&Item]) -> Result<bool> {
     }
     let q = format!("Apply these {} pending items?", items.len());
     Ok(approve::ask(&q, default_yes, false)? == Answer::Yes)
-}
-
-/// Add requests that need a human to the pending list and say so (R2, R9): one
-/// line per item, then one hint the current actor can act on. Exit 3.
-fn request_approval(
-    store: &Store,
-    items: Vec<Item>,
-    why: Option<String>,
-    json: bool,
-) -> Result<ExitCode> {
-    let lock = store.lock()?;
-    crate::guard::recheck(store, &lock, &items)?;
-    let added = crate::operation::queue(store, &lock, items)?;
-    drop(lock);
-    let advice = crate::operation::approve(&added);
-    print_pending(store, &added, &advice, why.as_deref(), json)
 }
 
 /// Say what became pending and give the hint the current actor can act on.

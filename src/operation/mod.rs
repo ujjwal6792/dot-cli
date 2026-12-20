@@ -20,6 +20,7 @@ pub mod pull;
 pub mod push;
 pub mod remotes;
 pub mod repo_items;
+pub mod resolve;
 pub mod sync;
 pub mod undo;
 
@@ -424,6 +425,13 @@ mod tests {
         out.extend(sync_sentences());
         out.extend(git_sentences());
         out.extend(index_sentences());
+        for snapshot in [None, Some("s1".to_string())] {
+            out.extend(resolve::lines(&crate::conflicts::Resolved {
+                path: "~/.a".into(),
+                resolution: "incoming",
+                snapshot,
+            }));
+        }
         out
     }
 

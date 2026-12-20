@@ -1229,3 +1229,72 @@ fn amend() {
         got
     });
 }
+
+/// `.a` edited here to `two` while another machine's `r` came in: a conflict.
+fn conflicted() -> TestEnv {
+    let (t, url) = with_origin();
+    write(&t, ".a", "two\n");
+    remote_commit(&t, &url, "dot_a");
+    t.dw_ok(&["pull"]);
+    t
+}
+
+/// Resolving reads the conflict when it runs: there is no plan that could go
+/// stale. Nothing to do is a file that does not conflict.
+#[test]
+fn resolve_incoming() {
+    use dotwarden::conflicts::How;
+    use dotwarden::operation::resolve;
+    let table = [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("pending", 3)),
+        (Agent, Ready, ("pending", 3)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = if matches!(state, Nothing) {
+            machine()
+        } else {
+            conflicted()
+        };
+        let got = one_got(resolve::run(
+            &who.store(&t),
+            ".a",
+            How::Incoming,
+            matches!(who, Agreed),
+        ));
+        let home = fs::read_to_string(t.home.join(".a")).unwrap();
+        assert_eq!(home == "r\n", got.0 == "ran", "{home}");
+        assert_eq!(pending(&t).len(), usize::from(got.0 == "pending"));
+        got
+    });
+}
+
+/// Text picked by hand: a human's is written; an agent's that is a whole side
+/// waits like that side, and one that is neither is refused, since a pending
+/// item never holds file content that may be a secret.
+#[test]
+fn resolve_picked_text() {
+    use dotwarden::conflicts::How;
+    use dotwarden::operation::resolve;
+    for (who, text, want) in [
+        (Agreed, "mixed\n", ("ran", 0)),
+        (Agent, "r\n", ("pending", 3)),
+        (Agent, "two\n", ("ran", 0)),
+        (Agent, "mixed\n", ("error", 1)),
+    ] {
+        let t = conflicted();
+        let how = How::Text(text.into());
+        let got = one_got(resolve::run(
+            &who.store(&t),
+            ".a",
+            how,
+            matches!(who, Agreed),
+        ));
+        assert_eq!(got, want, "{who:?} picking {text:?}");
+        let home = fs::read_to_string(t.home.join(".a")).unwrap();
+        assert_eq!(home == text, got.0 == "ran", "{who:?} picking {text:?}");
+    }
+}

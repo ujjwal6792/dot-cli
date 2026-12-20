@@ -64,3 +64,9 @@
   line; commit/amend say "Committed abc123d (N file(s))" / "Amended …". Staging
   now refreshes what is tracked (unstaging a never-committed file untracks it;
   the old full refresh hid that).
+- 8a resolve (B2, deliberate deviation from "T31's refusals are removed"): an
+  agent's TUI resolve that takes the incoming side or the clean merge is a
+  pending item; its hand-picked text is still refused (file content that may
+  hold a secret; pending.json never holds a secret's bytes). `agent_refusal`
+  is gone; the refusal lives in `operation::resolve` with that reason.
+  "Resolved ~/.a; staged" → "Resolved ~/.a with the incoming version; staged".

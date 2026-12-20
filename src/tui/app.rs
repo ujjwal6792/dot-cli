@@ -4132,22 +4132,7 @@ fn pull_said(
 /// Until an agent's requests in the TUI become pending items (T35): what the CLI
 /// makes a pending item for a human to approve, an agent is refused here and
 /// nothing changes. Unlocking and storing a secret are refused by the vault.
-fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
-    changes::agent(store)?;
-    let (what, way) = match req {
-        ActionReq::Resolve(..) => (
-            "resolving a conflict",
-            "`dw resolve PATH` asks a human to approve it",
-        ),
-        _ => return None,
-    };
-    Some(format!("{what} is for humans; agents cannot do it: {way}"))
-}
-
 fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
-    if let Some(message) = agent_refusal(store, &req) {
-        anyhow::bail!(message);
-    }
     match req {
         ActionReq::Git(op, guard) => {
             if let Some(step) = op.step() {
@@ -4484,13 +4469,11 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             )
         }
         ActionReq::Resolve(path, text) => {
-            let r = crate::conflicts::resolve(
-                store,
-                &path,
-                crate::conflicts::How::Text(text.0),
-                "human",
-            )?;
-            Ok(report(format!("Resolved {}; staged", r.path)))
+            use crate::operation::resolve;
+            // The w on the picked text is the human's yes.
+            let how = crate::conflicts::How::Text(text.0);
+            let o = resolve::run(store, &path, how, true)?;
+            said(o.lines(resolve::lines), &o.advice, o.touched, o.kind())
         }
         ActionReq::Undo => {
             let o = crate::operation::undo::undo(store)?;

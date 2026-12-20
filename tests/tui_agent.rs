@@ -151,7 +151,7 @@ fn an_agents_discard_waits_for_a_human_and_the_file_keeps_its_edit() {
 }
 
 #[test]
-fn resolving_a_conflict_is_refused_and_it_stays_a_conflict() {
+fn taking_the_incoming_side_waits_for_a_human_and_it_stays_a_conflict() {
     let (a, remote) = pushed();
     let b = TestEnv::new();
     b.dw_ok(&["clone", remote.to_str().unwrap(), "--name", "beta"]);
@@ -181,7 +181,9 @@ fn resolving_a_conflict_is_refused_and_it_stays_a_conflict() {
         "L1\n",
         "HOME is as it was"
     );
-    tui.says_humans_only("resolving a conflict");
+    let list = tui.t.dw_json(&["pending", "list"]);
+    assert_eq!(list["items"][0]["kind"], "resolve", "{list}");
+    assert_eq!(list["items"][0]["requester"], "fable");
 }
 
 const PASS: &str = "correct horse battery";
