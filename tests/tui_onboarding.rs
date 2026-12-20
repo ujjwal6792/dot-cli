@@ -6,40 +6,64 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
-use dotwarden::tui::app::{App, Panel};
-use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
+use common::{TestEnv, Tui};
+use dotwarden::tui::app::Panel;
 
 const SSH_URL: &str = "git@github.com:you/dotfiles.git";
 const PASS: &str = "correct horse battery";
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
+fn open(t: TestEnv) -> Tui {
+    let mut tui = Tui::onboarding(t).sized(80, 24);
+    tui.quiet = Duration::from_millis(25);
+    tui
 }
 
-fn key(code: KeyCode) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
+impl Tui {
+    /// Replace what the input holds.
+    fn answer(&mut self, s: &str) {
+        for _ in 0..80 {
+            self.press_key(KeyCode::Backspace);
+        }
+        self.typed(s);
+        self.enter();
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.t.dirs().repo()
+    }
+
+    fn origin(&self) -> Option<String> {
+        let mut c = self.t.store().git_command(&self.repo());
+        c.args(["config", "--get", "remote.origin.url"]);
+        let o = c.output().unwrap();
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
+    fn has_vault(&self) -> bool {
+        self.t.dw_json(&["vault", "status"])["exists"] == true
+    }
+
+    /// Move the cursor of a list to the row containing `text`.
+    fn move_to(&mut self, text: &str) {
+        for _ in 0..12 {
+            if self
+                .rows()
+                .iter()
+                .any(|r| r.contains('│') && r.contains("> ") && r.contains(text))
+            {
+                return;
+            }
+            self.press('j');
+        }
+        panic!("no row {text}:\n{}", self.screen());
+    }
 }
 
 /// A fake `gh` first on `PATH`, signed in; `repo create` fails with gh's
@@ -96,122 +120,6 @@ fn env() -> TestEnv {
     t
 }
 
-fn open(t: TestEnv) -> Tui {
-    let store = Arc::new(t.store());
-    let rules = HideRules::defaults(&t.home).unwrap();
-    let (tx, rx) = channel();
-    let mut app = App::new(store, rules, tx.clone());
-    app.open_onboarding_if_needed();
-    app.start();
-    let mut tui = Tui {
-        t,
-        app,
-        rx,
-        _tx: tx,
-    };
-    tui.settle();
-    tui
-}
-
-impl Tui {
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(25)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn send(&mut self, code: KeyCode) {
-        self.app.handle_event(key(code));
-        self.settle();
-    }
-
-    fn press(&mut self, c: char) {
-        self.send(KeyCode::Char(c));
-    }
-
-    fn enter(&mut self) {
-        self.send(KeyCode::Enter);
-    }
-
-    fn esc(&mut self) {
-        self.send(KeyCode::Esc);
-    }
-
-    fn type_text(&mut self, s: &str) {
-        s.chars().for_each(|c| self.press(c));
-    }
-
-    /// Replace what the input holds.
-    fn answer(&mut self, s: &str) {
-        for _ in 0..80 {
-            self.send(KeyCode::Backspace);
-        }
-        self.type_text(s);
-        self.enter();
-    }
-
-    fn rows(&mut self) -> Vec<String> {
-        let (w, h) = (80, 24);
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| {
-                (0..w)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect()
-    }
-
-    fn screen(&mut self) -> String {
-        self.rows().join("\n")
-    }
-
-    fn repo(&self) -> PathBuf {
-        self.t.dirs().repo()
-    }
-
-    fn origin(&self) -> Option<String> {
-        let mut c = self.t.store().git_command(&self.repo());
-        c.args(["config", "--get", "remote.origin.url"]);
-        let o = c.output().unwrap();
-        o.status
-            .success()
-            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    }
-
-    fn has_vault(&self) -> bool {
-        self.t.dw_json(&["vault", "status"])["exists"] == true
-    }
-
-    /// Move the cursor of a list to the row containing `text`.
-    fn move_to(&mut self, text: &str) {
-        for _ in 0..12 {
-            if self
-                .rows()
-                .iter()
-                .any(|r| r.contains('│') && r.contains("> ") && r.contains(text))
-            {
-                return;
-            }
-            self.press('j');
-        }
-        panic!("no row {text}:\n{}", self.screen());
-    }
-}
-
 /// The dialog is whole inside the screen: a title, bordered body rows, the keys
 /// line right above the bottom border, nothing cut.
 fn assert_fits(rows: &[String], title: &str) {
@@ -257,7 +165,7 @@ fn new_path(tui: &mut Tui, mut each: impl FnMut(&mut Tui, &str)) {
     each(tui, "New repository 2/4: Vault");
     tui.answer(PASS);
     each(tui, "New repository 2/4: Vault");
-    tui.type_text("I saved it");
+    tui.typed("I saved it");
     each(tui, "New repository 2/4: Vault");
     tui.enter();
     each(tui, "New repository 3/4: Remote");
@@ -355,7 +263,7 @@ fn the_vault_step_writes_nothing_until_i_saved_it() {
     tui.answer(PASS);
     let screen = tui.screen();
     assert!(screen.contains("recovery code"), "{screen}");
-    tui.type_text("I saved");
+    tui.typed("I saved");
     assert!(!tui.has_vault());
     for _ in 0..3 {
         tui.esc();
@@ -543,7 +451,7 @@ fn the_import_path_asks_for_the_vault_before_the_preview_and_moves_the_secret_in
     tui.enter();
     tui.answer(PASS);
     tui.answer(PASS);
-    tui.type_text("I saved it");
+    tui.typed("I saved it");
     tui.enter();
     let rows = tui.rows();
     let screen = rows.join("\n");

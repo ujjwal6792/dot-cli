@@ -6,57 +6,13 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::{KeyCode, KeyModifiers};
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
-use dotwarden::tui::app::App;
-use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
-
-fn key_with(code: KeyCode, modifiers: KeyModifiers) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
-}
-
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
-}
-
-fn write(t: &TestEnv, rel: &str, content: &str) {
-    let p = t.home.join(rel);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, content).unwrap();
-}
+use common::{TestEnv, Tui};
 
 fn open(t: TestEnv) -> Tui {
-    let store = Arc::new(t.store());
-    let rules = HideRules::for_store(&store).unwrap();
-    let (tx, rx) = channel();
-    let mut app = App::new(store, rules, tx.clone());
-    app.start();
-    let mut tui = Tui {
-        t,
-        app,
-        rx,
-        _tx: tx,
-    };
-    tui.settle();
+    let mut tui = Tui::start(t).sized(110, 30);
     tui.press('2');
     for _ in 0..3 {
         tui.press(']');
@@ -65,41 +21,6 @@ fn open(t: TestEnv) -> Tui {
 }
 
 impl Tui {
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn send(&mut self, code: KeyCode, m: KeyModifiers) {
-        self.app.handle_event(key_with(code, m));
-        self.settle();
-    }
-
-    fn press(&mut self, c: char) {
-        self.send(KeyCode::Char(c), KeyModifiers::NONE);
-    }
-
-    fn screen(&mut self) -> String {
-        let (w, h) = (110, 30);
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     fn changes(&self) -> Vec<String> {
         let v = self.t.dw_json(&["status"]);
         v["changes"]
@@ -109,6 +30,12 @@ impl Tui {
             .map(|c| format!("{}:{}", c["path"], c["state"]).replace('"', ""))
             .collect()
     }
+}
+
+fn write(t: &TestEnv, rel: &str, content: &str) {
+    let p = t.home.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, content).unwrap();
 }
 
 fn read(t: &TestEnv, rel: &str) -> String {
@@ -200,6 +127,16 @@ fn repository_merge_hunks_write_only_stored_form_and_continue() {
     let mut tui = open(b);
     tui.press('3');
     tui.press('M');
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        flat.contains("Merging takes in 1 commit(s) from origin"),
+        "{flat}"
+    );
+    tui.press('y');
     assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Changes);
     assert_eq!(
         tui.app.selected_change().map(|c| c.state),
@@ -426,4 +363,82 @@ fn the_editor_session_gives_nvim_a_diff_and_returns_the_edited_merge() {
         .collect();
     assert!(args[1].starts_with("nvim -d "), "{args:?}");
     assert_eq!(args.len(), 6, "{args:?}");
+}
+
+#[test]
+fn a_pull_whose_commits_cannot_be_replayed_offers_the_merge_with_its_plan() {
+    let (a, b) = pair();
+    write(&b, ".b", "b\n");
+    b.dw_ok(&["track", ".b", "--apply"]);
+    b.dw_ok(&["commit", "-m", "beta"]);
+    // beta's commit is already on another remote, so it is not replayed.
+    let usb = b.root.path().join("usb.git");
+    b.git(
+        &b.home,
+        &["init", "--bare", "--quiet", usb.to_str().unwrap()],
+    );
+    let repo = b.dirs().repo();
+    b.git(&repo, &["remote", "add", "usb", usb.to_str().unwrap()]);
+    b.git(&repo, &["push", "--quiet", "usb", "main"]);
+    write(&a, ".a", "l1\nI2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n");
+    a.dw_ok(&["stage", ".a"]);
+    a.dw_ok(&["commit", "-m", "alpha"]);
+    a.dw_ok(&["push", "--yes"]);
+    let mut tui = open(b);
+    let before = tui.t.git(&repo, &["rev-parse", "HEAD"]);
+    tui.press('p');
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("History has diverged from origin"), "{flat}");
+    assert!(
+        flat.contains("Merging takes in 1 commit(s) from origin (1 file(s) changed) and keeps your 1 commit(s)"),
+        "{flat}"
+    );
+    assert_eq!(
+        tui.t.git(&repo, &["rev-parse", "HEAD"]),
+        before,
+        "nothing yet"
+    );
+    tui.press('y');
+    let parents = tui.t.git(&repo, &["rev-list", "--parents", "-n1", "HEAD"]);
+    assert_eq!(parents.split_whitespace().count(), 3, "a merge commit");
+    assert!(
+        tui.said().contains("Merged 1 commit(s) from origin"),
+        "{}",
+        tui.said()
+    );
+}
+
+#[test]
+fn a_sync_stopped_by_a_conflict_names_the_keys_not_the_commands() {
+    let (a, b) = pair();
+    write(&a, ".a", "from alpha\n");
+    a.dw_ok(&["stage", ".a"]);
+    a.dw_ok(&["commit", "-m", "alpha"]);
+    a.dw_ok(&["push", "--yes"]);
+    write(&b, ".a", "from beta\n");
+    let mut tui = open(b);
+    tui.press('S');
+    let screen = tui.screen();
+    let rows: Vec<&str> = screen.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains(" stop "))
+        .unwrap_or_else(|| panic!("the plan's stop:\n{screen}"));
+    let (stop, keys) = (rows[at], rows[at + 1]);
+    assert!(
+        stop.contains("~/.a changed here and in the repository; nothing was staged"),
+        "{stop}"
+    );
+    assert!(
+        keys.contains("Enter in Changes · Conflicts resolves · S syncs"),
+        "{keys}"
+    );
+    assert!(
+        !stop.contains("dw ") && !keys.contains("dw "),
+        "{stop}\n{keys}"
+    );
 }

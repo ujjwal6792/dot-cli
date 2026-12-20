@@ -21,9 +21,25 @@ pub struct Done {
 /// can be staged). Explicitly named changes that cannot be staged are refused;
 /// with `None`, or inside a named folder, they are skipped and reported.
 pub fn stage(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<Done> {
-    let lock = if dry_run { None } else { Some(store.lock()?) };
-    let mark = lock.as_ref().and_then(|_| crate::undo::mark(store));
-    let done = stage_with(store, sel, dry_run, lock.as_ref())?;
+    stage_held(store, sel, dry_run, None)
+}
+
+/// [`stage`], journalled for undo, for a caller that may already hold the
+/// lock (`held`).
+pub(crate) fn stage_held(
+    store: &Store,
+    sel: Option<&[String]>,
+    dry_run: bool,
+    held: Option<&crate::lock::Lock>,
+) -> Result<Done> {
+    let own = if dry_run || held.is_some() {
+        None
+    } else {
+        Some(store.lock()?)
+    };
+    let lock = held.or(own.as_ref());
+    let mark = lock.and_then(|_| crate::undo::mark(store));
+    let done = stage_with(store, sel, dry_run, lock)?;
     if !dry_run {
         let summary = crate::undo::describe("stage", &done.paths);
         crate::undo::record(store, mark, "stage", summary, &crate::undo::actor(store));

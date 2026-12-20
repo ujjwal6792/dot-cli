@@ -33,6 +33,7 @@ pub mod machine;
 pub mod machines;
 pub mod next;
 pub mod onboard;
+pub mod operation;
 pub mod paths;
 pub mod pending;
 pub mod pins;

@@ -7,110 +7,21 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
+use common::{TestEnv, Tui};
 use dotwarden::tui::actions;
-use dotwarden::tui::app::App;
-use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
 
-fn key(c: KeyCode) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code: c,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
-}
-
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
+fn opened(t: TestEnv) -> Tui {
+    Tui::start(t).sized(80, 24)
 }
 
 impl Tui {
-    fn open(t: TestEnv) -> Self {
-        let store = Arc::new(t.store());
-        let rules = HideRules::for_store(&store).unwrap();
-        let (tx, rx) = channel();
-        let mut app = App::new(store, rules, tx.clone());
-        app.start();
-        let mut tui = Tui {
-            t,
-            app,
-            rx,
-            _tx: tx,
-        };
-        tui.settle();
-        tui
-    }
-
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn press(&mut self, c: char) {
-        self.press_key(KeyCode::Char(c));
-    }
-
-    fn press_key(&mut self, k: KeyCode) {
-        self.app.handle_event(key(k));
-        self.settle();
-    }
-
-    fn select(&mut self, name: &str) {
+    /// Open the file browser and put its cursor on `name`.
+    fn pick(&mut self, name: &str) {
         self.press('t');
-        let i = self
-            .app
-            .files
-            .visible()
-            .iter()
-            .position(|e| e.display() == name)
-            .unwrap_or_else(|| panic!("{name} is not listed"));
-        self.app.files.selected = i;
-    }
-
-    fn rows(&mut self) -> Vec<String> {
-        let (w, h) = (80, 24);
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| {
-                (0..w)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect()
-    }
-
-    fn screen(&mut self) -> String {
-        self.rows().join("\n")
+        self.select(name);
     }
 
     /// What Esc must not change: the repository, the files of HOME, the pending list.
@@ -187,6 +98,11 @@ fn world() -> TestEnv {
     let remote = bare(&t);
     t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
     t.dw_ok(&["push", "--yes"]);
+    // One commit to push, so P opens its confirmation.
+    t.git(
+        &t.dirs().repo(),
+        &["commit", "--allow-empty", "-q", "-m", "ahead"],
+    );
     fs::write(t.home.join(".a"), "a edited\n").unwrap();
     fs::write(t.home.join(".c"), "c\n").unwrap();
     t.dw_ok(&["track", ".c"]);
@@ -201,7 +117,7 @@ fn esc(tui: &mut Tui) {
 fn open(tui: &mut Tui, name: &str, keys: Vec<KeyCode>) -> String {
     let (last, prelude) = keys.split_last().unwrap();
     if name == "variant remove" {
-        tui.select(".b");
+        tui.pick(".b");
     } else {
         for k in prelude {
             tui.press_key(*k);
@@ -275,7 +191,7 @@ fn settings_keys(filter: &str, then: &[KeyCode]) -> Vec<KeyCode> {
 
 #[test]
 fn every_dialog_has_a_title_for_its_action_and_the_keys_as_its_last_line() {
-    let mut tui = Tui::open(world());
+    let mut tui = opened(world());
     for (name, title, keys) in dialogs() {
         open(&mut tui, name, keys);
         let scope = tui.app.scope();
@@ -308,7 +224,7 @@ fn every_dialog_has_a_title_for_its_action_and_the_keys_as_its_last_line() {
 
 #[test]
 fn esc_in_a_dialog_changes_nothing() {
-    let mut tui = Tui::open(world());
+    let mut tui = opened(world());
     for (name, _, keys) in dialogs() {
         let before = open(&mut tui, name, keys);
         assert!(
@@ -324,7 +240,7 @@ fn esc_in_a_dialog_changes_nothing() {
 
 #[test]
 fn a_key_outside_a_dialogs_table_leaves_it_open_and_unchanged() {
-    let mut tui = Tui::open(world());
+    let mut tui = opened(world());
     for (name, _, keys) in dialogs() {
         open(&mut tui, name, keys);
         if name == KEY_CAPTURE {
@@ -374,7 +290,7 @@ fn incoming_pair() -> TestEnv {
 
 #[test]
 fn the_apply_dialog_follows_the_same_shape_and_esc_writes_nothing() {
-    let mut tui = Tui::open(incoming_pair());
+    let mut tui = opened(incoming_pair());
     tui.press('2');
     tui.press(']');
     tui.press(']');
@@ -406,7 +322,7 @@ fn empty_views_name_what_fills_them() {
     fs::write(t.home.join(".a"), "a\n").unwrap();
     t.dw_ok(&["track", ".a", "--apply"]);
     t.dw_ok(&["commit", "-m", "a"]);
-    let mut tui = Tui::open(t);
+    let mut tui = opened(t);
     let expect = |tui: &mut Tui, keys: &[char], needle: &str| {
         for k in keys {
             tui.press(*k);
@@ -447,7 +363,7 @@ fn the_git_panel_names_itself_once_and_its_rows_fit_80_columns() {
         "-m",
         "Rework the shell prompt so it shows the branch and the exit status",
     ]);
-    let mut tui = Tui::open(t);
+    let mut tui = opened(t);
     tui.press('3');
     let rows = tui.rows();
     let text = rows.join("\n");
@@ -473,7 +389,7 @@ fn the_git_panel_names_itself_once_and_its_rows_fit_80_columns() {
 #[test]
 fn no_screen_shows_storage_words() {
     let forbidden = ["home/", "dot_", "chezmoi", "spec §"];
-    let mut tui = Tui::open(world());
+    let mut tui = opened(world());
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut grab = |tui: &mut Tui, what: &str| {
         let s = tui.screen();
@@ -524,7 +440,7 @@ fn no_screen_shows_storage_words() {
 
 #[test]
 fn the_commands_tab_hides_the_fixed_chezmoi_flags_behind_an_ellipsis() {
-    let mut tui = Tui::open(world());
+    let mut tui = opened(world());
     tui.press('@');
     let lines = tui.app.commands.lock().unwrap().lines.clone();
     let chez: Vec<&String> = lines.iter().filter(|l| l.starts_with("chezmoi")).collect();

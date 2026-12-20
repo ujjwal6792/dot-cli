@@ -1,0 +1,62 @@
+$ [gamma] dw init --name gamma
+exit 0
+--- stdout
+Initialised repository at ~/.local/share/dotwarden/repo
+Registered machine gamma (darwin/macos)
+next: dw track ~/.zshrc ~/.gitconfig ~/.config/nvim/init.lua
+--- stderr
+
+$ [gamma] dw import --bare ~/.cfg --dry-run
+exit 0
+--- stdout
+Import from ~/.cfg at <id>: 2 listed path(s) → 1 tracked folder(s), 1 single file(s), 0 skipped
+Tracked folders:
+  ~/.config/nvim (1 file(s))
+Single files:
+  ~/.zshrc
+
+Dry run: nothing was changed. Would add 2 item(s).
+--- stderr
+
+$ [gamma] (agent fable) dw import --bare ~/.cfg
+exit 0
+--- stdout
+Import from ~/.cfg at <id>: 2 listed path(s) → 1 tracked folder(s), 1 single file(s), 0 skipped
+Added 2 pending item(s).
+next: dw pending apply 1 2
+--- stderr
+
+$ [gamma] dw pending list
+exit 0
+--- stdout
+#1    fable        Track folder ~/.config/nvim (1 file)
+#2    fable        Track ~/.zshrc
+--- stderr
+
+$ [gamma] dw pending apply --all
+exit 0
+--- stdout
+applied #1 Track folder ~/.config/nvim (1 file) (staged 2 path(s); not committed)
+applied #2 Track ~/.zshrc (staged 1 path(s); not committed)
+--- stderr
+
+$ [gamma] dw status
+exit 0
+--- stdout
+Machine:       gamma (darwin/macos)
+Branch:        main @ <id>
+Upstream:      none
+Remotes:       none
+Backup state:  never pushed · 5 unbacked
+Pending items: 0
+Tracked:       2 files, 1 folder
+Staged: 3
+  new       ~/.config/nvim/init.lua
+  new       ~/.zshrc
+  changed   shared: tracked folders and assignments
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw remote add origin URL
+--- stderr
+

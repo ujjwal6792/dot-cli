@@ -58,7 +58,11 @@ pub fn get(store: &Store, id: Option<&str>) -> Result<Stash> {
         .context("stash not found")
 }
 pub fn push(store: &Store, dry: bool) -> Result<Stash> {
-    let lock = store.lock()?;
+    push_locked(store, &store.lock()?, dry)
+}
+
+/// [`push`] under the caller's `lock`.
+pub fn push_locked(store: &Store, lock: &crate::lock::Lock, dry: bool) -> Result<Stash> {
     crate::staging::ensure_repo_clean(store)?;
     if !crate::restores::list(store)?.is_empty() {
         bail!("review or clear restore candidates before stashing");
@@ -166,7 +170,7 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
     if dry {
         return Ok(stash);
     }
-    let mut txn = Txn::already_clean(store, &lock, Scope::RepoAndState)?;
+    let mut txn = Txn::already_clean(store, lock, Scope::RepoAndState)?;
     let tree = txn
         .saved()
         .tree()
@@ -225,7 +229,16 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
     Ok(stash)
 }
 pub fn pop(store: &Store, id: Option<&str>, dry: bool) -> Result<Stash> {
-    let lock = store.lock()?;
+    pop_locked(store, &store.lock()?, id, dry)
+}
+
+/// [`pop`] under the caller's `lock`.
+pub fn pop_locked(
+    store: &Store,
+    lock: &crate::lock::Lock,
+    id: Option<&str>,
+    dry: bool,
+) -> Result<Stash> {
     crate::staging::ensure_repo_clean(store)?;
     let stash = get(store, id)?;
     if crate::history::resolve(store, "HEAD")? != stash.base
@@ -271,7 +284,7 @@ pub fn pop(store: &Store, id: Option<&str>, dry: bool) -> Result<Stash> {
         .map(|p| Ok((p.clone(), HomeFile::read(store, p)?)))
         .collect::<Result<_>>()?;
     crate::git_state::safety_snapshot(store, &stash.paths, "stash-pop")?;
-    let mut txn = Txn::already_clean(store, &lock, Scope::Repo)?;
+    let mut txn = Txn::already_clean(store, lock, Scope::Repo)?;
     txn.also_undo("HOME's files", move || {
         for (p, f) in before {
             f.write(store, &p)?;

@@ -1215,6 +1215,7 @@ pub fn main(bin_name: &'static str) -> ExitCode {
         Err(e) => e.exit(),
     };
     let json = cli.json;
+    cmds::set_json(json);
     let command = command_path(&matches);
     let code = match run(cli) {
         Ok(code) => code,
@@ -1327,7 +1328,7 @@ fn report(kind: error::Kind, message: &str, json: bool) -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     let store = Store::from_process()?;
-    let json = cli.json;
+    let json = cmds::json();
     match cli.command.unwrap_or(Command::Tui) {
         Command::Init {
             name,
@@ -1341,14 +1342,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 vault: !no_vault,
                 remote: !no_remote,
             };
-            cmd_init(&store, name, &branch, dry_run, json, ask)?;
+            cmd_init(&store, name, &branch, dry_run, ask)?;
         }
         Command::Clone {
             url,
             name,
             adopt,
             dry_run,
-        } => return cmd_clone(&store, &url, name, adopt, dry_run, json),
+        } => return cmd_clone(&store, &url, name, adopt, dry_run),
         Command::Status => {
             if store.dirs.repo_elsewhere().is_some() {
                 cmds::require_initialised(&store)?;
@@ -1381,7 +1382,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dry_run,
         } => {
             cmds::allow_plaintext(&store, allow_plaintext)?;
-            return cmds::track_cmd(&store, Plan::Track, &paths, apply, dry_run, json);
+            return cmds::track_cmd(&store, Plan::Track, &paths, apply, dry_run);
         }
         Command::Import {
             bare,
@@ -1395,13 +1396,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 (None, Some(list)) => crate::import::From::List(list),
                 (None, None) => unreachable!("clap requires one source"),
             };
-            return cmds::import_cmd(&store, &from, apply, dry_run, json, verbose);
+            return cmds::import_cmd(&store, &from, apply, dry_run, verbose);
         }
         Command::Untrack {
             paths,
             apply,
             dry_run,
-        } => return cmds::track_cmd(&store, Plan::Untrack, &paths, apply, dry_run, json),
+        } => return cmds::track_cmd(&store, Plan::Untrack, &paths, apply, dry_run),
         Command::Assign {
             paths,
             include,
@@ -1417,7 +1418,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 unset,
                 clear,
             };
-            return cmds::assign_cmd(&store, &paths, &edits, apply, dry_run, json);
+            return cmds::assign_cmd(&store, &paths, &edits, apply, dry_run);
         }
         Command::Variant { action } => {
             return match action {
@@ -1426,34 +1427,34 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     target,
                     apply,
                     dry_run,
-                } => cmds::variant_edit(&store, true, &path, &target, apply, dry_run, json),
+                } => cmds::variant_edit(&store, true, &path, &target, apply, dry_run),
                 VariantCmd::Remove {
                     path,
                     target,
                     apply,
                     dry_run,
-                } => cmds::variant_edit(&store, false, &path, &target, apply, dry_run, json),
-                VariantCmd::List { path } => cmds::variant_list(&store, path.as_deref(), json),
+                } => cmds::variant_edit(&store, false, &path, &target, apply, dry_run),
+                VariantCmd::List { path } => cmds::variant_list(&store, path.as_deref()),
             };
         }
         Command::Vault { action } => {
             return match action {
-                VaultCmd::Init => vault_cmds::init(&store, json),
-                VaultCmd::Unlock => vault_cmds::unlock(&store, json),
-                VaultCmd::Lock => vault_cmds::lock(&store, json),
-                VaultCmd::Status => vault_cmds::status(&store, json),
-                VaultCmd::Passwd => vault_cmds::passwd(&store, json),
-                VaultCmd::Recover => vault_cmds::recover(&store, json),
+                VaultCmd::Init => vault_cmds::init(&store),
+                VaultCmd::Unlock => vault_cmds::unlock(&store),
+                VaultCmd::Lock => vault_cmds::lock(&store),
+                VaultCmd::Status => vault_cmds::status(&store),
+                VaultCmd::Passwd => vault_cmds::passwd(&store),
+                VaultCmd::Recover => vault_cmds::recover(&store),
             };
         }
         Command::UpgradeTemplates { apply, dry_run } => {
-            return vault_cmds::upgrade_templates(&store, apply, dry_run, json);
+            return vault_cmds::upgrade_templates(&store, apply, dry_run);
         }
         Command::Encrypt {
             path,
             apply,
             dry_run,
-        } => return vault_cmds::encrypt(&store, &path, apply, dry_run, json),
+        } => return vault_cmds::encrypt(&store, &path, apply, dry_run),
         Command::HelperSecret { name, targets } => {
             return vault_cmds::helper_secret(&store, &name, &targets);
         }
@@ -1466,69 +1467,46 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     placeholder,
                     apply: _,
                     dry_run,
-                } => vault_cmds::add_secret(
-                    &store,
-                    &name,
-                    target.as_deref(),
-                    placeholder,
-                    dry_run,
-                    json,
-                ),
-                ValuesCmd::List => cmds::values_list(&store, json),
-                ValuesCmd::Show { name } => cmds::values_show(&store, &name, json),
+                } => vault_cmds::add_secret(&store, &name, target.as_deref(), placeholder, dry_run),
+                ValuesCmd::List => cmds::values_list(&store),
+                ValuesCmd::Show { name } => cmds::values_show(&store, &name),
                 ValuesCmd::SetVariable {
                     name,
                     value,
                     target,
                     apply,
                     dry_run,
-                } => cmds::values_set(
-                    &store,
-                    &name,
-                    &value,
-                    target.as_deref(),
-                    apply,
-                    dry_run,
-                    json,
-                ),
+                } => cmds::values_set(&store, &name, &value, target.as_deref(), apply, dry_run),
                 ValuesCmd::UnsetVariable {
                     name,
                     target,
                     apply,
                     dry_run,
-                } => cmds::values_unset(&store, &name, target.as_deref(), apply, dry_run, json),
+                } => cmds::values_unset(&store, &name, target.as_deref(), apply, dry_run),
                 ValuesCmd::Wire {
                     path,
                     name,
                     literal,
                     apply,
                     dry_run,
-                } => cmds::values_wire(
-                    &store,
-                    &path,
-                    &name,
-                    literal.as_deref(),
-                    apply,
-                    dry_run,
-                    json,
-                ),
+                } => cmds::values_wire(&store, &path, &name, literal.as_deref(), apply, dry_run),
                 ValuesCmd::Remove {
                     name,
                     force,
                     apply,
                     dry_run,
-                } => cmds::values_remove(&store, &name, force, apply, dry_run, json),
+                } => cmds::values_remove(&store, &name, force, apply, dry_run),
                 ValuesCmd::UnsetSecret {
                     name,
                     target,
                     apply: _,
                     dry_run,
-                } => vault_cmds::unset_secret(&store, &name, &target, dry_run, json),
+                } => vault_cmds::unset_secret(&store, &name, &target, dry_run),
             };
         }
         Command::Machine { action } => {
             return match action {
-                MachineCmd::List => cmds::machine_list(&store, json),
+                MachineCmd::List => cmds::machine_list(&store),
                 MachineCmd::Add {
                     name,
                     platform,
@@ -1547,68 +1525,61 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     },
                     apply,
                     dry_run,
-                    json,
                 ),
                 MachineCmd::Rename {
                     old,
                     new,
                     apply,
                     dry_run,
-                } => cmds::machine_rename(&store, &old, &new, apply, dry_run, json),
+                } => cmds::machine_rename(&store, &old, &new, apply, dry_run),
                 MachineCmd::Retire { name, yes, dry_run } => {
-                    cmds::machine_retire(&store, &name, yes, dry_run, json)
+                    cmds::machine_retire(&store, &name, yes, dry_run)
                 }
-                MachineCmd::Use { name, dry_run } => {
-                    cmds::machine_use(&store, &name, dry_run, json)
-                }
-                MachineCmd::Preview { name, diff } => {
-                    cmds::machine_preview(&store, &name, diff, json)
-                }
+                MachineCmd::Use { name, dry_run } => cmds::machine_use(&store, &name, dry_run),
+                MachineCmd::Preview { name, diff } => cmds::machine_preview(&store, &name, diff),
             };
         }
         Command::Pending { action } => {
             return match action.unwrap_or(PendingCmd::List) {
-                PendingCmd::List => cmds::pending_list(&store, json),
-                PendingCmd::Show { id } => cmds::pending_show(&store, id, json),
+                PendingCmd::List => cmds::pending_list(&store),
+                PendingCmd::Show { id } => cmds::pending_show(&store, id),
                 PendingCmd::Drop { ids, all, dry_run } => {
-                    cmds::pending_drop(&store, &ids, all, dry_run, json)
+                    cmds::pending_drop(&store, &ids, all, dry_run)
                 }
                 PendingCmd::Apply {
                     ids,
                     all,
                     dry_run,
                     yes,
-                } => cmds::pending_apply(&store, &ids, all, dry_run, yes, json),
+                } => cmds::pending_apply(&store, &ids, all, dry_run, yes),
             };
         }
         Command::Settings { action } => {
             return match action.unwrap_or(SettingsCmd::List) {
-                SettingsCmd::List => settings_cmds::list(&store, json),
-                SettingsCmd::Get { key } => settings_cmds::get(&store, &key, json),
+                SettingsCmd::List => settings_cmds::list(&store),
+                SettingsCmd::Get { key } => settings_cmds::get(&store, &key),
                 SettingsCmd::Set {
                     key,
                     value,
                     dry_run,
-                } => settings_cmds::set(&store, &key, &value, dry_run, json),
-                SettingsCmd::Unset { key, dry_run } => {
-                    settings_cmds::unset(&store, &key, dry_run, json)
-                }
-                SettingsCmd::Keys => settings_cmds::keys(&store, json),
+                } => settings_cmds::set(&store, &key, &value, dry_run),
+                SettingsCmd::Unset { key, dry_run } => settings_cmds::unset(&store, &key, dry_run),
+                SettingsCmd::Keys => settings_cmds::keys(&store),
             };
         }
         Command::Hide { action } => {
             return match action.unwrap_or(HideCmd::List) {
-                HideCmd::List => cmds::hide_list(&store, json),
+                HideCmd::List => cmds::hide_list(&store),
                 HideCmd::Add {
                     patterns,
                     apply,
                     dry_run,
-                } => cmds::hide_cmd(&store, true, &patterns, apply, dry_run, json),
+                } => cmds::hide_cmd(&store, true, &patterns, apply, dry_run),
                 HideCmd::Remove {
                     patterns,
                     apply,
                     dry_run,
-                } => cmds::hide_cmd(&store, false, &patterns, apply, dry_run, json),
+                } => cmds::hide_cmd(&store, false, &patterns, apply, dry_run),
             };
         }
         Command::Stage {
@@ -1624,7 +1595,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 hunks: hunk,
                 lines: line,
             };
-            return cmds::stage_cmd(&store, true, &paths, all, &by, dry_run, json);
+            return cmds::stage_cmd(&store, true, &paths, all, &by, dry_run);
         }
         Command::Unstage {
             paths,
@@ -1637,13 +1608,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 hunks: hunk,
                 lines: line,
             };
-            return cmds::stage_cmd(&store, false, &paths, all, &by, dry_run, json);
+            return cmds::stage_cmd(&store, false, &paths, all, &by, dry_run);
         }
         Command::Commit {
             messages,
             amend,
             dry_run,
-        } => return cmds::commit_cmd(&store, messages, amend, dry_run, json),
+        } => return cmds::commit_cmd(&store, messages, amend, dry_run),
         Command::Diff {
             path,
             no_pager,
@@ -1651,21 +1622,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             staged,
         } => {
             if hunks {
-                return cmds::hunks_cmd(&store, path.as_deref().unwrap_or_default(), staged, json);
+                return cmds::hunks_cmd(&store, path.as_deref().unwrap_or_default(), staged);
             }
-            return cmds::diff_cmd(&store, path.as_deref(), no_pager, json);
+            return cmds::diff_cmd(&store, path.as_deref(), no_pager);
         }
         Command::Discard {
             paths,
             yes,
             dry_run,
-        } => return cmds::discard_cmd(&store, &paths, yes, dry_run, json),
+        } => return cmds::discard_cmd(&store, &paths, yes, dry_run),
         Command::Resolve {
             path,
             take,
             merge,
             dry_run,
-        } => return cmds::resolve_cmd(&store, &path, take.as_deref(), merge, dry_run, json),
+        } => return cmds::resolve_cmd(&store, &path, take.as_deref(), merge, dry_run),
         Command::Remote { action } => {
             return match action {
                 RemoteCmd::Add {
@@ -1673,14 +1644,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     url,
                     yes,
                     dry_run,
-                } => cmds::remote_add(&store, &name, &url, yes, dry_run, json),
+                } => cmds::remote_add(&store, &name, &url, yes, dry_run),
                 RemoteCmd::Remove { name, yes, dry_run } => {
-                    cmds::remote_remove(&store, &name, yes, dry_run, json)
+                    cmds::remote_remove(&store, &name, yes, dry_run)
                 }
-                RemoteCmd::List => cmds::remote_list(&store, json),
+                RemoteCmd::List => cmds::remote_list(&store),
             };
         }
-        Command::Fetch { all, dry_run } => return cmds::fetch_cmd(&store, all, dry_run, json),
+        Command::Fetch { all, dry_run } => return cmds::fetch_cmd(&store, all, dry_run),
         Command::Pull {
             remote,
             merge,
@@ -1700,37 +1671,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 None
             };
-            return cmds::pull_cmd(&store, remote.as_deref(), mode, action, dry_run, json);
+            return cmds::pull_cmd(&store, remote.as_deref(), mode, action, dry_run);
         }
-        Command::Branch { action } => return cmds::branch_cmd(&store, action, json),
-        Command::Stash { action } => return cmds::stash_cmd(&store, action, json),
+        Command::Branch { action } => return cmds::branch_cmd(&store, action),
+        Command::Stash { action } => return cmds::stash_cmd(&store, action),
         Command::Restore {
             at,
             paths,
             all,
             clear,
             dry_run,
-        } => return cmds::restore_at_cmd(&store, at.as_deref(), &paths, all, clear, dry_run, json),
+        } => return cmds::restore_at_cmd(&store, at.as_deref(), &paths, all, clear, dry_run),
         Command::Log { path, count } => {
-            return cmds::log_cmd(&store, path.as_deref(), count, json);
+            return cmds::log_cmd(&store, path.as_deref(), count);
         }
         Command::Show { commit, path } => {
-            return cmds::show_cmd(&store, &commit, path.as_deref(), json);
+            return cmds::show_cmd(&store, &commit, path.as_deref());
         }
         Command::Revert { commit, dry_run } => {
-            return cmds::revert_cmd(&store, &commit, dry_run, json);
+            return cmds::revert_cmd(&store, &commit, dry_run);
         }
         Command::Apply {
             paths,
             all,
             dry_run,
-        } => return cmds::apply_cmd(&store, &paths, all, dry_run, json),
+        } => return cmds::apply_cmd(&store, &paths, all, dry_run),
         Command::Push {
             remote,
             all,
             yes,
             dry_run,
-        } => return cmds::push_cmd(&store, remote.as_deref(), all, yes, dry_run, json),
+        } => return cmds::push_cmd(&store, remote.as_deref(), all, yes, dry_run),
         Command::Sync {
             messages,
             edit,
@@ -1743,13 +1714,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 edit,
                 remote,
             };
-            return cmds::sync_cmd(&store, opts, yes, dry_run, json);
+            return cmds::sync_cmd(&store, opts, yes, dry_run);
         }
         Command::Undo { dry_run, list } => {
             return if list {
-                cmds::undo_list(&store, json)
+                cmds::undo_list(&store)
             } else {
-                cmds::undo_cmd(&store, dry_run, json)
+                cmds::undo_cmd(&store, dry_run)
             };
         }
         Command::Archive { action } => {
@@ -1758,33 +1729,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     file,
                     force,
                     dry_run,
-                } => cmds::archive_export(&store, &file, force, dry_run, json),
+                } => cmds::archive_export(&store, &file, force, dry_run),
                 ArchiveCmd::Import { file, dry_run } => {
-                    cmds::archive_import(&store, &file, dry_run, json)
+                    cmds::archive_import(&store, &file, dry_run)
                 }
             };
         }
         Command::Snapshot { action } => {
             return match action.unwrap_or(SnapshotCmd::List { path: None }) {
-                SnapshotCmd::List { path } => cmds::snapshot_list(&store, path.as_deref(), json),
+                SnapshotCmd::List { path } => cmds::snapshot_list(&store, path.as_deref()),
                 SnapshotCmd::Restore { id, paths, dry_run } => {
-                    cmds::snapshot_restore(&store, &id, &paths, dry_run, json)
+                    cmds::snapshot_restore(&store, &id, &paths, dry_run)
                 }
             };
         }
-        Command::Ls { path, all } => return cmds::ls_cmd(&store, path.as_deref(), all, json),
+        Command::Ls { path, all } => return cmds::ls_cmd(&store, path.as_deref(), all),
         Command::Approve { ids, dry_run } => {
-            return cmds::approve_cmd(&store, &ids, dry_run, json);
+            return cmds::approve_cmd(&store, &ids, dry_run);
         }
         Command::Activity { count, actor } => {
-            return cmds::activity_cmd(&store, count, actor.as_deref(), json);
+            return cmds::activity_cmd(&store, count, actor.as_deref());
         }
         Command::Completions { shell, dir } => {
             return cmds::completions_cmd(shell, dir.as_deref());
         }
         Command::Man { dir } => return cmds::man_cmd(dir.as_deref()),
         Command::Skill { install, force } => {
-            return cmds::skill_cmd(install.as_deref(), force, json);
+            return cmds::skill_cmd(install.as_deref(), force);
         }
         Command::Tui => {
             if store.is_initialised() || store.dirs.repo_elsewhere().is_some() {
@@ -1856,10 +1827,10 @@ fn report_registration(
     store: &Store,
     reg: &repo::Registration,
     verb: &str,
-    json: bool,
     cloned: Option<Cloned<'_>>,
     print_next: bool,
 ) -> Result<()> {
+    let json = crate::cmds::json();
     let shared = cloned.as_ref().map(|c| c.shared);
     let incoming = cloned.as_ref().map(|c| c.incoming);
     let vault_locked = cloned.as_ref().map_or(&[][..], |c| c.vault_locked);
@@ -1935,7 +1906,8 @@ fn report_registration(
     Ok(())
 }
 
-fn print_plan(plan: &serde_json::Value, human: &[String], json: bool) -> Result<()> {
+fn print_plan(plan: &serde_json::Value, human: &[String]) -> Result<()> {
+    let json = crate::cmds::json();
     if json {
         println!("{}", serde_json::to_string_pretty(plan)?);
     } else {
@@ -1958,9 +1930,9 @@ fn cmd_init(
     name: Option<String>,
     branch: &str,
     dry_run: bool,
-    json: bool,
     ask: InitQuestions,
 ) -> Result<()> {
+    let json = crate::cmds::json();
     if dry_run {
         let human = onboard::create_preview(store, name.as_deref(), branch)?;
         let detected = machine::detect()?;
@@ -1976,7 +1948,7 @@ fn cmd_init(
             "machine_name": if machine.is_none() { json!("prompted for") } else { json!(null) },
             "writes": [store.dirs.chezmoi_config(), store.dirs.machine_toml()],
         });
-        return print_plan(&plan, &human, json);
+        return print_plan(&plan, &human);
     }
     let name = name.expect("a name is always resolved outside dry runs");
     let reg = onboard::create(store, &name, branch)?;
@@ -1985,7 +1957,7 @@ fn cmd_init(
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     let asking = interactive && (ask.vault || ask.remote);
-    report_registration(store, &reg, "Initialised", json, None, !asking)?;
+    report_registration(store, &reg, "Initialised", None, !asking)?;
     if !asking {
         return Ok(());
     }
@@ -2139,8 +2111,8 @@ fn cmd_clone(
     name: Option<String>,
     adopt: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     if let Some(n) = &name {
         machine::validate_name(n)?;
     } else if !dry_run && !std::io::stdin().is_terminal() {
@@ -2165,7 +2137,7 @@ fn cmd_clone(
             "writes": [store.dirs.chezmoi_config(), store.dirs.machine_toml()],
             "note": "the registry of the remote is only known after cloning, so name conflicts are not checked",
         });
-        print_plan(&plan, &human, json)?;
+        print_plan(&plan, &human)?;
         return Ok(ExitCode::SUCCESS);
     }
     let (reg, shared) = onboard::clone(
@@ -2198,7 +2170,6 @@ fn cmd_clone(
         store,
         &reg,
         "Cloned",
-        json,
         Some(Cloned {
             shared: &shared,
             incoming: &incoming,

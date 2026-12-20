@@ -17,15 +17,14 @@ use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
 use super::jobs::{
-    ActionReport, Done, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE, KEY_LISTING,
-    KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING, KEY_STATUS,
-    KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
+    Acted, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
+    KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
+    KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, Shown, ShownHunk, ValuesView,
 };
 use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::conflicts::Pick;
 use crate::hide::HideRules;
-use crate::kinds;
 use crate::pending::{self, Item, List};
 use crate::review::ItemResult;
 use crate::source::{self, Tracked};
@@ -115,18 +114,28 @@ pub enum ActionReq {
     },
     /// Read the last commit message to open the amend box with.
     LoadAmend,
-    Discard(Vec<String>),
+    /// `d`: plan the discard of these paths for its confirmation.
+    PlanDiscard(Vec<String>),
+    /// `y` on the discard's confirmation: run the plan it showed.
+    Discard(Box<Vec<Item>>),
     /// Write incoming files to HOME: these paths, or all when `None`.
     ApplyIncoming(Option<Vec<String>>),
     Fetch,
     /// `z`: take back the last local action.
     Undo,
     Pull,
-    MergePull,
+    /// `M`: fetch, then plan the merge for the confirmation.
+    MergePlan,
+    /// The merge the human confirmed.
+    MergePull(Box<crate::remote::PullPlan>),
     ContinuePull,
     AbortPull,
     Revert(String),
-    Push,
+    /// `P`: plan the push for its confirmation.
+    PlanPush,
+    /// `y` on the push's confirmation: run the plan it showed, if it still
+    /// shows the same.
+    Push(Box<Shown<crate::operation::push::Plan>>),
     /// `S`: pull (fast-forward), then plan the rest of the sync for the dialog.
     SyncPlan,
     /// `y` in the sync dialog: apply, stage, commit and push as planned.
@@ -189,6 +198,21 @@ pub enum GitOp {
     RemoteRemove(String),
 }
 
+impl GitOp {
+    /// The operation step, for the steps that need no human.
+    fn step(&self) -> Option<crate::operation::git::Step> {
+        use crate::operation::git::Step;
+        Some(match self {
+            GitOp::Create(n) => Step::Create(n.clone()),
+            GitOp::Switch(n) => Step::Switch(n.clone()),
+            GitOp::StashPush => Step::StashPush,
+            GitOp::StashPop(id) => Step::StashPop(Some(id.clone())),
+            GitOp::Restore(hash) => Step::Restore(hash.clone(), None),
+            _ => return None,
+        })
+    }
+}
+
 /// Tabs of the Git panel.
 pub const GIT_TABS: [&str; 4] = ["Commits", "Branches", "Remotes", "Stash"];
 
@@ -227,6 +251,9 @@ fn readable_paths(store: &Store, commit: &str, diff: String) -> String {
 fn preview_git(store: &Store, op: &GitOp) -> anyhow::Result<String> {
     use crate::remote::Host;
     let agent = changes::agent(store).is_some();
+    if let Some(step) = op.step() {
+        return Ok(crate::operation::git::plan(store, step)?.lines().join("\n"));
+    }
     Ok(match op {
         GitOp::RemoteAdd(name, url) => {
             crate::remote::plan_add(store, name, url)?;
@@ -262,46 +289,13 @@ fn preview_git(store: &Store, op: &GitOp) -> anyhow::Result<String> {
                 }
             )
         }
-        GitOp::Create(n) | GitOp::Switch(n) => {
-            let files = crate::branches::change(store, n, matches!(op, GitOp::Create(_)), true)?;
-            format!(
-                "{op:?}\nSource/index: {}\nHOME unchanged.{}",
-                files.join(", "),
-                if *n != crate::branches::default_name(store) {
-                    " Non-default branch."
-                } else {
-                    ""
-                }
-            )
-        }
         GitOp::Delete(n, f) => crate::branches::plan_delete(store, n, *f)?.render(),
         GitOp::StashDrop(id) => crate::stashes::plan_drop(store, Some(id))?.render(),
-        GitOp::StashPush | GitOp::StashPop(_) => {
-            let s = if let GitOp::StashPop(id) = op {
-                crate::stashes::pop(store, Some(id), true)?
-            } else {
-                crate::stashes::push(store, true)?
-            };
-            format!(
-                "{op:?}\nHOME: {}\nSource index: {}\nSnapshot before overwrite; untracked HOME excluded.",
-                s.paths.join(", "),
-                s.index_paths.join(", ")
-            )
-        }
-        GitOp::Restore(hash) => {
-            let cs = crate::restores::plan(store, hash, None, true)?;
-            format!(
-                "Review restore from {hash}\n{}\nHOME and HEAD unchanged until review/apply.",
-                cs.iter()
-                    .map(|c| format!(
-                        "~/{}{}",
-                        c.path,
-                        if c.conflict { " (Conflict)" } else { "" }
-                    ))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        }
+        GitOp::Create(_)
+        | GitOp::Switch(_)
+        | GitOp::StashPush
+        | GitOp::StashPop(_)
+        | GitOp::Restore(_) => unreachable!("an operation step"),
     })
 }
 
@@ -620,8 +614,8 @@ pub enum Dialog {
     Result(Vec<ItemResult>),
     /// The commit message box: Enter commits, Ctrl+J / Alt+Enter add a line.
     Commit(CommitBox),
-    /// `d` in Changes: y/n before overwriting these HOME paths.
-    ConfirmDiscard(Vec<String>),
+    /// `d` in Changes: y/n before overwriting these HOME paths, with the plan.
+    ConfirmDiscard(Vec<String>, Box<Shown<Vec<Item>>>),
     /// `a` in Files when every entry is tracked: y/n before untracking them.
     ConfirmUntrack(Vec<BulkEntry>),
     /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
@@ -632,8 +626,8 @@ pub enum Dialog {
         files: Vec<String>,
         replaced: Vec<String>,
     },
-    /// `P`: y/n before pushing.
-    ConfirmPush,
+    /// `P`: y/n before pushing, with the plan.
+    ConfirmPush(Box<Shown<crate::operation::push::Plan>>),
     /// `S`: the sync plan (spec §6a); y runs it.
     Sync(Box<crate::sync::Plan>),
     /// `u` in the sync dialog: the vault passphrase (masked).
@@ -642,6 +636,8 @@ pub enum Dialog {
         text: String,
     },
     ConfirmRevert(String),
+    /// The merge that takes the remote's commits in, to confirm.
+    ConfirmMerge(Box<crate::remote::PullPlan>),
     /// `m`: the assignment editor.
     Assign(AssignEditor),
     /// `D` (variant), `-` (override or variable) and `w` (file) pickers.
@@ -685,14 +681,16 @@ impl Dialog {
             Dialog::Review(_) => Scope::Review,
             Dialog::Result(_) => Scope::Result,
             Dialog::Commit(_) => Scope::Commit,
-            Dialog::ConfirmDiscard(_) => Scope::ConfirmDiscard,
+            Dialog::ConfirmDiscard(..) => Scope::ConfirmDiscard,
             Dialog::ConfirmUntrack(_) => Scope::ConfirmUntrack,
             Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
-            Dialog::ConfirmPush => Scope::ConfirmPush,
+            Dialog::ConfirmPush(_) => Scope::ConfirmPush,
             Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
             Dialog::Sync(_) => Scope::Sync,
             Dialog::SyncUnlock { .. } => Scope::SyncUnlock,
             Dialog::ConfirmRevert(_) => Scope::ConfirmRevert,
+            // A preview with y, as the Git panel's other confirmations.
+            Dialog::ConfirmMerge(_) => Scope::GitConfirm,
             Dialog::Assign(e) if e.variant => Scope::Variant,
             Dialog::Assign(_) => Scope::Assign,
             Dialog::Pick(p) => match p.what {
@@ -1103,6 +1101,35 @@ impl App {
                 .map_err(|e: anyhow::Error| format!("{e:#}")),
             )
         });
+        self.refresh_pending();
+    }
+
+    /// Read again what an action touched, and only that.
+    fn reload(&mut self, t: crate::operation::Touched) {
+        if t.changes {
+            self.reload_staging();
+        }
+        if t.values {
+            self.reload_values();
+        }
+        // Commits come with the branches, stashes and remotes.
+        if t.commits || t.remotes || t.branches || t.stashes {
+            self.refresh_commits();
+        }
+        if t.tracked || t.machines {
+            self.refresh_tracking();
+        } else if t.pending {
+            self.refresh_pending();
+        }
+        if t.hide {
+            self.refresh_hide();
+        }
+        if t.status || t.changes || t.remotes || t.branches || t.stashes {
+            self.refresh_status();
+        }
+    }
+
+    fn refresh_pending(&mut self) {
         let store = Arc::clone(&self.store);
         self.jobs.spawn(KEY_PENDING, move |_| {
             Payload::Pending(
@@ -1135,18 +1162,14 @@ impl App {
             let sync = || commands.lock().expect("command log").sync(&store);
             sync();
             let locking = matches!(req, ActionReq::Lock);
-            let result = run_action(&store, req);
+            let result = req.run(&store);
             if locking && result.is_ok() {
                 commands.lock().expect("command log").lock(&store);
             }
             sync();
-            Payload::Action(result.map_err(|e| {
-                if crate::lock::is_busy(&e) {
-                    "Busy: another dotwarden command holds the lock; nothing was changed, try again"
-                        .to_string()
-                } else {
-                    format!("{e:#}")
-                }
+            Payload::Action(result.map(Box::new).map_err(|e| {
+                let (kind, message) = crate::error::classify(&e);
+                Failure { kind, message }
             }))
         });
     }
@@ -1486,47 +1509,13 @@ impl App {
             },
             Payload::Action(r) => {
                 self.action_running = false;
+                // A failed action may have changed anything before it failed.
+                let mut touched = crate::operation::Touched::ALL;
                 match r {
-                    Ok(report) => {
-                        if report.merge_conflicts {
-                            self.focus = Panel::Changes;
-                            self.select_on_status = Some(State::Conflict);
-                        }
-                        self.message = Some(report.message);
-                        self.refused_paths
-                            .lock()
-                            .expect("refused set")
-                            .extend(report.refused);
-                        if let Some(detail) = report.detail {
-                            self.show_details(detail);
-                        }
-                        if let Some(text) = report.amend_message {
-                            self.dialog = Some(Dialog::Commit(CommitBox { text, amend: true }));
-                        }
-                        if let Some(results) = report.results {
-                            self.dialog = Some(Dialog::Result(results));
-                        }
-                        if let Some(plan) = report.sync_plan {
-                            self.dialog = Some(Dialog::Sync(plan));
-                        }
-                        if !report.confirm_untrack.is_empty() {
-                            self.dialog = Some(Dialog::ConfirmUntrack(report.confirm_untrack));
-                        }
-                    }
-                    Err(e) => {
-                        if e.starts_with("Busy:") {
-                            self.message = Some(e);
-                        } else {
-                            self.show_details(e);
-                        }
-                    }
+                    Ok(acted) => touched = self.acted(*acted),
+                    Err(Failure { kind, message }) => self.failed(kind, message),
                 }
-                self.reload_staging();
-                self.reload_values();
-                self.refresh_commits();
-                self.refresh_tracking();
-                self.refresh_hide();
-                self.refresh_status();
+                self.reload(touched);
                 self.pump_actions();
             }
             Payload::Onboard(reply) => self.onboarding_reply(*reply),
@@ -1545,7 +1534,274 @@ impl App {
         }
     }
 
+    /// `advice` with the key that takes it.
+    fn advised(&self, advice: &crate::operation::Advice) -> String {
+        advised(&self.keymap, changes::agent(&self.store).is_some(), advice)
+    }
+
     /// Log a failure, show it in full in a dialog and keep a short summary in the footer.
+    /// Say what an action did and open the dialog it leads to: what to read
+    /// again.
+    fn acted(&mut self, acted: Acted) -> crate::operation::Touched {
+        use crate::operation::{Touched, What, apply, items, pull, push, resolve, sync};
+        let (said, dialog) = match acted {
+            Acted::Items(o) => said_items(o),
+            Acted::Discarded(o) => {
+                let kind = o.exit_kind();
+                (Said::of(items::lines(&o), o, kind), None)
+            }
+            Acted::Applied(o) => {
+                let results = match &o.what {
+                    What::Ran(items::Done::Applied { results, .. }) => Some(results.clone()),
+                    _ => None,
+                };
+                let (said, dialog) = said_items(o);
+                (said, results.map(Dialog::Result).or(dialog))
+            }
+            Acted::Dropped(o) => {
+                let What::Ran(gone) = &o.what else {
+                    unreachable!("dropping needs no human")
+                };
+                (
+                    Said::new(items::dropped_lines(gone), Vec::new(), o.touched, None),
+                    None,
+                )
+            }
+            Acted::Toggled(t) => return self.toggled(t),
+            Acted::Hidden { message, at_once } => match at_once {
+                Some(o) => said_items(o),
+                None => {
+                    let touched = Touched {
+                        hide: true,
+                        tracked: true,
+                        pending: true,
+                        ..Touched::NONE
+                    };
+                    (Said::new(vec![message], Vec::new(), touched, None), None)
+                }
+            },
+            Acted::ConfirmUntrack(entries) => (
+                Said::plain(format!("Untrack {} entries?", entries.len())),
+                Some(Dialog::ConfirmUntrack(entries)),
+            ),
+            Acted::Pull(o) => {
+                let What::Ran(done) = o.what else {
+                    unreachable!("pulling needs no human")
+                };
+                let mut lines = done.lines();
+                match done {
+                    pull::Done::Diverged { plan, .. } => {
+                        // The confirmation shows the merge.
+                        lines.truncate(1);
+                        let said = Said::new(lines, o.advice, o.touched, None);
+                        (said, Some(Dialog::ConfirmMerge(Box::new(plan))))
+                    }
+                    done => {
+                        if matches!(&done, pull::Done::Pulled(p) if !p.conflicts.is_empty()) {
+                            self.focus = Panel::Changes;
+                            self.select_on_status = Some(State::Conflict);
+                        }
+                        (Said::new(lines, o.advice, o.touched, None), None)
+                    }
+                }
+            }
+            Acted::MergePlan(plan) => {
+                let touched = Touched {
+                    status: true,
+                    commits: true,
+                    ..Touched::NONE
+                };
+                let said = Said::new(vec![String::new()], Vec::new(), touched, None);
+                (said, Some(Dialog::ConfirmMerge(plan)))
+            }
+            Acted::SyncPlan(o) => {
+                let What::Ran(planned) = o.what else {
+                    unreachable!("planning needs no human")
+                };
+                match planned {
+                    sync::Planned::Diverged(_) => (
+                        Said::new(sync::diverged_lines(), o.advice, o.touched, None),
+                        None,
+                    ),
+                    sync::Planned::Plan(plan) if plan.is_empty() => (
+                        Said::plain("Nothing to sync: everything is backed up".into()),
+                        None,
+                    ),
+                    sync::Planned::Plan(plan) => (
+                        Said::plain("Sync plan ready: y runs it".into()),
+                        Some(Dialog::Sync(plan)),
+                    ),
+                }
+            }
+            Acted::SyncUnlocked { plan, refused } => (
+                Said::plain(match refused {
+                    Some(why) => format!("Vault not unlocked: {why}"),
+                    None => "Vault unlocked: the plan is made again; y runs it".into(),
+                }),
+                Some(Dialog::Sync(plan)),
+            ),
+            Acted::Sync(o) => {
+                let What::Ran(done) = o.what else {
+                    unreachable!("a sync's push waits within it")
+                };
+                let mut lines = done.lines();
+                match done {
+                    sync::Done::Changed(now) => (
+                        Said::plain(
+                            "HOME changed since the plan was shown: review the new plan".into(),
+                        ),
+                        Some(Dialog::Sync(now)),
+                    ),
+                    sync::Done::Synced(d) => match &d.stop {
+                        Some(stop) => {
+                            let said = stop.said.as_ref().unwrap_or(&stop.message);
+                            lines.push(format!("sync stopped: {said}"));
+                            let advice = stop.advice.clone();
+                            (Said::new(lines, advice, o.touched, Some(stop.of)), None)
+                        }
+                        None => (Said::new(lines, o.advice, o.touched, None), None),
+                    },
+                }
+            }
+            Acted::Git(o) => {
+                let kind = o.exit_kind();
+                (Said::of(o.lines(|r| r.lines()), o, kind), None)
+            }
+            Acted::RepoItems(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Remotes(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Index(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Undo(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Vault(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(|d| d.lines()), o, kind), None)
+            }
+            Acted::Resolve(o) => {
+                let kind = o.kind();
+                (Said::of(o.lines(resolve::lines), o, kind), None)
+            }
+            Acted::Push(o) => {
+                let kind = o.kind();
+                (Said::of(push::lines(&o), o, kind), None)
+            }
+            Acted::Apply(o) => {
+                let What::Ran(a) = &o.what else {
+                    unreachable!("applying needs no human")
+                };
+                let kind = o.exit_kind();
+                (Said::of(apply::lines(a), o, kind), None)
+            }
+            Acted::PushPlan(shown) => (Said::opened(), Some(Dialog::ConfirmPush(shown))),
+            Acted::DiscardPlan(paths, shown) => {
+                (Said::opened(), Some(Dialog::ConfirmDiscard(paths, shown)))
+            }
+            Acted::Amend(text) => (
+                Said::plain(String::new()),
+                Some(Dialog::Commit(CommitBox { text, amend: true })),
+            ),
+            Acted::Said(message) => (Said::plain(message), None),
+        };
+        if said.failed.is_some() {
+            return self.say(said);
+        }
+        let touched = self.say(said);
+        if let Some(d) = dialog {
+            self.dialog = Some(d);
+        }
+        touched
+    }
+
+    /// Paths toggled: what was refused opens in the details, and stays
+    /// refused in the listing.
+    fn toggled(&mut self, t: super::jobs::Toggled) -> crate::operation::Touched {
+        let super::jobs::Toggled {
+            mut message,
+            refused,
+            at_once,
+        } = t;
+        let mut said = Said::new(
+            Vec::new(),
+            Vec::new(),
+            crate::operation::Touched {
+                tracked: true,
+                pending: true,
+                ..crate::operation::Touched::NONE
+            },
+            None,
+        );
+        let mut dialog = None;
+        if let Some(o) = at_once {
+            let (now, d) = said_items(o);
+            if now.failed.is_some() {
+                return self.say(now);
+            }
+            message = now.lines.join("; ");
+            if !refused.is_empty() {
+                message.push_str(&format!(", {} refused", refused.len()));
+            }
+            said = now;
+            dialog = d;
+        }
+        said.lines = vec![message.clone()];
+        let touched = self.say(said);
+        if !refused.is_empty() {
+            let mut detail = format!("{message}:");
+            for (p, why) in &refused {
+                let rel = p.strip_prefix(&self.store.dirs.home).unwrap_or(p).display();
+                detail.push_str(&format!("\n~/{rel}: {why}"));
+            }
+            self.refused_paths
+                .lock()
+                .expect("refused set")
+                .extend(refused.into_iter().map(|(p, _)| p));
+            self.show_details(detail);
+        }
+        if let Some(d) = dialog {
+            self.dialog = Some(d);
+        }
+        touched
+    }
+
+    /// Why an action failed: busy on the message line, the rest in the
+    /// details.
+    fn failed(&mut self, kind: crate::error::Kind, message: String) {
+        if kind == crate::error::Kind::Busy {
+            self.message = Some(
+                "Busy: another dotwarden command holds the lock; nothing was changed, try again"
+                    .into(),
+            );
+        } else {
+            self.show_details(message);
+        }
+    }
+
+    /// Put what an operation said on the message line, with its next steps
+    /// by key; a failure is said as one. What to read again.
+    fn say(&mut self, said: Said) -> crate::operation::Touched {
+        if let Some(kind) = said.failed {
+            self.failed(kind, said.lines.join("\n"));
+            return crate::operation::Touched::ALL;
+        }
+        let mut message = said.lines.join("; ");
+        for a in &said.advice {
+            message.push_str(" · ");
+            message.push_str(&self.advised(a));
+        }
+        self.message = Some(message);
+        said.touched
+    }
+
     fn show_details(&mut self, text: String) {
         let state = self.store.dirs.state_dir();
         super::log::append(&state, &text);
@@ -1661,12 +1917,12 @@ impl App {
                 }
                 self.dialog = Some(Dialog::Commit(b));
             }
-            Dialog::ConfirmDiscard(paths) => match act {
-                Act::Yes => self.request_action(ActionReq::Discard(paths)),
+            Dialog::ConfirmDiscard(paths, shown) => match act {
+                Act::Yes => self.request_action(ActionReq::Discard(Box::new(shown.plan))),
                 Act::Cancel => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::ConfirmDiscard(paths))
+                    self.dialog = Some(Dialog::ConfirmDiscard(paths, shown))
                 }
             },
             Dialog::ConfirmUntrack(entries) => match act {
@@ -1721,12 +1977,12 @@ impl App {
                     self.dialog = Some(Dialog::SyncUnlock { plan, text })
                 }
             },
-            Dialog::ConfirmPush => match act {
-                Act::Yes => self.request_action(ActionReq::Push),
+            Dialog::ConfirmPush(shown) => match act {
+                Act::Yes => self.request_action(ActionReq::Push(shown)),
                 Act::Cancel => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::ConfirmPush)
+                    self.dialog = Some(Dialog::ConfirmPush(shown))
                 }
             },
             Dialog::GitCreate(mut name) => match act {
@@ -1799,6 +2055,14 @@ impl App {
                 _ => {
                     handled = false;
                     self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
+                }
+            },
+            Dialog::ConfirmMerge(plan) => match act {
+                Act::Yes => self.request_action(ActionReq::MergePull(plan)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmMerge(plan))
                 }
             },
             Dialog::ConfirmRevert(hash) => match act {
@@ -2445,7 +2709,7 @@ impl App {
             },
             Act::Discard => match selected {
                 Some(c) if c.state == State::Local => {
-                    self.dialog = Some(Dialog::ConfirmDiscard(vec![c.path]))
+                    self.request_action(ActionReq::PlanDiscard(vec![c.path]))
                 }
                 Some(c) if c.state == State::New => {
                     self.message = Some("a new file has no committed version to restore".into())
@@ -2657,7 +2921,7 @@ impl App {
             Act::Fetch => self.request_action(ActionReq::Fetch),
             Act::Undo => self.request_action(ActionReq::Undo),
             Act::Pull => self.request_action(ActionReq::Pull),
-            Act::Push => self.dialog = Some(Dialog::ConfirmPush),
+            Act::Push => self.request_action(ActionReq::PlanPush),
             Act::Sync => self.request_action(ActionReq::SyncPlan),
             Act::Refresh => {
                 self.refresh_tracking();
@@ -2988,7 +3252,7 @@ impl App {
                     self.dialog = Some(Dialog::ConfirmRevert(c.hash.clone()));
                 }
             }
-            Act::Merge => self.request_action(ActionReq::MergePull),
+            Act::Merge => self.request_action(ActionReq::MergePlan),
             Act::Continue => self.request_action(ActionReq::ContinuePull),
             Act::Abort => self.request_action(ActionReq::AbortPull),
             _ => return false,
@@ -3686,28 +3950,22 @@ impl App {
             let mut now = BTreeMap::new();
             for i in &items {
                 let Some(id) = i.id else { continue };
-                match &i.request {
-                    crate::pending::Request::Push(_) => {
-                        if let Ok(p) = crate::approve::preview(&store, i) {
-                            let mut lines = vec![p.question.trim_end_matches('?').to_string()];
-                            lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
-                            now.insert(id, lines);
-                        }
-                    }
-                    // The diff the discard removes, without the file headers.
-                    crate::pending::Request::Discard(_) => {
-                        if let Ok(p) = crate::approve::preview(&store, i) {
-                            let lines = p.lines.into_iter().filter(|l| {
+                // What it does now, as its approval asks it, without file headers.
+                if let Ok(Some(a)) = i.request.kind().asked(&store) {
+                    let mut lines = vec![a.question.trim_end_matches('?').to_string()];
+                    lines.extend(
+                        a.lines
+                            .iter()
+                            .map(|l| l.trim_start().to_string())
+                            .filter(|l| {
                                 !(l.starts_with("diff --git")
                                     || l.starts_with("--- ")
                                     || l.starts_with("+++ ")
                                     || l.starts_with("new file mode")
                                     || l.starts_with("deleted file mode"))
-                            });
-                            now.insert(id, lines.collect());
-                        }
-                    }
-                    _ => {}
+                            }),
+                    );
+                    now.insert(id, lines);
                 }
             }
             Payload::ReviewPreview(Review {
@@ -3858,33 +4116,6 @@ impl App {
     }
 }
 
-fn report(message: String) -> ActionReport {
-    ActionReport {
-        confirm_untrack: Vec::new(),
-        merge_conflicts: false,
-        message,
-        results: None,
-        amend_message: None,
-        detail: None,
-        refused: Vec::new(),
-        sync_plan: None,
-    }
-}
-
-fn done_message(verb: &str, d: &changes::Done) -> String {
-    let mut m = match d.paths.as_slice() {
-        [one] => format!("{verb} {one}"),
-        many => format!("{verb} {} files", many.len()),
-    };
-    if !d.skipped.is_empty() {
-        m.push_str(&format!(" ({} skipped)", d.skipped.len()));
-    }
-    if let Some(n) = d.notes.first() {
-        m.push_str(&format!("; {n}"));
-    }
-    m
-}
-
 /// How often the status is read again without an action (lazygit's files
 /// refresh interval); actions and terminal focus read it at once.
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -3979,747 +4210,603 @@ fn render_diff(
     }
 }
 
-/// The most files a folder may hold to be tracked at once from the TUI; a
-/// larger one stays in the pending list, where the review lists its files.
-const AT_ONCE_FILES: usize = 100;
+/// What an operation said, as the TUI shows it.
+struct Said {
+    lines: Vec<String>,
+    advice: Vec<crate::operation::Advice>,
+    touched: crate::operation::Touched,
+    /// An exit other than done or waiting for a human: a failure of that
+    /// kind.
+    failed: Option<crate::error::Kind>,
+}
 
-/// A human's items are applied as soon as they are added, like a stage in
-/// lazygit, and `z` takes them back (spec §8). An agent's items, and a
-/// folder of more than [`AT_ONCE_FILES`] files, stay pending. `None` when
-/// nothing was applied.
-fn apply_at_once(store: &Store, items: &[Item]) -> anyhow::Result<Option<ActionReport>> {
-    if changes::agent(store).is_some() {
+impl Said {
+    fn new(
+        lines: Vec<String>,
+        advice: Vec<crate::operation::Advice>,
+        touched: crate::operation::Touched,
+        kind: Option<crate::error::Kind>,
+    ) -> Said {
+        Said {
+            lines,
+            advice,
+            touched,
+            failed: kind.filter(|k| *k != crate::error::Kind::NeedsApproval),
+        }
+    }
+
+    /// `lines` of `o`, with its next steps and what it touched.
+    fn of<T>(
+        lines: Vec<String>,
+        o: crate::operation::Outcome<T>,
+        kind: Option<crate::error::Kind>,
+    ) -> Said {
+        Said::new(lines, o.advice, o.touched, kind)
+    }
+
+    /// A confirmation opens with the plan; nothing changed.
+    fn opened() -> Said {
+        Said::new(
+            vec![String::new()],
+            Vec::new(),
+            crate::operation::Touched::NONE,
+            None,
+        )
+    }
+
+    /// A message of the TUI's own; everything is read again.
+    fn plain(message: String) -> Said {
+        Said::new(
+            vec![message],
+            Vec::new(),
+            crate::operation::Touched::ALL,
+            None,
+        )
+    }
+}
+
+/// What items did: when not every item applied, the results open.
+fn said_items(
+    o: crate::operation::Outcome<crate::operation::items::Done>,
+) -> (Said, Option<Dialog>) {
+    use crate::operation::{What, items};
+    let lines = items::lines(&o);
+    let kind = o.exit_kind();
+    match o.what {
+        What::Ran(items::Done::Applied { results, .. })
+            if results
+                .iter()
+                .any(|r| r.status != crate::review::Outcome::Applied) =>
+        {
+            let said = Said::new(lines, o.advice, o.touched, None);
+            (said, Some(Dialog::Result(results)))
+        }
+        _ => (Said::new(lines, o.advice, o.touched, kind), None),
+    }
+}
+
+/// Apply at once what was just added to the pending list, by the rule (see
+/// [`items::at_once`]); `None` when nothing was applied or left.
+///
+/// [`items::at_once`]: crate::operation::items::at_once
+fn apply_at_once(
+    store: &Store,
+    added: Vec<Item>,
+) -> anyhow::Result<Option<crate::operation::Outcome<crate::operation::items::Done>>> {
+    use crate::operation::{What, items};
+    let outcome = items::at_once(store, added)?;
+    if let What::Ran(items::Done::Applied { results, left, .. }) = &outcome.what
+        && results.is_empty()
+        && left.is_empty()
+    {
         return Ok(None);
     }
-    let big = |i: &Item| matches!(&i.request, pending::Request::Track(kinds::Track { files, .. }) if files.len() > AT_ONCE_FILES);
-    let ids: Vec<u64> = items
-        .iter()
-        .filter(|i| !big(i) && !i.request.needs_approval())
-        .filter_map(|i| i.id)
-        .collect();
-    let left: Vec<&Item> = items.iter().filter(|i| big(i)).collect();
-    if ids.is_empty() {
-        return Ok(left.first().map(|i| {
-            report(format!(
-                "{} is large: left in Pending, W reviews it",
-                i.summary
-            ))
-        }));
-    }
-    let results = crate::review::apply_pending(store, Some(&ids))?;
-    let applied: Vec<&ItemResult> = results
-        .iter()
-        .filter(|r| r.status == crate::review::Outcome::Applied)
-        .collect();
-    let mut message = match applied.as_slice() {
-        [] => "Nothing applied".to_string(),
-        [one] => format!("{}: done · z undoes", one.summary),
-        many => format!("{} items done · z undoes", many.len()),
+    Ok(Some(outcome))
+}
+
+/// Add one planned item to the pending list, then apply it at once by the
+/// rule (see [`apply_at_once`]).
+fn add_item(store: &Store, item: Item) -> anyhow::Result<Acted> {
+    use crate::operation::items;
+    Ok(Acted::Items(items::run(
+        store,
+        vec![item],
+        items::Mode::AtOnce,
+        false,
+    )?))
+}
+
+/// Why a sync's plan stops, then on a line of their own under it the keys
+/// of what to do next.
+pub(crate) fn stop_said(keymap: &actions::Keymap, stop: &crate::sync::Stop) -> String {
+    let Some(said) = &stop.said else {
+        return stop.message.replace('\n', " ");
     };
-    if let Some(n) = applied.iter().find_map(|r| r.message.as_deref()) {
-        message.push_str(&format!("; {n}"));
-    }
-    if let Some(i) = left.first() {
-        message.push_str(&format!("; {} left in Pending (large)", i.summary));
-    }
-    let all = applied.len() == results.len();
-    Ok(Some(ActionReport {
-        results: (!all).then_some(results),
-        ..report(message)
-    }))
+    let keys: Vec<String> = stop
+        .advice
+        .iter()
+        .map(|a| advised(keymap, false, a))
+        .collect();
+    format!("{said}\n          {}", keys.join(" · "))
 }
 
-/// Add one planned item to the pending list, as `dw … ` without `--apply`
-/// does, then apply it at once when a human asked (see [`apply_at_once`]).
-fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
-    let lock = store.lock()?;
-    crate::guard::recheck(store, &lock, std::slice::from_ref(&item))?;
-    let ctx = crate::plan::Ctx::load(store)?;
-    let check = crate::guard::stale_checker(store, &ctx);
-    let mut added = pending::add(store, &lock, vec![item], &check)?;
-    drop(lock);
-    let item = added.remove(0).item;
-    if let Some(r) = apply_at_once(store, std::slice::from_ref(&item))? {
-        return Ok(r);
-    }
-    Ok(report(format!("Added {}: {}", item.label(), item.summary)))
-}
-
-/// Until an agent's requests in the TUI become pending items (T35): what the CLI
-/// makes a pending item for a human to approve, an agent is refused here and
-/// nothing changes. Unlocking and storing a secret are refused by the vault.
-fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
-    changes::agent(store)?;
-    let (what, way) = match req {
-        ActionReq::Push => ("pushing", "`dw push` asks a human to approve it"),
-        ActionReq::Sync(plan) if plan.push_commits > 0 => (
-            "pushing in a sync",
-            "`dw sync` asks a human to approve the push",
-        ),
-        ActionReq::Discard(_) => ("discarding", "`dw discard PATH` asks a human to approve it"),
-        ActionReq::Resolve(..) => (
-            "resolving a conflict",
-            "`dw resolve PATH` asks a human to approve it",
-        ),
-        ActionReq::Apply(ids) => {
-            let list = pending::load(store).ok()?;
-            let item = ids
-                .iter()
-                .filter_map(|id| list.get(*id))
-                .find(|i| i.request.needs_approval())?;
-            return Some(format!(
-                "applying {} needs a human's approval; ask the human to run `dw approve`",
-                item.summary
-            ));
+/// `advice` with the key that takes it; `agent`: an agent asked.
+pub(crate) fn advised(
+    keymap: &actions::Keymap,
+    agent: bool,
+    advice: &crate::operation::Advice,
+) -> String {
+    use crate::operation::Advice;
+    match advice {
+        Advice::Approve(_) if agent => "a human approves it in Pending".into(),
+        Advice::Approve(_) | Advice::Apply(_) => {
+            format!("{} reviews it", keymap.key_of(Scope::Global, Act::Review))
         }
-        _ => return None,
-    };
-    Some(format!("{what} is for humans; agents cannot do it: {way}"))
+        Advice::Undo => format!("{} undoes", keymap.key_of(Scope::Global, Act::Undo)),
+        Advice::Sync(_) => format!("{} syncs", keymap.key_of(Scope::Global, Act::Sync)),
+        Advice::Resolve(_) => format!(
+            "{} in Changes · Conflicts resolves",
+            keymap.key_of(Scope::ChangesConflicts, Act::Resolve)
+        ),
+        Advice::Unlock(_) => format!(
+            "{} in Values unlocks the vault",
+            keymap.key_of(Scope::Values, Act::Unlock)
+        ),
+        Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
+        Advice::Merge => format!(
+            "{} in Git · Commits merges the remote's commits in",
+            keymap.key_of(Scope::Commits, Act::Merge)
+        ),
+        Advice::FinishMerge(_) => format!(
+            "{} in Changes · Conflicts resolves, then {} in Git · Commits continues or {} aborts",
+            keymap.key_of(Scope::ChangesConflicts, Act::Resolve),
+            keymap.key_of(Scope::Commits, Act::Continue),
+            keymap.key_of(Scope::Commits, Act::Abort)
+        ),
+        Advice::Pull => format!("{} pulls", keymap.key_of(Scope::Global, Act::Pull)),
+        Advice::Incoming => format!(
+            "{} in Changes · Incoming applies",
+            keymap.key_of(Scope::ChangesIncoming, Act::Apply)
+        ),
+    }
 }
 
-fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
-    if let Some(message) = agent_refusal(store, &req) {
-        anyhow::bail!(message);
-    }
-    match req {
-        ActionReq::Git(op, guard) => {
-            if crate::git_state::preview_guard(store)? != guard {
-                return Err(crate::error::DwError::new(
-                    crate::error::Kind::Stale,
-                    "state changed since preview; review again",
-                )
-                .into());
-            }
-            match &op {
-                GitOp::Create(n) | GitOp::Switch(n) => {
-                    crate::branches::change(store, n, matches!(op, GitOp::Create(_)), false)?;
+impl ActionReq {
+    /// Run the operation behind the action, on the job thread.
+    fn run(self, store: &Store) -> anyhow::Result<Acted> {
+        Ok(match self {
+            ActionReq::Git(op, guard) => {
+                if let Some(step) = op.step() {
+                    return Ok(Acted::Git(crate::operation::git::run(
+                        store, &step, &guard,
+                    )?));
                 }
-                GitOp::StashPush => {
-                    crate::stashes::push(store, false)?;
-                }
-                GitOp::StashPop(id) => {
-                    crate::stashes::pop(store, Some(id), false)?;
-                }
-                GitOp::Restore(hash) => {
-                    crate::restores::plan(store, hash, None, false)?;
-                }
-                GitOp::RemoteAdd(..) | GitOp::RemoteRemove(_) => {
-                    if changes::agent(store).is_some() {
-                        let requester = pending::requester(store);
-                        let item = match &op {
-                            GitOp::RemoteAdd(name, url) => {
-                                crate::remote::plan_add_item(store, name, url, &requester)?
-                            }
-                            GitOp::RemoteRemove(name) => {
-                                crate::remote::plan_remove_item(store, name, &requester)?
-                            }
+                use crate::operation::git::previewed;
+                match &op {
+                    GitOp::Create(_)
+                    | GitOp::Switch(_)
+                    | GitOp::StashPush
+                    | GitOp::StashPop(_)
+                    | GitOp::Restore(_) => unreachable!("an operation step"),
+                    // The y on the preview is the human's yes, and confirms
+                    // that a host nobody can check is private.
+                    GitOp::RemoteAdd(name, url) => {
+                        use crate::operation::remotes;
+                        let plan = remotes::plan_add(store, name, url)?;
+                        Acted::Remotes(previewed(store, &guard, |lock| {
+                            remotes::add_locked(store, lock, plan, true, Some(&|_| Ok(true)))
+                        })?)
+                    }
+                    GitOp::RemoteRemove(name) => {
+                        use crate::operation::remotes;
+                        let plan = remotes::plan_remove(store, name)?;
+                        Acted::Remotes(previewed(store, &guard, |lock| {
+                            remotes::remove_locked(store, lock, plan, true)
+                        })?)
+                    }
+                    GitOp::Delete(..) | GitOp::StashDrop(_) => {
+                        use crate::operation::repo_items;
+                        let plan = match &op {
+                            GitOp::Delete(n, f) => repo_items::plan_branch_delete(store, n, *f)?,
+                            GitOp::StashDrop(id) => repo_items::plan_stash_drop(store, Some(id))?,
                             _ => unreachable!(),
                         };
-                        let lock = store.lock()?;
-                        let ctx = crate::plan::Ctx::load(store)?;
-                        pending::add(
-                            store,
-                            &lock,
-                            vec![item],
-                            &crate::guard::stale_checker(store, &ctx),
-                        )?;
-                        return Ok(report("Queued for human approval".into()));
-                    }
-                    let lock = store.lock()?;
-                    return Ok(report(match &op {
-                        GitOp::RemoteAdd(name, url) => {
-                            // The y on the preview is the human confirming an unverifiable host.
-                            let w =
-                                crate::remote::add_locked(store, name, url, Some(&|_| Ok(true)))?;
-                            let mut text = match w {
-                                Some(w) => format!("Added remote {name}; {w}"),
-                                None => format!("Added remote {name}"),
-                            };
-                            for line in crate::remote::forget_added(store, &lock, name, url) {
-                                text.push_str("; ");
-                                text.push_str(&line);
-                            }
-                            text
-                        }
-                        GitOp::RemoteRemove(name) => {
-                            crate::remote::remove_locked(store, name)?;
-                            format!("Removed remote {name}")
-                        }
-                        _ => unreachable!(),
-                    }));
-                }
-                GitOp::Delete(..) | GitOp::StashDrop(_) => {
-                    let item = match &op {
-                        GitOp::Delete(n, f) => crate::branches::plan_delete(store, n, *f)?,
-                        GitOp::StashDrop(id) => crate::stashes::plan_drop(store, Some(id))?,
-                        _ => unreachable!(),
-                    };
-                    if changes::agent(store).is_some() {
-                        let lock = store.lock()?;
-                        let ctx = crate::plan::Ctx::load(store)?;
-                        pending::add(
-                            store,
-                            &lock,
-                            vec![item],
-                            &crate::guard::stale_checker(store, &ctx),
-                        )?;
-                        return Ok(report("Queued for human approval".into()));
-                    }
-                    let done = crate::review::apply_now(store, &[item])?;
-                    if let Some(bad) = done
-                        .iter()
-                        .find(|r| r.status != crate::review::Outcome::Applied)
-                    {
-                        anyhow::bail!("{}", bad.message.as_deref().unwrap_or("operation refused"));
+                        Acted::RepoItems(previewed(store, &guard, |lock| {
+                            repo_items::run_locked(store, lock, plan, true)
+                        })?)
                     }
                 }
             }
-            Ok(report(format!(
-                "Completed {op:?}; review Changes for Incoming/Conflicts"
-            )))
-        }
-        ActionReq::Revert(hash) => {
-            let c = crate::history::revert(store, &hash, changes::agent(store).as_deref())?;
-            Ok(report(format!("Reverted in {}; see Incoming", c.short)))
-        }
-        ActionReq::MergePull => {
-            let p = crate::remote::pull(store, None, crate::remote::PullMode::Merge)?;
-            let mut r = report(if p.conflicts.is_empty() {
-                "Pulled; see Incoming".into()
-            } else {
-                "Merge conflicts: resolve in Changes → Conflicts, then Git C (continue), or X (abort)".into()
-            });
-            r.merge_conflicts = !p.conflicts.is_empty();
-            Ok(r)
-        }
-        ActionReq::ContinuePull => {
-            crate::remote::pull_continue(store)?;
-            Ok(report("Merge committed; see Incoming".into()))
-        }
-        ActionReq::AbortPull => {
-            crate::remote::pull_abort(store)?;
-            Ok(report("Merge aborted".into()))
-        }
-        ActionReq::Bulk {
-            entries,
-            drop_only,
-            refused,
-        } => {
-            let marks = pending::marks(&pending::load(store)?);
-            let tracked = source::load(&store.repo())?;
-            let skip = refused.lock().expect("refused set").clone();
-            let settled = |e: &BulkEntry| {
-                skip.contains(&e.path)
-                    || marks.contains_key(&e.rel)
-                    || !matches!(
-                        tracked.state_of(&e.rel, e.is_dir),
-                        source::TrackState::New | source::TrackState::Untracked
-                    )
-            };
-            let pick = |keep: &dyn Fn(&BulkEntry) -> bool| -> Vec<std::path::PathBuf> {
-                entries
-                    .iter()
-                    .filter(|e| keep(e))
-                    .map(|e| e.path.clone())
-                    .collect()
-            };
-            let (paths, none) = if drop_only {
-                (
-                    pick(&|e| marks.contains_key(&e.rel)),
-                    "nothing pending in this folder",
-                )
-            } else {
-                let rest = pick(&|e| !settled(e));
-                if rest.is_empty() {
-                    // Only a tracked file or a tracked folder counts as tracked;
-                    // a folder that merely holds tracked files does not.
-                    let live: Vec<&BulkEntry> =
-                        entries.iter().filter(|e| !skip.contains(&e.path)).collect();
-                    let all_tracked = !live.is_empty()
-                        && live.iter().all(|e| {
-                            !marks.contains_key(&e.rel)
-                                && matches!(
-                                    tracked.state_of(&e.rel, e.is_dir),
-                                    source::TrackState::Tracked | source::TrackState::TrackedFolder
-                                )
-                        });
-                    if all_tracked {
-                        let mut r = report(format!("Untrack {} entries?", live.len()));
-                        r.confirm_untrack = live.into_iter().cloned().collect();
-                        return Ok(r);
-                    }
-                }
-                (rest, "nothing to track here")
-            };
-            if paths.is_empty() {
-                return Ok(report(none.into()));
+            ActionReq::Revert(hash) => Acted::Undo(crate::operation::undo::revert(store, &hash)?),
+            ActionReq::MergePlan => {
+                Acted::MergePlan(Box::new(crate::operation::pull::plan_merge(store)?))
             }
-            let one = (paths.len() == 1).then(|| paths[0].clone());
-            let mut r = match run_action(store, ActionReq::Toggle(paths)) {
-                Err(e) if !crate::lock::is_busy(&e) => {
-                    refused.lock().expect("refused set").extend(one);
-                    return Err(e);
-                }
-                other => other?,
-            };
-            refused
-                .lock()
-                .expect("refused set")
-                .extend(r.refused.iter().cloned());
-            r.refused.clear();
-            Ok(r)
-        }
-        ActionReq::Toggle(paths) => {
-            let requester = "human";
-            let mut messages = Vec::new();
-            let (mut tracks, mut untracks, mut dropped) = (0, 0, 0);
-            let mut refused = Vec::new();
-            let mut hps = Vec::new();
-            let mut origin = Vec::new();
-            let mut added = Vec::new();
-            for p in &paths {
-                match crate::home_paths::resolve_home_path(
-                    store,
-                    &p.to_string_lossy(),
-                    &store.dirs.home,
-                ) {
-                    Ok(hp) => {
-                        hps.push(hp);
-                        origin.push(p);
-                    }
-                    Err(e) => refused.push((p.clone(), format!("{e:#}"))),
-                }
-            }
-            for (p, result) in origin
-                .into_iter()
-                .zip(crate::toggle::toggle_many(store, &hps, requester)?)
-            {
-                match result {
-                    Ok(t) => {
-                        match (&t.added, &t.dropped) {
-                            (Some(i), _) if matches!(i.request, pending::Request::Untrack(_)) => {
-                                untracks += 1
-                            }
-                            (Some(_), _) => tracks += 1,
-                            (_, Some(_)) => dropped += 1,
-                            _ => {}
-                        }
-                        added.extend(t.added);
-                        messages.push(t.message)
-                    }
-                    Err(e) => refused.push((p.clone(), format!("{e:#}"))),
-                }
-            }
-            let items = |n: usize| if n == 1 { "item" } else { "items" };
-            let mut parts = Vec::new();
-            if tracks > 0 {
-                parts.push(format!("Added {tracks} pending {}", items(tracks)));
-            }
-            if dropped > 0 {
-                parts.push(format!("Dropped {dropped} pending {}", items(dropped)));
-            }
-            if untracks > 0 {
-                let s = if untracks == 1 { "untrack" } else { "untracks" };
-                parts.push(format!("{untracks} {s} added"));
-            }
-            if !refused.is_empty() {
-                parts.push(format!("{} refused", refused.len()));
-            }
-            let mut message = match (messages.len(), refused.len()) {
-                (1, 0) => messages.remove(0),
-                (0, 1) => return Err(anyhow::anyhow!(refused.remove(0).1)),
-                _ if parts.is_empty() => "No pending changes".to_string(),
-                _ => parts.join(", "),
-            };
-            let mut results = None;
-            if let Some(r) = apply_at_once(store, &added)? {
-                message = r.message;
-                results = r.results;
-                if !refused.is_empty() {
-                    message.push_str(&format!(", {} refused", refused.len()));
-                }
-            }
-            let detail = (!refused.is_empty()).then(|| {
-                let mut d = format!("{}:", message);
-                for (p, why) in &refused {
-                    let rel = p.strip_prefix(&store.dirs.home).unwrap_or(p).display();
-                    d.push_str(&format!("\n~/{rel}: {why}"));
-                }
-                d
-            });
-            let refused: Vec<_> = refused.into_iter().map(|(p, _)| p).collect();
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message,
-                results,
-                amend_message: None,
-                detail,
+            ActionReq::MergePull(plan) => Acted::Pull(crate::operation::pull::merge(store, &plan)?),
+            ActionReq::ContinuePull => Acted::Pull(crate::operation::pull::merge_continue(store)?),
+            ActionReq::AbortPull => Acted::Pull(crate::operation::pull::merge_abort(store)?),
+            ActionReq::Bulk {
+                entries,
+                drop_only,
                 refused,
-                sync_plan: None,
-            })
-        }
-        ActionReq::Hide(path, is_dir) => {
-            let hp = crate::home_paths::resolve_home_path(
-                store,
-                &path.to_string_lossy(),
-                &store.dirs.home,
-            )?;
-            let t = crate::toggle::toggle_hide(store, &hp, is_dir, "human")?;
-            if let Some(r) = apply_at_once(store, t.added.as_slice())? {
-                return Ok(r);
-            }
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message: t.message,
-                results: None,
-                amend_message: None,
-                detail: None,
-                refused: Vec::new(),
-                sync_plan: None,
-            })
-        }
-        ActionReq::Drop(id) => {
-            let lock = store.lock()?;
-            let gone = pending::drop_items(store, &lock, &[id])?;
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message: format!("Dropped {}: {}", gone[0].label(), gone[0].summary),
-                results: None,
-                amend_message: None,
-                detail: None,
-                refused: Vec::new(),
-                sync_plan: None,
-            })
-        }
-        ActionReq::Stage(sel) => {
-            let d = changes::stage(store, sel.as_deref(), false)?;
-            Ok(report(done_message("Staged", &d)))
-        }
-        ActionReq::Unstage(sel) => {
-            let d = changes::unstage(store, sel.as_deref(), false)?;
-            Ok(report(done_message("Unstaged", &d)))
-        }
-        ActionReq::Hunks {
-            path,
-            side,
-            sel,
-            expect,
-        } => {
-            let d = crate::hunks::apply(store, &path, side, &sel, Some(&expect), false)?;
-            Ok(report(format!(
-                "{} {} changed line(s) of {}",
-                if side == crate::hunks::Side::Stage {
-                    "Staged"
+            } => {
+                let marks = pending::marks(&pending::load(store)?);
+                let tracked = source::load(&store.repo())?;
+                let skip = refused.lock().expect("refused set").clone();
+                let settled = |e: &BulkEntry| {
+                    skip.contains(&e.path)
+                        || marks.contains_key(&e.rel)
+                        || !matches!(
+                            tracked.state_of(&e.rel, e.is_dir),
+                            source::TrackState::New | source::TrackState::Untracked
+                        )
+                };
+                let pick = |keep: &dyn Fn(&BulkEntry) -> bool| -> Vec<std::path::PathBuf> {
+                    entries
+                        .iter()
+                        .filter(|e| keep(e))
+                        .map(|e| e.path.clone())
+                        .collect()
+                };
+                let (paths, none) = if drop_only {
+                    (
+                        pick(&|e| marks.contains_key(&e.rel)),
+                        "nothing pending in this folder",
+                    )
                 } else {
-                    "Unstaged"
-                },
-                d.lines,
-                d.path
-            )))
-        }
-        ActionReq::Commit { message, amend } => {
-            let c = changes::commit(
+                    let rest = pick(&|e| !settled(e));
+                    if rest.is_empty() {
+                        // Only a tracked file or a tracked folder counts as tracked;
+                        // a folder that merely holds tracked files does not.
+                        let live: Vec<&BulkEntry> =
+                            entries.iter().filter(|e| !skip.contains(&e.path)).collect();
+                        let all_tracked = !live.is_empty()
+                            && live.iter().all(|e| {
+                                !marks.contains_key(&e.rel)
+                                    && matches!(
+                                        tracked.state_of(&e.rel, e.is_dir),
+                                        source::TrackState::Tracked
+                                            | source::TrackState::TrackedFolder
+                                    )
+                            });
+                        if all_tracked {
+                            return Ok(Acted::ConfirmUntrack(live.into_iter().cloned().collect()));
+                        }
+                    }
+                    (rest, "nothing to track here")
+                };
+                if paths.is_empty() {
+                    return Ok(Acted::Said(none.into()));
+                }
+                let one = (paths.len() == 1).then(|| paths[0].clone());
+                match ActionReq::Toggle(paths).run(store) {
+                    Err(e) if !crate::lock::is_busy(&e) => {
+                        refused.lock().expect("refused set").extend(one);
+                        return Err(e);
+                    }
+                    other => other?,
+                }
+            }
+            ActionReq::Toggle(paths) => {
+                let requester = &pending::requester(store);
+                let mut messages = Vec::new();
+                let (mut tracks, mut untracks, mut dropped) = (0, 0, 0);
+                let mut refused = Vec::new();
+                let mut hps = Vec::new();
+                let mut origin = Vec::new();
+                let mut added = Vec::new();
+                for p in &paths {
+                    match crate::home_paths::resolve_home_path(
+                        store,
+                        &p.to_string_lossy(),
+                        &store.dirs.home,
+                    ) {
+                        Ok(hp) => {
+                            hps.push(hp);
+                            origin.push(p);
+                        }
+                        Err(e) => refused.push((p.clone(), format!("{e:#}"))),
+                    }
+                }
+                for (p, result) in origin
+                    .into_iter()
+                    .zip(crate::toggle::toggle_many(store, &hps, requester)?)
+                {
+                    match result {
+                        Ok(t) => {
+                            match (&t.added, &t.dropped) {
+                                (Some(i), _)
+                                    if matches!(i.request, pending::Request::Untrack(_)) =>
+                                {
+                                    untracks += 1
+                                }
+                                (Some(_), _) => tracks += 1,
+                                (_, Some(_)) => dropped += 1,
+                                _ => {}
+                            }
+                            added.extend(t.added);
+                            messages.push(t.message)
+                        }
+                        Err(e) => refused.push((p.clone(), format!("{e:#}"))),
+                    }
+                }
+                let items = |n: usize| if n == 1 { "item" } else { "items" };
+                let mut parts = Vec::new();
+                if tracks > 0 {
+                    parts.push(format!("Added {tracks} pending {}", items(tracks)));
+                }
+                if dropped > 0 {
+                    parts.push(format!("Dropped {dropped} pending {}", items(dropped)));
+                }
+                if untracks > 0 {
+                    let s = if untracks == 1 { "untrack" } else { "untracks" };
+                    parts.push(format!("{untracks} {s} added"));
+                }
+                if !refused.is_empty() {
+                    parts.push(format!("{} refused", refused.len()));
+                }
+                let message = match (messages.len(), refused.len()) {
+                    (1, 0) => messages.remove(0),
+                    (0, 1) => return Err(anyhow::anyhow!(refused.remove(0).1)),
+                    _ if parts.is_empty() => "No pending changes".to_string(),
+                    _ => parts.join(", "),
+                };
+                Acted::Toggled(super::jobs::Toggled {
+                    message,
+                    refused,
+                    at_once: apply_at_once(store, added)?,
+                })
+            }
+            ActionReq::Hide(path, is_dir) => {
+                let hp = crate::home_paths::resolve_home_path(
+                    store,
+                    &path.to_string_lossy(),
+                    &store.dirs.home,
+                )?;
+                let t = crate::toggle::toggle_hide(store, &hp, is_dir, &pending::requester(store))?;
+                Acted::Hidden {
+                    message: t.message,
+                    at_once: apply_at_once(store, t.added.into_iter().collect())?,
+                }
+            }
+            ActionReq::Drop(id) => {
+                Acted::Dropped(crate::operation::items::drop_items(store, &[id])?)
+            }
+            ActionReq::Stage(sel) => Acted::Index(crate::operation::index::stage(
                 store,
-                &CommitOpts {
+                sel.as_deref(),
+                false,
+            )?),
+            ActionReq::Unstage(sel) => Acted::Index(crate::operation::index::unstage(
+                store,
+                sel.as_deref(),
+                false,
+            )?),
+            ActionReq::Hunks {
+                path,
+                side,
+                sel,
+                expect,
+            } => Acted::Index(crate::operation::index::lines(
+                store,
+                &path,
+                side,
+                &sel,
+                Some(&expect),
+                false,
+            )?),
+            ActionReq::Commit { message, amend } => {
+                let opts = CommitOpts {
                     messages: vec![message],
                     amend,
                     dry_run: false,
                     interactive: false,
                     template: None,
-                },
-            )?;
-            Ok(report(format!(
-                "{} {} ({} file(s))",
-                if amend { "Amended" } else { "Committed" },
-                c.commit.unwrap_or_default(),
-                c.files
-            )))
-        }
-        ActionReq::LoadAmend => {
-            changes::ensure_amendable(store)?;
-            let mut r = report(String::new());
-            r.amend_message = Some(changes::last_message(store)?);
-            Ok(r)
-        }
-        ActionReq::Discard(paths) => {
-            let mut items = Vec::new();
-            for p in &paths {
-                items.push(changes::plan_discard(store, p, "human")?);
+                };
+                Acted::Index(crate::operation::index::commit(store, &opts)?)
             }
-            let results = crate::review::apply_now(store, &items)?;
-            if let Some(bad) = results
-                .iter()
-                .find(|r| r.status != crate::review::Outcome::Applied)
-            {
-                anyhow::bail!(
-                    bad.message
-                        .clone()
-                        .unwrap_or_else(|| "discard failed".into())
-                );
+            ActionReq::LoadAmend => Acted::Amend(crate::operation::index::amend_message(store)?),
+            ActionReq::PlanDiscard(paths) => {
+                let plan = paths
+                    .iter()
+                    .map(|p| crate::operation::discard::plan(store, p))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let lines = crate::operation::shown(store, &plan)?;
+                Acted::DiscardPlan(paths, Box::new(Shown { plan, lines }))
             }
-            let note = results[0].message.clone().unwrap_or_default();
-            Ok(report(format!(
-                "Discarded {} ({note})",
-                if paths.len() == 1 {
-                    crate::home_paths::tilde(&paths[0])
-                } else {
-                    format!("{} items", paths.len())
-                }
-            )))
-        }
-        ActionReq::ApplyIncoming(sel) => {
-            let a = changes::apply_incoming(store, sel.as_deref(), false)?;
-            if !a.failed.is_empty() {
-                anyhow::bail!(
-                    "could not write {}: {}",
-                    a.failed.join(", "),
-                    a.error.unwrap_or_default()
-                );
+            // The y in the discard dialog is the human's yes to the plan it
+            // showed.
+            ActionReq::Discard(plan) => {
+                Acted::Discarded(crate::operation::discard::run(store, *plan, true)?)
             }
-            let snap = a
-                .snapshot
-                .map_or(String::new(), |id| format!(", snapshot {id}"));
-            let replaced = if a.replaced_existing.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; replaced {} existing file(s) ({}): undo with `dw snapshot restore`",
-                    a.replaced_existing.len(),
-                    a.replaced_existing
-                        .iter()
-                        .map(|f| crate::home_paths::tilde(f))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            Ok(report(format!(
-                "Applied {} file(s){snap}{replaced}",
-                a.applied.len()
-            )))
-        }
-        ActionReq::Resolve(path, text) => {
-            let r = crate::conflicts::resolve(
+            ActionReq::ApplyIncoming(sel) => {
+                Acted::Apply(crate::operation::apply::run(store, sel.as_deref())?)
+            }
+            ActionReq::Resolve(path, text) => {
+                use crate::operation::resolve;
+                // The w on the picked text is the human's yes.
+                let how = crate::conflicts::How::Text(text.0);
+                Acted::Resolve(resolve::run(store, &path, how, true)?)
+            }
+            ActionReq::Undo => Acted::Undo(crate::operation::undo::undo(store)?),
+            ActionReq::Fetch => Acted::Pull(crate::operation::pull::fetch(store, true)?),
+            ActionReq::Pull => Acted::Pull(crate::operation::pull::pull(
                 store,
-                &path,
-                crate::conflicts::How::Text(text.0),
-                "human",
-            )?;
-            Ok(report(format!("Resolved {}; staged", r.path)))
-        }
-        ActionReq::Undo => {
-            let done = crate::undo::undo(store, false)?;
-            Ok(report(format!("Undid: {}", done.summary)))
-        }
-        ActionReq::Fetch => {
-            let f = crate::remote::fetch(store, true, None)?;
-            Ok(report(match (f.ahead, f.behind) {
-                (Some(a), Some(b)) => {
-                    format!("Fetched {}: ahead {a}, behind {b}", f.remotes.join(", "))
+                None,
+                crate::remote::PullMode::Rebase,
+            )?),
+            ActionReq::PlanPush => {
+                use crate::operation::push;
+                match push::plan(store, &[crate::remote::default_remote(store)?])? {
+                    // Nothing to confirm: it says so, and settles pending
+                    // pushes already satisfied.
+                    plan @ push::Plan::UpToDate { .. } => {
+                        Acted::Push(push::run(store, plan, true)?)
+                    }
+                    plan @ push::Plan::Push { .. } => {
+                        let push::Plan::Push { item, .. } = &plan else {
+                            unreachable!()
+                        };
+                        let lines = crate::operation::shown(store, std::slice::from_ref(&**item))?;
+                        Acted::PushPlan(Box::new(Shown { plan, lines }))
+                    }
                 }
-                _ => format!("Fetched {}", f.remotes.join(", ")),
-            }))
-        }
-        ActionReq::Pull => {
-            let p = crate::remote::pull(store, None, crate::remote::PullMode::Rebase)?;
-            Ok(report(if p.commits == 0 {
-                format!("Up to date with {}", p.remote)
-            } else {
-                format!(
-                    "Pulled {} commit(s) from {}: see the Incoming tab",
-                    p.commits, p.remote
-                )
-            }))
-        }
-        ActionReq::Push => {
-            let done = crate::remote::push(store, &[crate::remote::default_remote(store)?])?;
-            let mut msg = format!("Pushed {} to {}", done[0].branch, done[0].remote);
-            let satisfied = crate::remote::forget_satisfied(store, &done);
-            if !satisfied.is_empty() {
-                msg.push_str(&format!(
-                    "; removed {} satisfied pending push(es)",
-                    satisfied.len()
-                ));
             }
-            Ok(report(msg))
-        }
-        ActionReq::SyncPlan => {
-            let opts = crate::sync::Opts::default();
-            let pulled = crate::sync::pull(store, &opts)?;
-            let plan = crate::sync::plan(store, &opts, Some(pulled), crate::sync::PushMode::Run)?;
-            if plan.is_empty() {
-                return Ok(report("Nothing to sync: everything is backed up".into()));
+            // The y in the push dialog is the human's yes to the plan it
+            // showed.
+            ActionReq::Push(shown) => {
+                let Shown { plan, lines } = *shown;
+                Acted::Push(crate::operation::push::run_shown(store, plan, &lines)?)
             }
-            Ok(ActionReport {
-                sync_plan: Some(Box::new(plan)),
-                ..report("Sync plan ready: y runs it".into())
-            })
-        }
-        ActionReq::SyncUnlock(plan, pass) => {
-            if let Err(e) = crate::vault::unlock(store, &pass.0) {
-                return Ok(ActionReport {
-                    sync_plan: Some(plan),
-                    ..report(format!("Vault not unlocked: {e:#}"))
-                });
-            }
-            let opts = crate::sync::Opts::default();
-            let now = crate::sync::plan(
+            // The plan is shown to whoever asks; y is the human's yes.
+            ActionReq::SyncPlan => Acted::SyncPlan(crate::operation::sync::plan(
                 store,
-                &opts,
-                Some(plan.pull.clone()),
-                crate::sync::PushMode::Run,
-            )?;
-            Ok(ActionReport {
-                sync_plan: Some(Box::new(now)),
-                ..report("Vault unlocked: the plan is made again; y runs it".into())
-            })
-        }
-        ActionReq::Sync(plan) => {
-            let opts = crate::sync::Opts::default();
-            if let Some(now) =
-                crate::sync::changed_since(store, &opts, &plan, crate::sync::PushMode::Run)?
-            {
-                return Ok(ActionReport {
-                    sync_plan: Some(Box::new(now)),
-                    ..report("HOME changed since the plan was shown: review the new plan".into())
-                });
+                &crate::sync::Opts::default(),
+                true,
+            )?),
+            ActionReq::SyncUnlock(plan, pass) => {
+                if let Err(e) = crate::vault::unlock(store, &pass.0) {
+                    return Ok(Acted::SyncUnlocked {
+                        plan,
+                        refused: Some(format!("{e:#}")),
+                    });
+                }
+                let opts = crate::sync::Opts::default();
+                let now = crate::operation::sync::replan(store, &opts, &plan, true)?;
+                Acted::SyncUnlocked {
+                    plan: Box::new(now),
+                    refused: None,
+                }
             }
-            let done = crate::sync::run(store, &opts, &plan, crate::sync::PushMode::Run, false);
-            let lines = done.lines();
-            let left_out = match done.vault_locked.len() {
-                0 => String::new(),
-                n => format!("; {n} need the vault and were left out (S, then u unlocks)"),
-            };
-            if let Some(stop) = &done.stop {
-                let mut text = lines;
-                text.push(format!("sync stopped: {}", stop.message));
-                anyhow::bail!(text.join("\n"));
+            ActionReq::Sync(plan) => {
+                let opts = crate::sync::Opts::default();
+                Acted::Sync(crate::operation::sync::run(
+                    store, &opts, &plan, true, false,
+                )?)
             }
-            Ok(report(if lines.is_empty() {
-                "Synced: nothing to do".into()
-            } else {
-                format!(
-                    "Synced: {} applied, {} staged{}{}{left_out}",
-                    done.applied.len(),
-                    done.staged.len(),
-                    done.commit
-                        .as_ref()
-                        .map_or(String::new(), |c| format!(", committed {c}")),
-                    done.pushed
-                        .as_ref()
-                        .map_or(String::new(), |p| format!(", pushed {p}"))
-                )
-            }))
-        }
-        ActionReq::Assign(paths, edits) => {
-            let mut homes = Vec::new();
-            for p in &paths {
-                homes.push(crate::home_paths::resolve_home_path(
+            ActionReq::Assign(paths, edits) => {
+                let mut homes = Vec::new();
+                for p in &paths {
+                    homes.push(crate::home_paths::resolve_home_path(
+                        store,
+                        p,
+                        &store.dirs.home,
+                    )?);
+                }
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::machines::plan_assign(
                     store,
-                    p,
-                    &store.dirs.home,
-                )?);
+                    &ctx,
+                    &homes,
+                    &edits,
+                    false,
+                    &pending::requester(store),
+                )?;
+                add_item(store, item)?
             }
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::machines::plan_assign(store, &ctx, &homes, &edits, false, "human")?;
-            add_item(store, item)
-        }
-        ActionReq::Variant(path, target) => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::variants::plan_add(store, &ctx, &hp, &target, "human")?;
-            add_item(store, item)
-        }
-        ActionReq::VariantRemove(path, target) => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            add_item(
-                store,
-                crate::variants::plan_remove(store, &ctx, &hp, &target, "human")?,
-            )
-        }
-        ActionReq::Unset { name, target } => {
-            let ctx = crate::plan::Ctx::load(store)?;
-            add_item(
-                store,
-                crate::values::plan_unset(store, &ctx, &name, target.as_deref(), "human")?,
-            )
-        }
-        ActionReq::Wire {
-            path,
-            name,
-            literal,
-        } => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            add_item(
-                store,
-                crate::values::plan_wire_literal(
+            ActionReq::Variant(path, target) => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::variants::plan_add(
                     store,
                     &ctx,
                     &hp,
+                    &target,
+                    &pending::requester(store),
+                )?;
+                add_item(store, item)?
+            }
+            ActionReq::VariantRemove(path, target) => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                add_item(
+                    store,
+                    crate::variants::plan_remove(
+                        store,
+                        &ctx,
+                        &hp,
+                        &target,
+                        &pending::requester(store),
+                    )?,
+                )?
+            }
+            ActionReq::Unset { name, target } => {
+                let ctx = crate::plan::Ctx::load(store)?;
+                add_item(
+                    store,
+                    crate::values::plan_unset(
+                        store,
+                        &ctx,
+                        &name,
+                        target.as_deref(),
+                        &pending::requester(store),
+                    )?,
+                )?
+            }
+            ActionReq::Wire {
+                path,
+                name,
+                literal,
+            } => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                add_item(
+                    store,
+                    crate::values::plan_wire_literal(
+                        store,
+                        &ctx,
+                        &hp,
+                        &name,
+                        literal.as_deref(),
+                        &pending::requester(store),
+                    )?,
+                )?
+            }
+            ActionReq::AddItem(item) => add_item(store, *item)?,
+            ActionReq::OpenFile(path) => Acted::Said(super::ext::open(store, &path)?),
+            ActionReq::CopyPath(text) => Acted::Said(super::ext::copy(store, &text)?),
+            ActionReq::Value {
+                name,
+                target,
+                value,
+            } => {
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::values::plan_set(
+                    store,
+                    &ctx,
                     &name,
-                    literal.as_deref(),
-                    "human",
-                )?,
-            )
-        }
-        ActionReq::AddItem(item) => add_item(store, *item),
-        ActionReq::OpenFile(path) => Ok(report(super::ext::open(store, &path)?)),
-        ActionReq::CopyPath(text) => Ok(report(super::ext::copy(store, &text)?)),
-        ActionReq::Value {
-            name,
-            target,
-            value,
-        } => {
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item =
-                crate::values::plan_set(store, &ctx, &name, target.as_deref(), &value, "human")?;
-            add_item(store, item)
-        }
-        ActionReq::Encrypt(path) => {
-            let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            let item = crate::encfile::plan(store, &ctx, &hp, "human")?;
-            add_item(store, item)
-        }
-        ActionReq::SecretSet {
-            name,
-            target,
-            value,
-        } => {
-            crate::secrets::set(store, &name, target.as_deref(), &value.0)?;
-            Ok(report(format!(
-                "Secret {name} stored in the vault (staged)"
-            )))
-        }
-        ActionReq::Unlock(pass) => {
-            crate::vault::unlock(store, &pass.0)?;
-            Ok(report("Vault unlocked".into()))
-        }
-        ActionReq::Lock => {
-            crate::vault::session::end(store)?;
-            Ok(report("Vault locked".into()))
-        }
-        ActionReq::Apply(ids) => {
-            let results = crate::review::apply_pending(store, Some(&ids))?;
-            let applied = results
-                .iter()
-                .filter(|r| r.status == crate::review::Outcome::Applied)
-                .count();
-            Ok(ActionReport {
-                confirm_untrack: Vec::new(),
-                merge_conflicts: false,
-                message: format!("Applied {applied} of {} item(s)", results.len()),
-                results: Some(results),
-                amend_message: None,
-                detail: None,
-                refused: Vec::new(),
-                sync_plan: None,
-            })
-        }
+                    target.as_deref(),
+                    &value,
+                    &pending::requester(store),
+                )?;
+                add_item(store, item)?
+            }
+            ActionReq::Encrypt(path) => {
+                let hp = crate::home_paths::resolve_home_path(store, &path, &store.dirs.home)?;
+                let ctx = crate::plan::Ctx::load(store)?;
+                let item = crate::encfile::plan(store, &ctx, &hp, &pending::requester(store))?;
+                add_item(store, item)?
+            }
+            ActionReq::SecretSet {
+                name,
+                target,
+                value,
+            } => Acted::Vault(crate::operation::vault::store_secret(
+                store,
+                &name,
+                target.as_deref(),
+                &value.0,
+            )?),
+            ActionReq::Unlock(pass) => {
+                Acted::Vault(crate::operation::vault::unlock(store, &pass.0)?)
+            }
+            ActionReq::Lock => Acted::Vault(crate::operation::vault::lock(store)?),
+            // The human's yes in the review; the results open in a dialog.
+            ActionReq::Apply(ids) => Acted::Applied(crate::operation::items::apply_pending(
+                store,
+                Some(&ids),
+                true,
+            )?),
+        })
     }
 }
 
@@ -5064,7 +5151,13 @@ mod tests {
                 text: String::new(),
                 amend: false,
             })),
-            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(vec![".zshrc".into()])),
+            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(
+                vec![".zshrc".into()],
+                Box::new(Shown {
+                    plan: Vec::new(),
+                    lines: Vec::new(),
+                }),
+            )),
             Scope::ConfirmUntrack => Some(Dialog::ConfirmUntrack(vec![BulkEntry {
                 path: "/home/.zshrc".into(),
                 rel: ".zshrc".into(),
@@ -5075,7 +5168,13 @@ mod tests {
                 files: Vec::new(),
                 replaced: Vec::new(),
             }),
-            Scope::ConfirmPush => Some(Dialog::ConfirmPush),
+            Scope::ConfirmPush => Some(Dialog::ConfirmPush(Box::new(Shown {
+                plan: crate::operation::push::Plan::UpToDate {
+                    remotes: vec!["origin".into()],
+                    branch: "main".into(),
+                },
+                lines: Vec::new(),
+            }))),
             Scope::ConfirmRevert => Some(Dialog::ConfirmRevert("abc123".into())),
             Scope::GitConfirm => Some(Dialog::GitConfirm {
                 op: GitOp::StashPush,
@@ -5137,7 +5236,7 @@ mod tests {
             }),
             Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
                 id: None,
-                request: crate::pending::Request::SettingSet(kinds::SettingSet {
+                request: crate::pending::Request::SettingSet(crate::kinds::SettingSet {
                     key: "default_branch=main".into(),
                     name: "default_branch".into(),
                     value: Some("main".into()),

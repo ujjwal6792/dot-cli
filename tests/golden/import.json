@@ -1,0 +1,500 @@
+$ [gamma] dw init --name gamma --json
+exit 0
+--- stdout
+{
+  "machine": {
+    "distribution": "macos",
+    "families": [],
+    "name": "gamma",
+    "platform": "darwin",
+    "retired": false
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw track ~/.zshrc ~/.gitconfig ~/.config/nvim/init.lua"
+    }
+  ],
+  "registered": true,
+  "repository": "<gamma>/home/.local/share/dotwarden/repo"
+}
+--- stderr
+
+$ [gamma] dw import --bare ~/.cfg --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "apply": false,
+  "dry_run": true,
+  "grouping": {
+    "files": [
+      "~/.zshrc"
+    ],
+    "folders": [
+      {
+        "files": 1,
+        "path": "~/.config/nvim"
+      }
+    ]
+  },
+  "items": [
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "files": [
+          {
+            "path": ".config/nvim/init.lua",
+            "symlink": false
+          }
+        ],
+        "folder": true,
+        "guard": {
+          "home": {
+            ".config/nvim/init.lua": "file:8:<time>:644:db5e07070d54f243"
+          },
+          "repo": {
+            "folder:.config/nvim": "no",
+            "hidden:.config/nvim/init.lua": "no",
+            "tracked:.config/nvim/init.lua": "-"
+          }
+        },
+        "id": null,
+        "import": {
+          "from": "~/.cfg",
+          "head": "<id>"
+        },
+        "kind": "track",
+        "path": ".config/nvim",
+        "preview": {
+          "applies_to": "all machines",
+          "data": [
+            "record ~/.config/nvim as a tracked folder"
+          ],
+          "effects": [],
+          "files": [
+            {
+              "action": "add",
+              "kind": "file",
+              "source": "home/dot_config/nvim/init.lua",
+              "target": ".config/nvim/init.lua"
+            }
+          ],
+          "notes": [
+            "new files that appear in this folder later show as New; nothing is added automatically"
+          ],
+          "rules": []
+        },
+        "record_folder": true,
+        "requester": "human",
+        "summary": "Track folder ~/.config/nvim (1 file)"
+      }
+    },
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "files": [
+          {
+            "path": ".zshrc",
+            "symlink": false
+          }
+        ],
+        "folder": false,
+        "guard": {
+          "home": {
+            ".zshrc": "file:11:<time>:644:b953cd8bb9500fe0"
+          },
+          "repo": {
+            "hidden:.zshrc": "no",
+            "tracked:.zshrc": "-"
+          }
+        },
+        "id": null,
+        "import": {
+          "from": "~/.cfg",
+          "head": "<id>"
+        },
+        "kind": "track",
+        "path": ".zshrc",
+        "preview": {
+          "applies_to": "all machines",
+          "data": [],
+          "effects": [],
+          "files": [
+            {
+              "action": "add",
+              "kind": "file",
+              "source": "home/dot_zshrc",
+              "target": ".zshrc"
+            }
+          ],
+          "notes": [],
+          "rules": []
+        },
+        "record_folder": false,
+        "requester": "human",
+        "summary": "Track ~/.zshrc"
+      }
+    }
+  ],
+  "label": "Import from ~/.cfg at <id>",
+  "listed": 2,
+  "skipped": [],
+  "source": {
+    "from": "~/.cfg",
+    "head": "<id>"
+  }
+}
+--- stderr
+
+$ [gamma] (agent fable) dw import --bare ~/.cfg --json
+exit 0
+--- stdout
+{
+  "actor": "fable",
+  "added": [
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "files": [
+          {
+            "path": ".config/nvim/init.lua",
+            "symlink": false
+          }
+        ],
+        "folder": true,
+        "guard": {
+          "home": {
+            ".config/nvim/init.lua": "file:8:<time>:644:db5e07070d54f243"
+          },
+          "repo": {
+            "folder:.config/nvim": "no",
+            "hidden:.config/nvim/init.lua": "no",
+            "tracked:.config/nvim/init.lua": "-"
+          }
+        },
+        "id": 1,
+        "import": {
+          "from": "~/.cfg",
+          "head": "<id>"
+        },
+        "kind": "track",
+        "path": ".config/nvim",
+        "preview": {
+          "applies_to": "all machines",
+          "data": [
+            "record ~/.config/nvim as a tracked folder"
+          ],
+          "effects": [],
+          "files": [
+            {
+              "action": "add",
+              "kind": "file",
+              "source": "home/dot_config/nvim/init.lua",
+              "target": ".config/nvim/init.lua"
+            }
+          ],
+          "notes": [
+            "new files that appear in this folder later show as New; nothing is added automatically"
+          ],
+          "rules": []
+        },
+        "record_folder": true,
+        "requester": "fable",
+        "summary": "Track folder ~/.config/nvim (1 file)"
+      },
+      "replaced": false
+    },
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "files": [
+          {
+            "path": ".zshrc",
+            "symlink": false
+          }
+        ],
+        "folder": false,
+        "guard": {
+          "home": {
+            ".zshrc": "file:11:<time>:644:b953cd8bb9500fe0"
+          },
+          "repo": {
+            "hidden:.zshrc": "no",
+            "tracked:.zshrc": "-"
+          }
+        },
+        "id": 2,
+        "import": {
+          "from": "~/.cfg",
+          "head": "<id>"
+        },
+        "kind": "track",
+        "path": ".zshrc",
+        "preview": {
+          "applies_to": "all machines",
+          "data": [],
+          "effects": [],
+          "files": [
+            {
+              "action": "add",
+              "kind": "file",
+              "source": "home/dot_zshrc",
+              "target": ".zshrc"
+            }
+          ],
+          "notes": [],
+          "rules": []
+        },
+        "record_folder": false,
+        "requester": "fable",
+        "summary": "Track ~/.zshrc"
+      },
+      "replaced": false
+    }
+  ],
+  "dry_run": false,
+  "grouping": {
+    "files": [
+      "~/.zshrc"
+    ],
+    "folders": [
+      {
+        "files": 1,
+        "path": "~/.config/nvim"
+      }
+    ]
+  },
+  "label": "Import from ~/.cfg at <id>",
+  "listed": 2,
+  "next": [
+    {
+      "actor": "fable",
+      "command": "dw pending apply 1 2"
+    }
+  ],
+  "skipped": [],
+  "source": {
+    "from": "~/.cfg",
+    "head": "<id>"
+  }
+}
+--- stderr
+
+$ [gamma] dw pending list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "items": [
+    {
+      "created": "<time>",
+      "files": [
+        {
+          "path": ".config/nvim/init.lua",
+          "symlink": false
+        }
+      ],
+      "folder": true,
+      "guard": {
+        "home": {
+          ".config/nvim/init.lua": "file:8:<time>:644:db5e07070d54f243"
+        },
+        "repo": {
+          "folder:.config/nvim": "no",
+          "hidden:.config/nvim/init.lua": "no",
+          "tracked:.config/nvim/init.lua": "-"
+        }
+      },
+      "id": 1,
+      "import": {
+        "from": "~/.cfg",
+        "head": "<id>"
+      },
+      "kind": "track",
+      "path": ".config/nvim",
+      "preview": {
+        "applies_to": "all machines",
+        "data": [
+          "record ~/.config/nvim as a tracked folder"
+        ],
+        "effects": [],
+        "files": [
+          {
+            "action": "add",
+            "kind": "file",
+            "source": "home/dot_config/nvim/init.lua",
+            "target": ".config/nvim/init.lua"
+          }
+        ],
+        "notes": [
+          "new files that appear in this folder later show as New; nothing is added automatically"
+        ],
+        "rules": []
+      },
+      "record_folder": true,
+      "requester": "fable",
+      "stale": null,
+      "summary": "Track folder ~/.config/nvim (1 file)"
+    },
+    {
+      "created": "<time>",
+      "files": [
+        {
+          "path": ".zshrc",
+          "symlink": false
+        }
+      ],
+      "folder": false,
+      "guard": {
+        "home": {
+          ".zshrc": "file:11:<time>:644:b953cd8bb9500fe0"
+        },
+        "repo": {
+          "hidden:.zshrc": "no",
+          "tracked:.zshrc": "-"
+        }
+      },
+      "id": 2,
+      "import": {
+        "from": "~/.cfg",
+        "head": "<id>"
+      },
+      "kind": "track",
+      "path": ".zshrc",
+      "preview": {
+        "applies_to": "all machines",
+        "data": [],
+        "effects": [],
+        "files": [
+          {
+            "action": "add",
+            "kind": "file",
+            "source": "home/dot_zshrc",
+            "target": ".zshrc"
+          }
+        ],
+        "notes": [],
+        "rules": []
+      },
+      "record_folder": false,
+      "requester": "fable",
+      "stale": null,
+      "summary": "Track ~/.zshrc"
+    }
+  ]
+}
+--- stderr
+
+$ [gamma] dw pending apply --all --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    {
+      "id": 1,
+      "kind": "track",
+      "message": null,
+      "staged": [
+        "home/.chezmoidata/dotwarden.toml",
+        "home/dot_config/nvim/init.lua"
+      ],
+      "status": "applied",
+      "summary": "Track folder ~/.config/nvim (1 file)"
+    },
+    {
+      "id": 2,
+      "kind": "track",
+      "message": null,
+      "staged": [
+        "home/dot_zshrc"
+      ],
+      "status": "applied",
+      "summary": "Track ~/.zshrc"
+    }
+  ],
+  "dry_run": false
+}
+--- stderr
+
+$ [gamma] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<gamma>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "gamma",
+    "registered": {
+      "name": "gamma",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 3,
+    "upstream": null,
+    "ahead": null,
+    "behind": null,
+    "remotes": []
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 2,
+  "tracked_folders": 1,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".config/nvim/init.lua",
+      "state": "staged",
+      "kind": "new"
+    },
+    {
+      "path": ".zshrc",
+      "state": "staged",
+      "kind": "new"
+    },
+    {
+      "path": "home/.chezmoidata/dotwarden.toml",
+      "state": "staged",
+      "kind": "repo"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": null,
+    "last_pushed_days": null,
+    "unbacked": 5,
+    "unbacked_commits": 2,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": "never pushed · 5 unbacked"
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw remote add origin URL"
+    }
+  ]
+}
+--- stderr
+

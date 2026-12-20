@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::changes::{self, Change, ChangeKind, Place, State};
 use crate::error::{self, DwError, Kind};
+use crate::lock::Lock;
 use crate::remote::{self, PullMode};
 use crate::store::Store;
 
@@ -43,6 +44,14 @@ pub struct Stop {
     pub kind: &'static str,
     pub code: u8,
     pub message: String,
+    #[serde(skip)]
+    pub of: Kind,
+    /// The stop said without a command or a key, when what to do next is
+    /// `advice`; `message` names the commands.
+    #[serde(skip)]
+    pub said: Option<String>,
+    #[serde(skip)]
+    pub advice: Vec<crate::operation::Advice>,
 }
 
 impl Stop {
@@ -51,6 +60,9 @@ impl Stop {
             kind: kind.name(),
             code: kind.code(),
             message,
+            of: kind,
+            said: None,
+            advice: Vec::new(),
         }
     }
 
@@ -147,6 +159,11 @@ impl Plan {
 
     /// The plan as shown before the question and in the TUI dialog.
     pub fn lines(&self) -> Vec<String> {
+        self.lines_with(|s| s.message.replace('\n', " "))
+    }
+
+    /// [`Plan::lines`], with the stop said by `stop`.
+    pub fn lines_with(&self, stop: impl Fn(&Stop) -> String) -> Vec<String> {
         let mut l = vec![format!(
             "Sync {} ({} with {}):",
             self.machine,
@@ -212,7 +229,7 @@ impl Plan {
             ));
         }
         if let Some(s) = &self.stop {
-            l.push(format!("  stop    {}", s.message.replace('\n', " ")));
+            l.push(format!("  stop    {}", stop(s)));
         }
         if self.is_empty() {
             l.push("  nothing to sync: everything is backed up".into());
@@ -334,7 +351,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 const VAULT_SKIP: &str = "needs the vault, which is locked — run `dw vault unlock`";
 
-const NO_REMOTE: &str =
+pub(crate) const NO_REMOTE: &str =
     "no remote yet: commits stay on this machine; add one with `dw remote add origin URL`";
 
 /// The remote to pull from and push to; `None` when there is no remote at all.
@@ -494,7 +511,7 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
         .map(|f| crate::home_paths::tilde(f))
         .collect();
     if let Some(stop) = conflict_stop(&a.conflicts) {
-        plan.stop = Some(Stop::from_error(&stop));
+        plan.stop = Some(stop);
         return Ok(plan);
     }
     let new: Vec<String> = found
@@ -566,7 +583,8 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
 }
 
 /// Conflicts stop sync before staging, naming `dw resolve` for each file.
-fn conflict_stop(conflicts: &[String]) -> Option<anyhow::Error> {
+pub(crate) fn conflict_stop(conflicts: &[String]) -> Option<Stop> {
+    use crate::operation::Advice;
     if conflicts.is_empty() {
         return None;
     }
@@ -575,18 +593,19 @@ fn conflict_stop(conflicts: &[String]) -> Option<anyhow::Error> {
         .map(|f| crate::home_paths::tilde(f))
         .collect();
     let resolve: Vec<String> = files.iter().map(|f| format!("`dw resolve {f}`")).collect();
-    Some(
-        DwError::new(
-            Kind::Conflict,
-            format!(
-                "{} changed here and in the repository; nothing was staged. Resolve with {}, \
-                 then run `dw sync` again",
-                files.join(", "),
-                resolve.join(", ")
-            ),
-        )
-        .into(),
-    )
+    let said = format!(
+        "{} changed here and in the repository; nothing was staged",
+        files.join(", ")
+    );
+    let message = format!(
+        "{said}. Resolve with {}, then run `dw sync` again",
+        resolve.join(", ")
+    );
+    Some(Stop {
+        said: Some(said),
+        advice: vec![Advice::Resolve(conflicts.to_vec()), Advice::Sync(None)],
+        ..Stop::new(Kind::Conflict, message)
+    })
 }
 
 /// Run steps 2–5 (step 1 ran before the plan). `interactive` allows the
@@ -603,7 +622,14 @@ pub fn changed_since(
     Ok((now.lines() != shown.lines()).then_some(now))
 }
 
-pub fn run(store: &Store, opts: &Opts, plan: &Plan, push: PushMode, interactive: bool) -> Done {
+pub fn run(
+    store: &Store,
+    lock: &Lock,
+    opts: &Opts,
+    plan: &Plan,
+    push: PushMode,
+    interactive: bool,
+) -> Done {
     let mut done = Done::default();
     if let Some(stop) = &plan.stop
         && plan.apply.is_empty()
@@ -611,7 +637,7 @@ pub fn run(store: &Store, opts: &Opts, plan: &Plan, push: PushMode, interactive:
         done.stop = Some(stop.clone());
         return done;
     }
-    if let Err(e) = steps(store, opts, plan, push, interactive, &mut done) {
+    if let Err(e) = steps(store, lock, opts, plan, push, interactive, &mut done) {
         done.stop = Some(Stop::from_error(&e));
     }
     done
@@ -619,6 +645,7 @@ pub fn run(store: &Store, opts: &Opts, plan: &Plan, push: PushMode, interactive:
 
 fn steps(
     store: &Store,
+    lock: &Lock,
     opts: &Opts,
     plan: &Plan,
     push: PushMode,
@@ -626,7 +653,7 @@ fn steps(
     done: &mut Done,
 ) -> Result<()> {
     // 2. Apply Incoming files without a Local edit.
-    let a = changes::apply_incoming(store, None, false)?;
+    let a = changes::apply_incoming_held(store, None, false, Some(lock))?;
     done.applied = a
         .applied
         .iter()
@@ -651,10 +678,11 @@ fn steps(
         .map(|f| crate::home_paths::tilde(f))
         .collect();
     if let Some(stop) = conflict_stop(&a.conflicts) {
-        return Err(stop);
+        done.stop = Some(stop);
+        return Ok(());
     }
     // 3. Stage every Local and New file that can be.
-    match changes::stage(store, None, false) {
+    match changes::stage_held(store, None, false, Some(lock)) {
         Ok(d) => {
             done.staged = d.paths;
             done.skipped = d
@@ -685,7 +713,7 @@ fn steps(
         } else {
             (opts.messages.clone(), None)
         };
-        let c = changes::commit(
+        let c = changes::commit_held(
             store,
             &changes::CommitOpts {
                 messages,
@@ -694,6 +722,7 @@ fn steps(
                 interactive: interactive && opts.edit,
                 template,
             },
+            Some(lock),
         )?;
         done.commit = c.commit;
         done.subject = Some(c.subject);
@@ -710,7 +739,7 @@ fn steps(
     match push {
         PushMode::Run => {
             let pushed = remote::push(store, std::slice::from_ref(target))?;
-            done.pending_removed = remote::forget_satisfied(store, &pushed);
+            done.pending_removed = remote::forget_satisfied_locked(store, lock, &pushed);
             for p in &pushed {
                 done.pushed = Some(format!("{} to {}", p.branch, p.remote));
                 done.warnings.extend(p.warning.clone());
@@ -723,14 +752,7 @@ fn steps(
                 std::slice::from_ref(target),
                 &crate::pending::requester(store),
             )?;
-            let lock = store.lock()?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            let added = crate::pending::add(
-                store,
-                &lock,
-                vec![item],
-                &crate::guard::stale_checker(store, &ctx),
-            )?;
+            let added = crate::operation::queue(store, lock, vec![item])?;
             if let Some(a) = added.first() {
                 done.pending_push = Some(format!(
                     "{} {}",

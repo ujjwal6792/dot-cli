@@ -25,8 +25,21 @@ pub struct Applied {
 /// after the scan is refused by chezmoi instead of overwritten. A Conflict named
 /// exactly is refused (exit 5); with `--all` or a folder it is skipped and listed.
 pub fn apply_incoming(store: &Store, paths: Option<&[String]>, dry_run: bool) -> Result<Applied> {
-    let lock = (!dry_run).then(|| store.lock()).transpose()?;
-    let restored = crate::restores::apply(store, lock.as_ref(), paths, dry_run)?;
+    apply_incoming_held(store, paths, dry_run, None)
+}
+
+/// [`apply_incoming`] for a caller that may already hold the lock (`held`).
+pub(crate) fn apply_incoming_held(
+    store: &Store,
+    paths: Option<&[String]>,
+    dry_run: bool,
+    held: Option<&crate::lock::Lock>,
+) -> Result<Applied> {
+    let own = (!dry_run && held.is_none())
+        .then(|| store.lock())
+        .transpose()?;
+    let lock = held.or(own.as_ref());
+    let restored = crate::restores::apply(store, lock, paths, dry_run)?;
     let ctx = Ctx::load(store)?;
     let found = scan(store, &ctx)?;
     let pick = |state: State| -> Vec<String> {

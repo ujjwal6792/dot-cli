@@ -90,7 +90,16 @@ pub fn last_message(store: &Store) -> Result<String> {
 }
 
 pub fn commit(store: &Store, opts: &CommitOpts) -> Result<Committed> {
-    let _lock = if opts.dry_run {
+    commit_held(store, opts, None)
+}
+
+/// [`commit`] for a caller that may already hold the lock (`held`).
+pub(crate) fn commit_held(
+    store: &Store,
+    opts: &CommitOpts,
+    held: Option<&crate::lock::Lock>,
+) -> Result<Committed> {
+    let _lock = if opts.dry_run || held.is_some() {
         None
     } else {
         Some(store.lock()?)

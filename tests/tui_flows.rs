@@ -8,121 +8,20 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 
-use common::TestEnv;
-use dotwarden::hide::HideRules;
-use dotwarden::tui::app::App;
-use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
-
-fn key(c: KeyCode) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code: c,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
-}
-
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
-}
+use common::{TestEnv, Tui};
 
 impl Tui {
-    fn open(t: TestEnv) -> Self {
-        let store = Arc::new(t.store());
-        let rules = HideRules::for_store(&store).unwrap();
-        let (tx, rx) = channel();
-        let mut app = App::new(store, rules, tx.clone());
-        app.start();
-        let mut tui = Tui {
-            t,
-            app,
-            rx,
-            _tx: tx,
-        };
-        tui.settle();
-        tui
-    }
-
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn press(&mut self, c: char) {
-        self.press_key(KeyCode::Char(c));
-    }
-
-    fn press_key(&mut self, k: KeyCode) {
-        self.app.handle_event(key(k));
-        self.settle();
-    }
-
-    fn typed(&mut self, s: &str) {
-        for c in s.chars() {
-            self.press(c);
-        }
-    }
-
-    fn select(&mut self, name: &str) {
+    /// Open the file browser and put its cursor on `name`.
+    fn pick(&mut self, name: &str) {
         self.press('t');
-        let i = self
-            .app
-            .files
-            .visible()
-            .iter()
-            .position(|e| e.display() == name)
-            .unwrap_or_else(|| panic!("{name} is not listed"));
-        self.app.files.selected = i;
-    }
-
-    fn screen(&mut self) -> String {
-        let (w, h) = (100, 30);
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| {
-                (0..w)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.select(name);
     }
 
     fn pending(&self) -> String {
         self.t.dw_ok(&["pending", "list"])
-    }
-
-    /// The footer feedback of the last action.
-    fn said(&self) -> String {
-        self.app.message.clone().unwrap_or_default()
     }
 }
 
@@ -157,8 +56,8 @@ fn shift_d_removes_a_listed_variant_through_a_pending_item() {
     t.dw_ok(&["track", ".b", "--apply"]);
     t.dw_ok(&["variant", "add", ".b", "--target", "machine:srv", "--apply"]);
     t.dw_ok(&["commit", "-m", "variant"]);
-    let mut tui = Tui::open(t);
-    tui.select(".b");
+    let mut tui = Tui::start(t);
+    tui.pick(".b");
     tui.press('D');
     let s = tui.screen();
     assert!(
@@ -179,7 +78,7 @@ fn shift_d_removes_a_listed_variant_through_a_pending_item() {
 
 #[test]
 fn w_wires_the_variable_into_the_file_picked_by_typing() {
-    let mut tui = Tui::open(values_env());
+    let mut tui = Tui::start(values_env());
     tui.press('V');
     tui.press('w');
     let s = tui.screen();
@@ -213,7 +112,7 @@ fn minus_unsets_the_picked_override_of_a_used_variable() {
         "--apply",
     ]);
     t.dw_ok(&["values", "wire", ".conf", "FONT", "--apply"]);
-    let mut tui = Tui::open(t);
+    let mut tui = Tui::start(t);
     tui.press('V');
     tui.press('-');
     let s = tui.screen();
@@ -234,7 +133,7 @@ fn minus_unsets_the_picked_override_of_a_used_variable() {
 
 #[test]
 fn minus_on_an_unused_variable_without_overrides_unsets_the_variable() {
-    let mut tui = Tui::open(values_env());
+    let mut tui = Tui::start(values_env());
     tui.press('V');
     tui.press('-');
     assert!(tui.app.dialog.is_none(), "no choice to make");
@@ -252,7 +151,7 @@ fn the_log_shows_this_sessions_commands_and_the_activity_by_actor() {
     fs::write(t.home.join(".x"), "x\n").unwrap();
     t.dw(&["track", ".x"]);
     t.env.remove(std::ffi::OsStr::new("DOTWARDEN_AGENT"));
-    let mut tui = Tui::open(t);
+    let mut tui = Tui::start(t);
     tui.press('@');
     let s = tui.screen();
     assert!(s.contains("Commands") && s.contains("Activity"), "{s}");
@@ -297,7 +196,7 @@ fn unlocked_with_secret_in_a_command() -> Tui {
     t.dw_ok(&["vault", "lock"]);
     fs::write(t.home.join(".note"), "just text\n").unwrap();
     t.dw_ok(&["track", ".note", "--apply"]);
-    let mut tui = Tui::open(t);
+    let mut tui = Tui::start(t);
     tui.press('V');
     tui.press('u');
     tui.typed(PASS);
@@ -404,7 +303,7 @@ fn w_in_literal_mode_does_what_wire_literal_does() {
     ]);
     let staged = |t: &TestEnv| t.git(&t.dirs().repo(), &["diff", "--cached"]);
     let want = staged(&cli);
-    let mut tui = Tui::open(placeholder_env());
+    let mut tui = Tui::start(placeholder_env());
     tui.press('V');
     tui.press('w');
     let s = tui.screen();
@@ -463,8 +362,8 @@ fn e_edits_the_selected_file_in_editor_and_the_change_appears() {
     );
     t.set("EDITOR", &script);
     let home = t.home.clone();
-    let mut tui = Tui::open(t);
-    tui.select(".a");
+    let mut tui = Tui::start(t);
+    tui.pick(".a");
     tui.press('e');
     let h = tui
         .app
@@ -508,8 +407,8 @@ fn e_without_visual_or_editor_starts_vi_from_the_path() {
     );
     t.set("PATH", path);
     let home = t.home.clone();
-    let mut tui = Tui::open(t);
-    tui.select(".a");
+    let mut tui = Tui::start(t);
+    tui.pick(".a");
     tui.press('e');
     let h = tui.app.take_handoff().expect("vi is the fallback editor");
     let mut command = h.command;
@@ -526,8 +425,8 @@ fn o_opens_the_selected_file_with_the_opener() {
     let (script, log) = recorder(&t, "opener", "printf '%s\\n' \"$1\" >> LOG");
     t.set("DOTWARDEN_OPENER", &script);
     let home = t.home.clone();
-    let mut tui = Tui::open(t);
-    tui.select(".a");
+    let mut tui = Tui::start(t);
+    tui.pick(".a");
     tui.press('o');
     assert_eq!(
         fs::read_to_string(&log).unwrap().trim(),
@@ -541,8 +440,8 @@ fn y_copies_the_selected_path_as_tilde_to_the_clipboard() {
     let mut t = files_env();
     let (script, log) = recorder(&t, "clip", "cat >> LOG");
     t.set("DOTWARDEN_CLIPBOARD", &script);
-    let mut tui = Tui::open(t);
-    tui.select(".a");
+    let mut tui = Tui::start(t);
+    tui.pick(".a");
     tui.press('y');
     assert_eq!(fs::read_to_string(&log).unwrap(), "~/.a");
 }

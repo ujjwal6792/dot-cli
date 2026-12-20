@@ -61,7 +61,17 @@ pub fn plan(
     paths: Option<&[String]>,
     dry: bool,
 ) -> Result<Vec<Candidate>> {
-    let _lock = store.lock()?;
+    plan_locked(store, &store.lock()?, rev, paths, dry)
+}
+
+/// [`plan`] under the caller's lock.
+pub fn plan_locked(
+    store: &Store,
+    _lock: &Lock,
+    rev: &str,
+    paths: Option<&[String]>,
+    dry: bool,
+) -> Result<Vec<Candidate>> {
     crate::staging::ensure_repo_clean(store)?;
     let hash = crate::history::resolve(store, rev)?;
     let view = SourceView::new(store, &hash)?;

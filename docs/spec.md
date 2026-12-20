@@ -800,10 +800,14 @@ need the vault; `u` unlocks and makes the plan again.
   walks only the items that need human approval, one at a time, each with its
   preview and `y`/`n`/`q`; the human's own pending items stay with the review.
   Without a terminal it lists those items and exits 3 (T26).
-  Until the TUI makes pending items for an agent (T35), an agent running the TUI is
-  refused, with a message and no change: unlocking the vault, storing a secret,
-  applying an item that needs a human, push (also in a sync), discard and resolving
-  a conflict (T31). The vault itself refuses unlock and secret storage to an agent.
+  In the TUI as in the CLI (T35), an agent's push, the push of its sync,
+  discard, remote add or remove, branch delete, stash drop, and a resolve that
+  takes the incoming version or the clean merge are pending items, and what needs no human (tracking, hiding, values,
+  assignments) applies at once; a folder of more than 100 files stays pending
+  for anyone. Applying a pending item that needs a human leaves it waiting. The
+  vault itself refuses unlock and secret storage to an agent, and an agent's
+  conflict text picked by hand in the TUI is refused: it is file content that
+  may hold a secret, which a pending item never holds.
 - This is a guard against agent mistakes, not a security boundary against a
   hostile process running as the same user.
 - Agent identity: `DOTWARDEN_AGENT=<name>` (and known agent environments) label the

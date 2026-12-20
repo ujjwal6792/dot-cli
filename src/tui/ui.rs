@@ -2251,6 +2251,13 @@ fn draw_dialog(
             let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
             (format!(" {} ", git_title(op)), lines)
         }
+        Dialog::ConfirmMerge(plan) => (
+            format!(" Merge {} ", plan.remote),
+            crate::operation::pull::merge_lines(plan)
+                .into_iter()
+                .map(Line::from)
+                .collect(),
+        ),
         Dialog::ConfirmRevert(hash) => (
             format!(" Revert commit {hash} "),
             vec![
@@ -2260,7 +2267,13 @@ fn draw_dialog(
         ),
         Dialog::Sync(plan) => {
             // The plan's first line names the machine and branch: it is the title.
-            let mut l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
+            let mut l: Vec<Line> = plan
+                .lines_with(|s| crate::tui::app::stop_said(keymap, s))
+                .into_iter()
+                .skip(1)
+                .flat_map(|l| l.split('\n').map(str::to_string).collect::<Vec<_>>())
+                .map(Line::from)
+                .collect();
             l.extend(plan.question().map(Line::from));
             let title = format!(
                 " Sync {}: {} with {} ",
@@ -2282,12 +2295,14 @@ fn draw_dialog(
             )));
             (" Sync: unlock the vault ".to_string(), l)
         }
-        Dialog::ConfirmPush => (
+        Dialog::ConfirmPush(shown) => (
             " Push the branch ".to_string(),
-            vec![
-                Line::from("Push the branch to its remote?"),
-                Line::from("Public remotes are refused."),
-            ],
+            shown
+                .lines
+                .iter()
+                .map(|l| Line::from(l.clone()))
+                .chain([Line::from("Public remotes are refused.")])
+                .collect(),
         ),
         Dialog::Assign(e) => {
             let what = if e.paths.len() == 1 {
@@ -2484,7 +2499,7 @@ fn draw_dialog(
             format!(" Untrack {} entries ", entries.len()),
             untrack_lines(entries),
         ),
-        Dialog::ConfirmDiscard(paths) => (
+        Dialog::ConfirmDiscard(paths, shown) => (
             format!(
                 " Discard {} ",
                 if paths.len() == 1 {
@@ -2503,7 +2518,10 @@ fn draw_dialog(
                     }
                 )),
                 Line::from("A snapshot is taken first."),
-            ],
+            ]
+            .into_iter()
+            .chain(shown.lines.iter().map(|l| Line::from(l.clone())))
+            .collect(),
         ),
     };
     let w = area.width.saturating_sub(4).min(90);

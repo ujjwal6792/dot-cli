@@ -9,44 +9,35 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseEvent,
-    MouseEventKind,
-};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::{Event as TermEvent, KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use serde_json::Value;
 
-use common::{TestEnv, libexec};
-use dotwarden::hide::HideRules;
+use common::{TestEnv, Tui, ch, key, libexec};
 use dotwarden::store::Store;
 use dotwarden::toolchain::Toolchain;
-use dotwarden::tui::app::{App, Dialog, Panel};
+use dotwarden::tui::app::{Dialog, Panel};
 use dotwarden::tui::event::Event;
-use dotwarden::tui::ui;
 
-fn key(c: KeyCode) -> Event {
-    Event::Input(TermEvent::Key(KeyEvent {
-        code: c,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }))
+fn open_with(t: TestEnv, store: Store) -> Tui {
+    let mut tui = Tui::start_with(t, store);
+    // These tests are about Files; with tracked files the TUI opens on Changes.
+    tui.press('t');
+    tui
 }
 
-fn ch(c: char) -> Event {
-    key(KeyCode::Char(c))
+fn open(t: TestEnv) -> Tui {
+    let store = t.store();
+    open_with(t, store)
 }
 
-struct Tui {
-    t: TestEnv,
-    app: App,
-    rx: Receiver<Event>,
-    _tx: Sender<Event>,
+impl Tui {
+    /// Put the cursor on the folder `name` and go into it.
+    fn enter_dir(&mut self, name: &str) {
+        self.select(name);
+        self.press('l');
+    }
 }
 
 fn write(t: &TestEnv, rel: &str, content: &str) {
@@ -107,97 +98,10 @@ fn git_status(t: &TestEnv) -> String {
     )
 }
 
-fn open_with(t: TestEnv, store: Store) -> Tui {
-    let store = Arc::new(store);
-    let rules = HideRules::for_store(&store).unwrap();
-    let (tx, rx) = channel();
-    let mut app = App::new(store, rules, tx.clone());
-    app.start();
-    let mut tui = Tui {
-        t,
-        app,
-        rx,
-        _tx: tx,
-    };
-    tui.settle();
-    // These tests are about Files; with tracked files the TUI opens on Changes.
-    tui.press('t');
-    tui
-}
-
-fn open(t: TestEnv) -> Tui {
-    let store = t.store();
-    open_with(t, store)
-}
-
 fn initialised() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "testbox"]);
     t
-}
-
-impl Tui {
-    /// Handle events until no job or action is running or queued.
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(ev) => self.app.handle_event(ev),
-                Err(_) => {
-                    if self.app.in_flight_jobs() == 0 && !self.app.actions_busy() {
-                        return;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "the TUI never settled");
-        }
-    }
-
-    fn press(&mut self, c: char) {
-        self.app.handle_event(ch(c));
-        self.settle();
-    }
-
-    fn press_key(&mut self, k: KeyCode) {
-        self.app.handle_event(key(k));
-        self.settle();
-    }
-
-    fn select(&mut self, name: &str) {
-        let i = self
-            .app
-            .files
-            .visible()
-            .iter()
-            .position(|e| e.display() == name)
-            .unwrap_or_else(|| panic!("{name} is not listed"));
-        self.app.files.selected = i;
-    }
-
-    fn enter(&mut self, name: &str) {
-        self.select(name);
-        self.press('l');
-    }
-
-    fn screen(&mut self) -> String {
-        self.screen_at(100, 30)
-    }
-
-    fn screen_at(&mut self, w: u16, h: u16) -> String {
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..h)
-            .map(|y| {
-                (0..w)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
 }
 
 // ---- Space --------------------------------------------------------------------
@@ -280,9 +184,9 @@ fn space_on_a_folder_tracks_the_folder_and_the_markers_show_every_state() {
     ] {
         assert!(screen.contains(needle), "{what}: {needle}\n{screen}");
     }
-    tui.enter(".config");
+    tui.enter_dir(".config");
     assert!(tui.screen().contains("▣  app/"), "{}", tui.screen());
-    tui.enter("app");
+    tui.enter_dir("app");
     let screen = tui.screen();
     assert!(screen.contains("✓  a.conf"), "{screen}");
     assert!(
@@ -324,7 +228,7 @@ fn a_tracks_the_rest_of_the_folder_and_a_second_a_untracks_all() {
     write(&t, "skills/.DS_Store", "x");
     t.dw_ok(&["track", "skills/one", "--apply"]);
     let mut tui = open(t);
-    tui.enter("skills");
+    tui.enter_dir("skills");
 
     tui.press('a');
     assert!(
@@ -360,7 +264,7 @@ fn a_does_not_count_a_folder_holding_tracked_files_as_tracked() {
     write(&t, "d/sub/inner", "2");
     t.dw_ok(&["track", "d/one", "d/sub/inner", "--apply"]);
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
     let before = tracked(&tui);
     assert_eq!(before.len(), 2, "{before:?}");
 
@@ -377,7 +281,7 @@ fn a_asks_before_untracking_everything_esc_changes_nothing_and_z_undoes_the_untr
     write(&t, "d/two", "2");
     t.dw_ok(&["track", "d/one", "d/two", "--apply"]);
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
 
     tui.press('a');
     let screen = tui.screen();
@@ -455,17 +359,14 @@ fn a_flagged_file_is_refused_with_details_and_a_second_a_still_deselects_all() {
         &format!("x\ntoken = \"{PLANTED}\"\n"),
     );
     let mut tui = open(t);
-    tui.enter("skills");
+    tui.enter_dir("skills");
 
     tui.press('a');
     let got = tracked(&tui);
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(!got.iter().any(|s| s.contains("leak")), "{got:?}");
     let screen = tui.screen();
-    assert!(
-        screen.contains("2 items done · z undoes, 1 refused"),
-        "{screen}"
-    );
+    assert!(screen.contains("2 items done, 1 refused:"), "{screen}");
     assert!(
         screen.contains("leak.txt") && screen.contains("line 2, TOKEN"),
         "details dialog:\n{screen}"
@@ -506,7 +407,7 @@ fn shift_a_drops_all_pending_in_the_folder_and_keeps_tracked_entries() {
     // Pending items come from the CLI (or an agent), not from Space.
     t.dw_ok(&["track", "d/one", "d/two"]);
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
     assert!(tui.screen().contains("+ one"), "{}", tui.screen());
     tui.press('A');
     assert!(pending(&tui.t).is_empty());
@@ -524,7 +425,7 @@ fn a_and_shift_a_keep_working_in_any_order() {
     write(&t, "d/kept", "3");
     t.dw_ok(&["track", "d/kept", "--apply"]);
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
     // (key, tracked count after the press)
     for (k, n) in [('a', 3), ('A', 3), ('a', 0), ('a', 3), ('A', 3), ('a', 0)] {
         tui.press(k);
@@ -544,7 +445,7 @@ fn a_and_shift_a_pressed_back_to_back_each_see_the_result_of_the_one_before() {
     write(&t, "d/kept", "3");
     t.dw_ok(&["track", "d/kept", "--apply"]);
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
     // No waiting in between: later presses arrive while earlier actions run.
     // a tracks the rest, A finds nothing pending, a asks to untrack all (y),
     // a tracks all.
@@ -686,7 +587,7 @@ fn v_selects_a_range_and_space_flips_every_entry_in_it() {
     }
     t.dw_ok(&["track", "d/b", "--apply"]);
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
     tui.select("a");
     tui.press('v');
     tui.press('j');
@@ -714,7 +615,7 @@ fn escape_cancels_a_range_and_moving_backwards_selects_upwards() {
         write(&t, f, f);
     }
     let mut tui = open(t);
-    tui.enter("d");
+    tui.enter_dir("d");
     tui.select("b");
     tui.press('v');
     tui.press_key(KeyCode::Esc);
@@ -1025,7 +926,7 @@ fn space_never_creates_an_item_that_overlaps_a_pending_folder_item() {
     t.dw_ok(&["track", "e/x"]);
     let mut tui = open(t);
     // A file inside the pending folder item.
-    tui.enter("d");
+    tui.enter_dir("d");
     tui.select("a");
     tui.press(' ');
     let msg = tui.app.message.clone().unwrap_or_default();

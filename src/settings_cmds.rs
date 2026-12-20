@@ -27,7 +27,8 @@ fn row(e: &Entry) -> String {
     format!("  {:<24} {:<18} {source}", e.key, value_text(e))
 }
 
-pub fn list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn list(store: &Store) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     let entries = settings::entries(store);
     let problems = settings::problems(store);
     let remapped = remapped_count(&Prefs::load(store));
@@ -75,7 +76,8 @@ fn remapped_count(prefs: &Prefs) -> usize {
         .sum()
 }
 
-pub fn get(store: &Store, key: &str, json: bool) -> Result<ExitCode> {
+pub fn get(store: &Store, key: &str) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     if settings::key_path(key)?.is_some() {
         let (scope, name) = key
             .strip_prefix("keys.")
@@ -105,7 +107,8 @@ pub fn get(store: &Store, key: &str, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_changed(c: &Changed, dry_run: bool, json: bool) -> Result<ExitCode> {
+fn print_changed(c: &Changed, dry_run: bool) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     if json {
         print_json(&json!({
             "dry_run": dry_run,
@@ -156,33 +159,33 @@ fn print_changed(c: &Changed, dry_run: bool, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn set(store: &Store, key: &str, value: &str, dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn set(store: &Store, key: &str, value: &str, dry_run: bool) -> Result<ExitCode> {
     if settings::key_path(key)?.is_some() {
         let c = settings::set_keys(store, key, value, dry_run)?;
-        return print_changed(&c, dry_run, json);
+        return print_changed(&c, dry_run);
     }
     let d = settings::find(key)?;
     match d.place {
         Place::Preference => {
             let c = settings::set_pref(store, d, value, dry_run)?;
-            print_changed(&c, dry_run, json)
+            print_changed(&c, dry_run)
         }
-        Place::Repository => repo_change(store, d, Some(value), dry_run, json),
+        Place::Repository => repo_change(store, d, Some(value), dry_run),
     }
 }
 
-pub fn unset(store: &Store, key: &str, dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn unset(store: &Store, key: &str, dry_run: bool) -> Result<ExitCode> {
     if settings::key_path(key)?.is_some() {
         let c = settings::unset_keys(store, key, dry_run)?;
-        return print_changed(&c, dry_run, json);
+        return print_changed(&c, dry_run);
     }
     let d = settings::find(key)?;
     match d.place {
         Place::Preference => {
             let c = settings::unset_pref(store, d, dry_run)?;
-            print_changed(&c, dry_run, json)
+            print_changed(&c, dry_run)
         }
-        Place::Repository => repo_change(store, d, None, dry_run, json),
+        Place::Repository => repo_change(store, d, None, dry_run),
     }
 }
 
@@ -194,9 +197,9 @@ fn repo_change(
     d: &'static crate::prefs::Def,
     value: Option<&str>,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use std::io::IsTerminal;
+    let json = crate::cmds::json();
     require_initialised(store)?;
     if d.identity && changes::agent(store).is_some() {
         let command = match value {
@@ -216,15 +219,16 @@ fn repo_change(
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     if !ask {
-        return submit(store, vec![item], false, dry_run, json);
+        return submit(store, vec![item], false, dry_run);
     }
     println!("{}", item.summary);
     item.render().lines().skip(1).for_each(|l| println!("{l}"));
     let now = approve::ask("Apply now?", true, false)? == approve::Answer::Yes;
-    submit(store, vec![item], now, false, false)
+    submit(store, vec![item], now, false)
 }
 
-pub fn keys(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn keys(store: &Store) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     let (map, problems) = crate::tui::keymap::effective(&Prefs::load(store));
     let labels = |keys: &[Key]| keys.iter().map(Key::label).collect::<Vec<_>>();
     if json {
