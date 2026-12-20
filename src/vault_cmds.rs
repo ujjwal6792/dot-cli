@@ -76,12 +76,12 @@ pub fn unlock(store: &Store, json: bool) -> Result<ExitCode> {
     human_only(store, "unlocking the vault")?;
     vault::recipient(store)?;
     let pass = vault::read_secret(store, Prompt::Passphrase, "Vault passphrase")?;
-    vault::unlock(store, &pass)?;
+    crate::operation::vault::unlock(store, &pass)?;
     status(store, json)
 }
 
 pub fn lock(store: &Store, json: bool) -> Result<ExitCode> {
-    vault::session::end(store)?;
+    crate::operation::vault::lock(store)?;
     if json {
         print_json(&json!({"vault": "locked"}))?;
     } else {
@@ -198,7 +198,7 @@ pub fn add_secret(
     human_only(store, "setting a secret value")?;
     vault::recipient(store)?;
     let value = vault::read_secret(store, Prompt::SecretValue, &format!("Value of {name}"))?;
-    crate::secrets::set(store, name, target, &value)?;
+    crate::operation::vault::store_secret(store, name, target, &value)?;
     done(json, &format!("secret {name} stored in the vault (staged)"))
 }
 

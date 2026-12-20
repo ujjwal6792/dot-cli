@@ -70,3 +70,6 @@
   hold a secret; pending.json never holds a secret's bytes). `agent_refusal`
   is gone; the refusal lives in `operation::resolve` with that reason.
   "Resolved ~/.a; staged" → "Resolved ~/.a with the incoming version; staged".
+- 8a vault: unlock, lock and store secret are operations; the vault still
+  refuses an agent (usage, exit 2). TUI messages unchanged. Open file and copy
+  path stay plain TUI code: local, nothing in the store changes, no approval.

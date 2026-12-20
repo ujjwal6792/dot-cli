@@ -4658,18 +4658,17 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             target,
             value,
         } => {
-            crate::secrets::set(store, &name, target.as_deref(), &value.0)?;
-            Ok(report(format!(
-                "Secret {name} stored in the vault (staged)"
-            )))
+            let o =
+                crate::operation::vault::store_secret(store, &name, target.as_deref(), &value.0)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::Unlock(pass) => {
-            crate::vault::unlock(store, &pass.0)?;
-            Ok(report("Vault unlocked".into()))
+            let o = crate::operation::vault::unlock(store, &pass.0)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::Lock => {
-            crate::vault::session::end(store)?;
-            Ok(report("Vault locked".into()))
+            let o = crate::operation::vault::lock(store)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         // The human's yes in the review; the results open in a dialog.
         ActionReq::Apply(ids) => {

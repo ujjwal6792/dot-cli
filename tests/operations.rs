@@ -1298,3 +1298,91 @@ fn resolve_picked_text() {
         assert_eq!(home == text, got.0 == "ran", "{who:?} picking {text:?}");
     }
 }
+
+const PASS: &str = "correct horse battery";
+
+/// A machine with a vault holding `TOKEN`, locked.
+fn with_vault() -> TestEnv {
+    let mut t = TestEnv::new();
+    let rt = t.root.path().canonicalize().unwrap().join("rt");
+    fs::create_dir_all(&rt).unwrap();
+    t.set("XDG_RUNTIME_DIR", rt);
+    t.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+    t.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+    t.set("DOTWARDEN_TEST_SECRET_VALUE", "first-value-1234");
+    t.dw_ok(&["init", "--name", "alpha"]);
+    t.dw_ok(&["vault", "init"]);
+    t.dw_ok(&["values", "add-secret", "TOKEN"]);
+    t.dw_ok(&["commit", "-m", "vault"]);
+    t.dw_ok(&["vault", "lock"]);
+    t
+}
+
+fn unlocked(t: &TestEnv) -> bool {
+    t.dw_ok(&["vault", "status"]).contains("unlocked")
+}
+
+/// Unlocking and storing a value are for humans, and a passphrase or a value
+/// cannot wait in a pending item: an agent is refused. They have no plan, so
+/// there is nothing to go stale and no yes to give: a human runs them. Nothing
+/// to do is a machine without a vault.
+fn vault_human_only() -> [(Who, State, Got); 6] {
+    [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("usage", 2)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("usage", 2)),
+    ]
+}
+
+fn vault_or_not(state: State) -> TestEnv {
+    if matches!(state, Nothing) {
+        machine()
+    } else {
+        with_vault()
+    }
+}
+
+#[test]
+fn vault_unlock() {
+    use dotwarden::operation::vault;
+    check(&vault_human_only(), |who, state| {
+        let t = vault_or_not(state);
+        let got = one_got(vault::unlock(&who.store(&t), PASS));
+        if !matches!(state, Nothing) {
+            assert_eq!(unlocked(&t), got.0 == "ran");
+        }
+        got
+    });
+}
+
+#[test]
+fn vault_lock() {
+    use dotwarden::operation::vault;
+    // Locking needs no human; locked already, or with no vault, it still ran.
+    check(&no_plan(("ran", 0)), |who, state| {
+        let t = vault_or_not(state);
+        if !matches!(state, Nothing) {
+            vault::unlock(&t.store(), PASS).unwrap();
+            assert!(unlocked(&t));
+        }
+        let got = one_got(vault::lock(&who.store(&t)));
+        if !matches!(state, Nothing) {
+            assert!(!unlocked(&t));
+        }
+        got
+    });
+}
+
+#[test]
+fn vault_store_secret() {
+    use dotwarden::operation::vault;
+    check(&vault_human_only(), |who, state| {
+        let t = vault_or_not(state);
+        let got = one_got(vault::store_secret(&who.store(&t), "NEW", None, "v-5678"));
+        assert_eq!(staged_files(&t).is_empty(), got.0 != "ran");
+        got
+    });
+}

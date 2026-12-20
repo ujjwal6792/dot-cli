@@ -23,6 +23,7 @@ pub mod repo_items;
 pub mod resolve;
 pub mod sync;
 pub mod undo;
+pub mod vault;
 
 use anyhow::Result;
 
@@ -425,6 +426,13 @@ mod tests {
         out.extend(sync_sentences());
         out.extend(git_sentences());
         out.extend(index_sentences());
+        for d in [
+            vault::Done::Unlocked,
+            vault::Done::Locked,
+            vault::Done::Stored("token".into()),
+        ] {
+            out.extend(d.lines());
+        }
         for snapshot in [None, Some("s1".to_string())] {
             out.extend(resolve::lines(&crate::conflicts::Resolved {
                 path: "~/.a".into(),
