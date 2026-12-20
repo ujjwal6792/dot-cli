@@ -10,7 +10,7 @@ use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
 
-use super::{Human, Kind, Words};
+use super::{Asked, Human, Kind, Words};
 
 /// Write the committed version of local changes back to HOME (after a snapshot).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -78,6 +78,39 @@ impl Kind for Discard {
             },
             step: Some(Arc::new(self.clone())),
         })
+    }
+
+    fn touches(&self) -> crate::operation::Touched {
+        crate::operation::Touched {
+            changes: true,
+            status: true,
+            ..Default::default()
+        }
+    }
+
+    fn asked(&self, store: &Store) -> Result<Option<Asked>> {
+        use crate::approve::{DIFF_LINES_SHOWN, capped};
+        let mut lines =
+            vec!["The + lines are removed from HOME (a snapshot is taken first):".to_string()];
+        let diff: Vec<String> = crate::changes::diff(store, Some(&self.files))?
+            .iter()
+            .flat_map(|d| d.diff.lines().map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        if diff.is_empty() {
+            lines.push(format!(
+                "no local changes are left at {}",
+                crate::home_paths::tilde(&self.path)
+            ));
+        }
+        capped(&mut lines, diff, DIFF_LINES_SHOWN);
+        Ok(Some(Asked {
+            question: format!(
+                "Discard local changes to {}?",
+                crate::home_paths::tilde(&self.path)
+            ),
+            lines,
+            nothing_left: false,
+        }))
     }
 }
 

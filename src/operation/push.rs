@@ -117,6 +117,7 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
                         status: true,
                         commits: true,
                         pending: true,
+                        ..Touched::default()
                     },
                 });
             }

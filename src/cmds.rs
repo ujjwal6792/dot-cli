@@ -1126,32 +1126,39 @@ pub fn discard_cmd(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
+    use crate::operation::discard;
     require_initialised(store)?;
-    let agent = changes::agent(store);
-    let requester = agent.clone().unwrap_or_else(|| "human".into());
     let cwd = cwd()?;
     let mut items = Vec::new();
     for p in paths {
         let hp = crate::home_paths::resolve_home_path(store, p, &cwd)?;
-        items.push(changes::plan_discard(store, &hp.rel, &requester)?);
+        items.push(discard::plan(store, &hp.rel)?);
     }
     if dry_run {
         return submit(store, items, false, true, json);
     }
-    let refs: Vec<&Item> = items.iter().collect();
-    if let Err(e) = approval_gate(store, &refs, yes, json) {
-        if error::classify(&e).0 != Kind::NeedsApproval {
-            return Err(e);
+    let agreed = agreed(store, &items, yes, json)?;
+    print_items(store, &discard::run(store, items, agreed)?, json)
+}
+
+/// Say what items did: applied, or waiting for a human.
+fn print_items(
+    store: &Store,
+    outcome: &crate::operation::Outcome<crate::operation::items::Done>,
+    json: bool,
+) -> Result<ExitCode> {
+    use crate::operation::{What, items::Done};
+    match &outcome.what {
+        What::Pending { added, why } => {
+            return print_pending(store, added, &outcome.advice, why.as_deref(), json);
         }
-        return request_approval(store, items, None, json);
+        What::Ran(Done::Applied { results, .. }) if json => {
+            print_json(&json!({"dry_run": false, "applied": results}))?
+        }
+        What::Ran(Done::Applied { results, .. }) => print_results(results),
+        What::Ran(Done::Added(_)) => unreachable!("queued items are said by their command"),
     }
-    let results = crate::review::apply_now(store, &items)?;
-    if json {
-        print_json(&json!({"dry_run": false, "applied": results}))?;
-    } else {
-        print_results(&results);
-    }
-    Ok(results_exit(&results))
+    Ok(ExitCode::from(outcome.exit()))
 }
 
 pub fn resolve_cmd(
@@ -1482,7 +1489,12 @@ fn print_pending(
     why: Option<&str>,
     json: bool,
 ) -> Result<ExitCode> {
-    let command = advice.iter().map(advised).collect::<Vec<_>>().join("; ");
+    let command = advice
+        .iter()
+        .filter_map(|a| advised(store, a))
+        .map(|s| s.command)
+        .collect::<Vec<_>>()
+        .join("; ");
     let lines = crate::operation::pending_lines(added, why);
     if json {
         print_json(&json!({
@@ -1497,14 +1509,20 @@ fn print_pending(
     Ok(ExitCode::from(Kind::NeedsApproval.code()))
 }
 
-/// The command that takes `advice`.
-fn advised(advice: &crate::operation::Advice) -> String {
+/// The command that takes `advice`; `None` when the CLI offers none.
+fn advised(store: &Store, advice: &crate::operation::Advice) -> Option<crate::next::Step> {
     use crate::operation::Advice;
     match advice {
         Advice::Approve(ids) => {
             let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
-            format!("dw approve {}", ids.join(" "))
+            Some(crate::next::Step::new(
+                store,
+                format!("dw approve {}", ids.join(" ")),
+                true,
+            ))
         }
+        Advice::Apply(ids) => crate::next::pending_apply(store, ids),
+        Advice::Undo => None,
     }
 }
 
@@ -2286,7 +2304,7 @@ pub fn push_cmd(
         push::Plan::Push { item, .. } if dry_run => {
             return submit(store, vec![(**item).clone()], false, true, json);
         }
-        push::Plan::Push { item, .. } => agreed(store, item, yes, json)?,
+        push::Plan::Push { item, .. } => agreed(store, std::slice::from_ref(&**item), yes, json)?,
         push::Plan::UpToDate { .. } if dry_run => {
             let push::Plan::UpToDate { remotes, branch } = plan else {
                 unreachable!()
@@ -2313,15 +2331,19 @@ pub fn push_cmd(
     print_push(store, &outcome, json)
 }
 
-/// Whether a human saw `item` and said yes: `--yes`, or a yes on a terminal.
-/// An agent is never asked; a human who says no stops here.
-fn agreed(store: &Store, item: &Item, yes: bool, json: bool) -> Result<bool> {
+/// Whether a human saw `items` and said yes: `--yes`, or a yes on a
+/// terminal. An agent is never asked; a human who says no stops here.
+fn agreed(store: &Store, items: &[Item], yes: bool, json: bool) -> Result<bool> {
     use std::io::IsTerminal;
-    if changes::agent(store).is_some() || yes || !item.request.needs_approval() {
+    let needing: Vec<&Item> = items
+        .iter()
+        .filter(|i| i.request.needs_approval())
+        .collect();
+    if changes::agent(store).is_some() || yes || needing.is_empty() {
         return Ok(yes);
     }
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !json;
-    if tty && !confirm(store, &[item])? {
+    if tty && !confirm(store, &needing)? {
         return Err(anyhow::anyhow!("cancelled; nothing was changed"));
     }
     Ok(tty)

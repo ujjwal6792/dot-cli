@@ -11,6 +11,8 @@
 //! The sentences written here name neither a key nor a command: the CLI adds
 //! its command to the typed [`Advice`], the TUI its key.
 
+pub mod discard;
+pub mod items;
 pub mod push;
 
 use anyhow::Result;
@@ -93,6 +95,10 @@ impl<T> Outcome<T> {
 pub enum Advice {
     /// A human approves these pending items.
     Approve(Vec<u64>),
+    /// The asker applies these pending items.
+    Apply(Vec<u64>),
+    /// The last local action can be taken back.
+    Undo,
 }
 
 /// What an operation changed, so that a screen reads again only that.
@@ -103,6 +109,52 @@ pub struct Touched {
     /// The commit list.
     pub commits: bool,
     pub pending: bool,
+    /// Files in HOME or the repository: the local and staged changes.
+    pub changes: bool,
+    /// What is tracked, and where it applies.
+    pub tracked: bool,
+    pub hide: bool,
+    pub values: bool,
+    pub machines: bool,
+    pub remotes: bool,
+    pub branches: bool,
+    pub stashes: bool,
+}
+
+impl Touched {
+    pub const ALL: Touched = Touched {
+        status: true,
+        commits: true,
+        pending: true,
+        changes: true,
+        tracked: true,
+        hide: true,
+        values: true,
+        machines: true,
+        remotes: true,
+        branches: true,
+        stashes: true,
+    };
+}
+
+impl std::ops::BitOr for Touched {
+    type Output = Touched;
+
+    fn bitor(self, o: Touched) -> Touched {
+        Touched {
+            status: self.status || o.status,
+            commits: self.commits || o.commits,
+            pending: self.pending || o.pending,
+            changes: self.changes || o.changes,
+            tracked: self.tracked || o.tracked,
+            hide: self.hide || o.hide,
+            values: self.values || o.values,
+            machines: self.machines || o.machines,
+            remotes: self.remotes || o.remotes,
+            branches: self.branches || o.branches,
+            stashes: self.stashes || o.stashes,
+        }
+    }
 }
 
 /// Add `items` to the pending list under `lock`, an identical pending item
@@ -237,6 +289,43 @@ mod tests {
                 .lines(),
             );
         }
+        out.extend(item_sentences(&added));
+        out
+    }
+
+    /// What items say: applied one or many, stale with the fresh plan, failed,
+    /// added.
+    fn item_sentences(added: &[Added]) -> Vec<String> {
+        use crate::review::{ItemResult, Outcome as Status};
+        let result = |status, message: Option<&str>| ItemResult {
+            id: Some(1),
+            kind: "discard",
+            summary: "Discard local changes to ~/.a (requested by human)".into(),
+            status,
+            message: message.map(str::to_string),
+            staged: Vec::new(),
+            forgotten: Vec::new(),
+        };
+        let ran = |done| Outcome {
+            what: What::Ran(done),
+            advice: Vec::new(),
+            touched: Touched::default(),
+        };
+        let mut out = Vec::new();
+        for results in [
+            vec![result(Status::Applied, Some("snapshot 3 taken first"))],
+            vec![
+                result(Status::Applied, None),
+                result(Status::Stale, Some("~/.a changed")),
+                result(Status::Failed, Some("could not write")),
+            ],
+        ] {
+            out.extend(items::lines(&ran(items::Done::Applied {
+                results,
+                fresh: vec!["Discard local changes to ~/.a".into()],
+            })));
+        }
+        out.extend(items::lines(&ran(items::Done::Added(added.to_vec()))));
         out
     }
 

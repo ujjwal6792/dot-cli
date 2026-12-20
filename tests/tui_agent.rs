@@ -115,7 +115,7 @@ fn the_push_of_a_sync_is_refused_and_nothing_is_committed() {
 }
 
 #[test]
-fn discard_is_refused_and_the_file_keeps_its_edit() {
+fn an_agents_discard_waits_for_a_human_and_the_file_keeps_its_edit() {
     let (t, _remote) = pushed();
     write(&t, ".a", "edited\n");
     let mut tui = open(t);
@@ -126,7 +126,18 @@ fn discard_is_refused_and_the_file_keeps_its_edit() {
         fs::read_to_string(tui.t.home.join(".a")).unwrap(),
         "edited\n"
     );
-    tui.says_humans_only("discarding");
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        flat.contains("waiting for a human: #1 Discard local changes to ~/.a"),
+        "{flat}"
+    );
+    let list = tui.t.dw_json(&["pending", "list"]);
+    assert_eq!(list["items"][0]["kind"], "discard", "{list}");
+    assert_eq!(list["items"][0]["requester"], "fable");
 }
 
 #[test]

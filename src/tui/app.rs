@@ -1106,6 +1106,30 @@ impl App {
         self.refresh_pending();
     }
 
+    /// Read again what an action touched, and only that.
+    fn reload(&mut self, t: crate::operation::Touched) {
+        if t.changes {
+            self.reload_staging();
+        }
+        if t.values {
+            self.reload_values();
+        }
+        if t.commits {
+            self.refresh_commits();
+        }
+        if t.tracked || t.machines {
+            self.refresh_tracking();
+        } else if t.pending {
+            self.refresh_pending();
+        }
+        if t.hide {
+            self.refresh_hide();
+        }
+        if t.status || t.changes || t.remotes || t.branches || t.stashes {
+            self.refresh_status();
+        }
+    }
+
     fn refresh_pending(&mut self) {
         let store = Arc::clone(&self.store);
         self.jobs.spawn(KEY_PENDING, move |_| {
@@ -1531,27 +1555,7 @@ impl App {
                     }
                     Err(e) => self.show_details(e.message),
                 }
-                match touched {
-                    None => {
-                        self.reload_staging();
-                        self.reload_values();
-                        self.refresh_commits();
-                        self.refresh_tracking();
-                        self.refresh_hide();
-                        self.refresh_status();
-                    }
-                    Some(t) => {
-                        if t.commits {
-                            self.refresh_commits();
-                        }
-                        if t.pending {
-                            self.refresh_pending();
-                        }
-                        if t.status {
-                            self.refresh_status();
-                        }
-                    }
-                }
+                self.reload(touched.unwrap_or(crate::operation::Touched::ALL));
                 self.pump_actions();
             }
             Payload::Onboard(reply) => self.onboarding_reply(*reply),
@@ -1577,10 +1581,11 @@ impl App {
             Advice::Approve(_) if changes::agent(&self.store).is_some() => {
                 "a human approves it in Pending".into()
             }
-            Advice::Approve(_) => format!(
+            Advice::Approve(_) | Advice::Apply(_) => format!(
                 "{} reviews it",
                 self.keymap.key_of(Scope::Global, Act::Review)
             ),
+            Advice::Undo => format!("{} undoes", self.keymap.key_of(Scope::Global, Act::Undo)),
         }
     }
 
@@ -3725,28 +3730,22 @@ impl App {
             let mut now = BTreeMap::new();
             for i in &items {
                 let Some(id) = i.id else { continue };
-                match &i.request {
-                    crate::pending::Request::Push(_) => {
-                        if let Ok(p) = crate::approve::preview(&store, i) {
-                            let mut lines = vec![p.question.trim_end_matches('?').to_string()];
-                            lines.extend(p.lines.iter().map(|l| l.trim_start().to_string()));
-                            now.insert(id, lines);
-                        }
-                    }
-                    // The diff the discard removes, without the file headers.
-                    crate::pending::Request::Discard(_) => {
-                        if let Ok(p) = crate::approve::preview(&store, i) {
-                            let lines = p.lines.into_iter().filter(|l| {
+                // What it does now, as its approval asks it, without file headers.
+                if let Ok(Some(a)) = i.request.kind().asked(&store) {
+                    let mut lines = vec![a.question.trim_end_matches('?').to_string()];
+                    lines.extend(
+                        a.lines
+                            .iter()
+                            .map(|l| l.trim_start().to_string())
+                            .filter(|l| {
                                 !(l.starts_with("diff --git")
                                     || l.starts_with("--- ")
                                     || l.starts_with("+++ ")
                                     || l.starts_with("new file mode")
                                     || l.starts_with("deleted file mode"))
-                            });
-                            now.insert(id, lines.collect());
-                        }
-                    }
-                    _ => {}
+                            }),
+                    );
+                    now.insert(id, lines);
                 }
             }
             Payload::ReviewPreview(Review {
@@ -4086,6 +4085,30 @@ fn add_item(store: &Store, item: Item) -> anyhow::Result<ActionReport> {
     Ok(report(format!("Added {}: {}", item.label(), item.summary)))
 }
 
+/// What an operation said, as the report of an action: an exit other than
+/// done or waiting for a human is a failure of that kind.
+fn said(
+    lines: Vec<String>,
+    advice: &[crate::operation::Advice],
+    touched: crate::operation::Touched,
+    exit: u8,
+) -> anyhow::Result<ActionReport> {
+    use crate::error::Kind;
+    let waits = Kind::NeedsApproval.code();
+    if exit != 0 && exit != waits {
+        let kind = Kind::ALL
+            .into_iter()
+            .find(|k| k.code() == exit)
+            .unwrap_or(Kind::Error);
+        return Err(crate::error::DwError::new(kind, lines.join("\n")).into());
+    }
+    Ok(ActionReport {
+        advice: advice.to_vec(),
+        touched: Some(touched),
+        ..report(lines.join("; "))
+    })
+}
+
 /// Until an agent's requests in the TUI become pending items (T35): what the CLI
 /// makes a pending item for a human to approve, an agent is refused here and
 /// nothing changes. Unlocking and storing a secret are refused by the vault.
@@ -4096,7 +4119,6 @@ fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
             "pushing in a sync",
             "`dw sync` asks a human to approve the push",
         ),
-        ActionReq::Discard(_) => ("discarding", "`dw discard PATH` asks a human to approve it"),
         ActionReq::Resolve(..) => (
             "resolving a conflict",
             "`dw resolve PATH` asks a human to approve it",
@@ -4491,30 +4513,19 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             Ok(r)
         }
         ActionReq::Discard(paths) => {
-            let mut items = Vec::new();
-            for p in &paths {
-                items.push(changes::plan_discard(store, p, "human")?);
-            }
-            let results = crate::review::apply_now(store, &items)?;
-            if let Some(bad) = results
+            use crate::operation::{discard, items};
+            let plan = paths
                 .iter()
-                .find(|r| r.status != crate::review::Outcome::Applied)
-            {
-                anyhow::bail!(
-                    bad.message
-                        .clone()
-                        .unwrap_or_else(|| "discard failed".into())
-                );
-            }
-            let note = results[0].message.clone().unwrap_or_default();
-            Ok(report(format!(
-                "Discarded {} ({note})",
-                if paths.len() == 1 {
-                    crate::home_paths::tilde(&paths[0])
-                } else {
-                    format!("{} items", paths.len())
-                }
-            )))
+                .map(|p| discard::plan(store, p))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            // The y in the discard dialog is the human's yes.
+            let outcome = discard::run(store, plan, true)?;
+            said(
+                items::lines(&outcome),
+                &outcome.advice,
+                outcome.touched,
+                outcome.exit(),
+            )
         }
         ActionReq::ApplyIncoming(sel) => {
             let a = changes::apply_incoming(store, sel.as_deref(), false)?;
@@ -4584,11 +4595,12 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let plan = push::plan(store, &[crate::remote::default_remote(store)?])?;
             // The y in the push dialog is the human's yes.
             let outcome = push::run(store, plan, true)?;
-            Ok(ActionReport {
-                advice: outcome.advice.clone(),
-                touched: Some(outcome.touched),
-                ..report(push::lines(&outcome).join("; "))
-            })
+            said(
+                push::lines(&outcome),
+                &outcome.advice,
+                outcome.touched,
+                outcome.code(),
+            )
         }
         ActionReq::SyncPlan => {
             let opts = crate::sync::Opts::default();

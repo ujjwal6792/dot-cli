@@ -114,6 +114,24 @@ pub trait Kind {
     /// The plan for this request as things are now: what applying it changes
     /// and its words.
     fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan>;
+    /// The question a human answers to approve it, with what it does now;
+    /// `None`: its rendering, with its title as the question.
+    fn asked(&self, _store: &Store) -> Result<Option<Asked>> {
+        Ok(None)
+    }
+    /// What applying it changes, for the screens that show it.
+    fn touches(&self) -> crate::operation::Touched {
+        crate::operation::Touched::ALL
+    }
+}
+
+/// What a kind asks a human before applying, made at this moment.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    pub question: String,
+    pub lines: Vec<String>,
+    /// Nothing is left to do: the item is removed instead (spec §6).
+    pub nothing_left: bool,
 }
 
 /// `n` and the word for one or many: "2 files".

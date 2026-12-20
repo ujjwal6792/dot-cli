@@ -5,14 +5,12 @@
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::changes;
-use crate::kinds::{self, Human};
-use crate::pending::{Item, Request};
-use crate::remote;
+use crate::kinds::Human;
+use crate::pending::Item;
 use crate::store::Store;
 
-const COMMITS_SHOWN: usize = 8;
-const DIFF_LINES_SHOWN: usize = 40;
+pub(crate) const COMMITS_SHOWN: usize = 8;
+pub(crate) const DIFF_LINES_SHOWN: usize = 40;
 
 /// What approving an item would do, made at this moment.
 #[derive(Debug, Clone, Serialize)]
@@ -37,62 +35,13 @@ pub fn title(item: &Item) -> String {
 }
 
 pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
-    let mut lines = Vec::new();
-    let mut nothing_left = false;
-    let question = match &item.request {
-        Request::Push(kinds::Push { remotes, .. }) => {
-            let chosen = if remotes.is_empty() {
-                remote::names(store)?
-            } else {
-                remotes.clone()
-            };
-            let branch = remote::current_branch(store)?;
-            let mut most = 0;
-            for r in &chosen {
-                let commits = remote::unpushed_commits(store, r);
-                most = most.max(commits.len());
-                if chosen.len() > 1 {
-                    lines.push(format!("{r}: {} commit(s)", commits.len()));
-                }
-                capped(&mut lines, commits, COMMITS_SHOWN);
-            }
-            nothing_left = most == 0;
-            if nothing_left {
-                lines.push(format!(
-                    "nothing left to push: {} already has {branch}",
-                    chosen.join(", ")
-                ));
-            }
-            format!(
-                "Push {most} commit{} of {branch} to {}?",
-                if most == 1 { "" } else { "s" },
-                chosen.join(", ")
-            )
-        }
-        Request::Discard(kinds::Discard { path, files }) => {
-            lines
-                .push("The + lines are removed from HOME (a snapshot is taken first):".to_string());
-            let diff: Vec<String> = changes::diff(store, Some(files))?
-                .iter()
-                .flat_map(|d| d.diff.lines().map(str::to_string).collect::<Vec<_>>())
-                .collect();
-            if diff.is_empty() {
-                lines.push(format!(
-                    "no local changes are left at {}",
-                    crate::home_paths::tilde(path)
-                ));
-            }
-            capped(&mut lines, diff, DIFF_LINES_SHOWN);
-            format!(
-                "Discard local changes to {}?",
-                crate::home_paths::tilde(path)
-            )
-        }
-        _ => {
-            let rendered = item.render();
-            lines.extend(rendered.lines().skip(1).map(str::to_string));
-            format!("{}?", title(item))
-        }
+    let asked = match item.request.kind().asked(store)? {
+        Some(asked) => asked,
+        None => crate::kinds::Asked {
+            question: format!("{}?", title(item)),
+            lines: item.render().lines().skip(1).map(str::to_string).collect(),
+            nothing_left: false,
+        },
     };
     let yes = matches!(
         item.request.kind().human(),
@@ -101,14 +50,14 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
         }
     );
     Ok(Preview {
-        lines,
-        question,
+        lines: asked.lines,
+        question: asked.question,
         default_yes: item.requester == "human" && yes,
-        nothing_left,
+        nothing_left: asked.nothing_left,
     })
 }
 
-fn capped(lines: &mut Vec<String>, more: Vec<String>, cap: usize) {
+pub(crate) fn capped(lines: &mut Vec<String>, more: Vec<String>, cap: usize) {
     let n = more.len();
     lines.extend(more.into_iter().take(cap).map(|l| format!("  {l}")));
     if n > cap {

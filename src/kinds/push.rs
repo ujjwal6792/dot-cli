@@ -9,7 +9,7 @@ use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
 
-use super::{Human, Kind, Words};
+use super::{Asked, Human, Kind, Words};
 
 /// Push the branch to these remotes (every remote when empty).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,6 +71,42 @@ impl Kind for Push {
             },
             step: Some(Arc::new(self.clone())),
         })
+    }
+
+    fn asked(&self, store: &Store) -> Result<Option<Asked>> {
+        use crate::approve::{COMMITS_SHOWN, capped};
+        use crate::remote;
+        let chosen = if self.remotes.is_empty() {
+            remote::names(store)?
+        } else {
+            self.remotes.clone()
+        };
+        let branch = remote::current_branch(store)?;
+        let mut lines = Vec::new();
+        let mut most = 0;
+        for r in &chosen {
+            let commits = remote::unpushed_commits(store, r);
+            most = most.max(commits.len());
+            if chosen.len() > 1 {
+                lines.push(format!("{r}: {} commit(s)", commits.len()));
+            }
+            capped(&mut lines, commits, COMMITS_SHOWN);
+        }
+        if most == 0 {
+            lines.push(format!(
+                "nothing left to push: {} already has {branch}",
+                chosen.join(", ")
+            ));
+        }
+        Ok(Some(Asked {
+            question: format!(
+                "Push {most} commit{} of {branch} to {}?",
+                if most == 1 { "" } else { "s" },
+                chosen.join(", ")
+            ),
+            lines,
+            nothing_left: most == 0,
+        }))
     }
 }
 
