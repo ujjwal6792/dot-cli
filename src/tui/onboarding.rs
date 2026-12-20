@@ -721,7 +721,7 @@ impl Onboarding {
                     return self.fail("type the archive's vault passphrase");
                 }
                 let file = match std::env::current_dir() {
-                    Ok(d) => d.join(&self.answers.archive_file),
+                    Ok(d) => crate::paths::typed(&store.dirs.home, &d, &self.answers.archive_file),
                     Err(e) => return self.fail(e.to_string()),
                 };
                 self.job(store, jobs, "Reading the archive…", false, move |s| {
@@ -1007,7 +1007,10 @@ impl Onboarding {
         let out = match reply.0 {
             Ok(out) => out,
             Err(message) => {
-                if self.start == Some(Start::Archive) && parked.is_none() {
+                if self.start == Some(Start::Archive)
+                    && parked.is_none()
+                    && message.contains("wrong passphrase")
+                {
                     self.answers.archive_file.clear();
                 }
                 match parked {

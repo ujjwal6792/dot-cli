@@ -569,3 +569,26 @@ fn focusing_machines_before_the_registry_loads_says_so() {
     tui.press('4');
     assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Machines);
 }
+
+#[test]
+fn a_tilde_in_the_archive_path_is_home_and_a_missing_file_keeps_the_typed_path() {
+    let (t, _) = with_vault();
+    let file = t.home.join("tilde.archive");
+    let mut tui = Tui::start(t);
+    tui.press('1');
+    tui.press('B');
+    for _ in 0.."dotwarden.archive".len() {
+        tui.press_key(KeyCode::Backspace);
+    }
+    fill(&mut tui, &["~/tilde.archive", PASS]);
+    confirm(&mut tui);
+    assert!(file.exists(), "{}", tui.said());
+
+    let mut tui = Tui::onboarding(TestEnv::new());
+    tui.press('a');
+    fill(&mut tui, &["missing.archive", PASS]);
+    assert!(tui.screen().contains("could not be prepared"));
+    tui.enter();
+    let s = tui.screen();
+    assert!(s.contains("missing.archive"), "the path stays: {s}");
+}

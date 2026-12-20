@@ -264,7 +264,7 @@ pub(super) fn first_export() -> Ask {
 
 /// The dry run of an export, as the confirmation of the write.
 pub(super) fn plan_export(store: &Store, file: &str, pass: &Secret) -> Result<Acted> {
-    let path = std::env::current_dir()?.join(file);
+    let path = crate::paths::typed(&store.dirs.home, &std::env::current_dir()?, file);
     let (out, exists) = crate::operation::archive::plan_export(store, &pass.0, &path)?;
     let mut lines = vec![format!(
         "Write {} (branch {}, registry: {})?",
