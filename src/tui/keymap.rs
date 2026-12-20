@@ -283,7 +283,9 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
     }
 }
 
-/// The first remap whose key another action of the same scope also has.
+/// The first remap whose key, in a scope where it is live, also reaches an
+/// action of another name. One name reaching a key through a panel row and
+/// Global, or through two rows of its own, is no clash.
 fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
     for scope in Scope::ALL {
         let mut owners: BTreeMap<String, Vec<(Scope, usize)>> = BTreeMap::new();
@@ -298,7 +300,11 @@ fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
                 }
             }
         }
-        for list in owners.values().filter(|l| l.len() > 1) {
+        let name = |&(s, i): &(Scope, usize)| map.table(s)[i].name;
+        for list in owners
+            .values()
+            .filter(|l| l.iter().any(|o| name(o) != name(&l[0])))
+        {
             let Some(at) = wanted
                 .iter()
                 .position(|r| list.contains(&(r.scope, r.index)))
@@ -311,11 +317,11 @@ fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
                 .iter()
                 .find(|k| {
                     list.iter()
-                        .filter(|(s, i)| (*s, *i) != (r.scope, r.index))
+                        .filter(|o| name(o) != name(&(r.scope, r.index)))
                         .any(|(s, i)| map.table(*s)[*i].keys.contains(k))
                 })
                 .copied()?;
-            let (os, oi) = *list.iter().find(|(s, i)| (*s, *i) != (r.scope, r.index))?;
+            let (os, oi) = *list.iter().find(|o| name(o) != name(&(r.scope, r.index)))?;
             let own = &table(r.scope)[r.index];
             return Some((
                 at,
@@ -394,6 +400,31 @@ mod tests {
             problems[0].to_string().contains("track keeps Space"),
             "{}",
             problems[0]
+        );
+    }
+
+    #[test]
+    fn a_flat_name_takes_a_key_on_every_row_it_reaches_but_not_another_names_key() {
+        let (map, problems) = effective(&Prefs::parse("[keys]\npush = \"f12\"\n"));
+        assert!(problems.is_empty(), "{problems:?}");
+        for s in Scope::ALL {
+            for a in map.table(s).iter().filter(|a| a.name == "push") {
+                assert_eq!(
+                    a.keys.iter().map(|k| k.label()).collect::<Vec<_>>(),
+                    ["F(12)"],
+                    "{s:?}"
+                );
+            }
+        }
+        let (map, problems) = effective(&Prefs::parse("[keys]\npush = \"f12\"\npull = \"f12\"\n"));
+        assert!(!problems.is_empty());
+        for p in &problems {
+            assert_eq!(p.key, "keys.pull");
+            assert!(p.problem.starts_with("F(12) is push's key in "), "{p}");
+        }
+        assert_eq!(
+            map.resolve(Scope::Status, &ev('p')),
+            Some((Scope::Status, Act::Pull))
         );
     }
 
