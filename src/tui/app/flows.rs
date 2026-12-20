@@ -125,12 +125,24 @@ pub(super) fn plan_unset_secret(store: &Store, name: String, target: String) -> 
     ))))
 }
 
+/// The first question of the vault passphrase flows, always empty.
+pub(super) fn first_passwd() -> Ask {
+    Ask::new(
+        "Change passphrase",
+        "Current passphrase:",
+        AskFor::PasswdOld,
+        Mask::All,
+    )
+}
+
 impl App {
     /// An answer was given: go on to the next question or to the confirmation.
     pub(crate) fn asked(&mut self, ask: Ask) {
         let text = ask.answer();
         let said = text.trim().to_string();
         let back = |ask: Ask| Back::Layer(Box::new(ask));
+        let masked =
+            |title: &str, prompt: &str, then: AskFor| Ask::new(title, prompt, then, Mask::All);
         match ask.then.clone() {
             AskFor::AddMachine => {
                 let words: Vec<&str> = said.split_whitespace().collect();
@@ -152,12 +164,153 @@ impl App {
                 let req = ActionReq::Plan(Planned::MachineRename(old, said));
                 self.try_action(req, back(ask));
             }
+            AskFor::ExportFile => self.open(masked(
+                "Export archive",
+                "Vault passphrase:",
+                AskFor::ExportPass { file: said },
+            )),
+            AskFor::ExportPass { file } => {
+                let req = ActionReq::PlanExport {
+                    file,
+                    pass: Secret(text),
+                };
+                self.try_action(req, back(first_export()));
+            }
+            AskFor::PasswdOld => self.open(masked(
+                "Change passphrase",
+                "New passphrase (8 characters or more):",
+                AskFor::PasswdNew { old: Secret(text) },
+            )),
+            AskFor::PasswdNew { old } => self.open(masked(
+                "Change passphrase",
+                "New passphrase again:",
+                AskFor::PasswdRepeat {
+                    old,
+                    new: Secret(text),
+                },
+            )),
+            AskFor::PasswdRepeat { old, new } => {
+                let lines = vec![
+                    "Change the vault passphrase?".into(),
+                    "identity.age is rewritten and staged.".into(),
+                    "Other machines keep the old passphrase until they sync.".into(),
+                ];
+                let yes = ActionReq::Passwd {
+                    old,
+                    new,
+                    repeated: Secret(text),
+                };
+                self.open(
+                    confirm::question("Change passphrase".into(), lines, yes)
+                        .from(Some(Box::new(first_passwd()))),
+                );
+            }
+            AskFor::RecoverCode => self.open(masked(
+                "Recover vault",
+                "New passphrase (8 characters or more):",
+                AskFor::RecoverNew { code: Secret(text) },
+            )),
+            AskFor::RecoverNew { code } => self.open(masked(
+                "Recover vault",
+                "New passphrase again:",
+                AskFor::RecoverRepeat {
+                    code,
+                    new: Secret(text),
+                },
+            )),
+            AskFor::RecoverRepeat { code, new } => {
+                let lines = vec![
+                    "Set a new vault passphrase from the recovery code?".into(),
+                    "identity.age is rewritten and staged, and the vault unlocks.".into(),
+                    "Other machines keep the old passphrase until they sync.".into(),
+                ];
+                let yes = ActionReq::Recover {
+                    code,
+                    new,
+                    repeated: Secret(text),
+                };
+                self.open(
+                    confirm::question("Recover vault".into(), lines, yes)
+                        .from(Some(Box::new(first_recover()))),
+                );
+            }
             AskFor::Unlock => {
                 let req = ActionReq::Unlock(Secret(text));
                 self.try_action(req, back(first_unlock()));
             }
         }
     }
+}
+
+pub(super) fn first_recover() -> Ask {
+    Ask::new(
+        "Recover vault",
+        "Recovery code:",
+        AskFor::RecoverCode,
+        Mask::All,
+    )
+}
+
+pub(super) fn first_export() -> Ask {
+    let mut ask = Ask::new(
+        "Export archive",
+        "Archive file (a relative path is from where dw started):",
+        AskFor::ExportFile,
+        Mask::None,
+    );
+    ask.text = crate::tui::input::TextInput::new("dotwarden.archive");
+    ask
+}
+
+/// The dry run of an export, as the confirmation of the write.
+pub(super) fn plan_export(store: &Store, file: &str, pass: &Secret) -> Result<Acted> {
+    let path = std::env::current_dir()?.join(file);
+    let (out, exists) = crate::operation::archive::plan_export(store, &pass.0, &path)?;
+    let mut lines = vec![format!(
+        "Write {} (branch {}, registry: {})?",
+        out.file,
+        out.branch,
+        out.registry.join(", ")
+    )];
+    if out.uncommitted > 0 {
+        lines.push(format!(
+            "{} staged change(s) are not in the archive; commit them first",
+            out.uncommitted
+        ));
+    }
+    if exists {
+        lines.push(format!("{} exists and is replaced.", out.file));
+    }
+    let yes = ActionReq::ExportArchive {
+        file: path,
+        pass: pass.clone(),
+        force: exists,
+    };
+    Ok(Acted::Open(Box::new(
+        confirm::question("Export archive".into(), lines, yes).from(Some(Box::new(first_export()))),
+    )))
+}
+
+pub(super) fn export(
+    store: &Store,
+    file: &std::path::Path,
+    pass: &Secret,
+    force: bool,
+) -> Result<Acted> {
+    let crate::operation::What::Ran(out) =
+        crate::operation::archive::export(store, &pass.0, file, force, false)?.what
+    else {
+        unreachable!("an export needs no approval")
+    };
+    Ok(Acted::Done(
+        vec![format!(
+            "wrote {} (branch {}, registry: {})",
+            out.file,
+            out.branch,
+            out.registry.join(", ")
+        )],
+        crate::operation::Touched::NONE,
+    ))
 }
 
 pub(super) fn first_unlock() -> Ask {

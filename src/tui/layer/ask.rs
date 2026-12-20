@@ -12,6 +12,7 @@ use ratatui::text::{Line, Span};
 
 use super::{Cx, Layer, Look, Step};
 use crate::tui::actions::{Act, Scope};
+use crate::tui::app::Secret;
 use crate::tui::input::{CURSOR, Mask, TextInput};
 use crate::tui::ui::{dialog_box, pal};
 
@@ -21,6 +22,26 @@ pub enum AskFor {
     /// `NAME PLATFORM DISTRIBUTION [FAMILY…]`.
     AddMachine,
     RenameMachine(String),
+    ExportFile,
+    ExportPass {
+        file: String,
+    },
+    PasswdOld,
+    PasswdNew {
+        old: Secret,
+    },
+    PasswdRepeat {
+        old: Secret,
+        new: Secret,
+    },
+    RecoverCode,
+    RecoverNew {
+        code: Secret,
+    },
+    RecoverRepeat {
+        code: Secret,
+        new: Secret,
+    },
     /// Snapshots: the vault passphrase.
     Unlock,
 }

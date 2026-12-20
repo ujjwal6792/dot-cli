@@ -197,6 +197,10 @@ pub enum Act {
     RemoveValue,
     Snapshots,
     RestoreSnapshot,
+    ChangePassphrase,
+    RecoverVault,
+    ExportArchive,
+    ImportArchive,
     // Machines, Status.
     AddMachine,
     RenameMachine,
@@ -1066,6 +1070,13 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     UNDO,
                     REVIEW,
                     a!(
+                        Act::ExportArchive,
+                        &[ch('B')],
+                        "export archive",
+                        "Write the repository and the vault to an archive file (passphrase, then y/n)",
+                        F,
+                    ),
+                    a!(
                         Act::UpgradeTemplates,
                         &[ch('U')],
                         "upgrade templates",
@@ -1749,6 +1760,20 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     a!(Act::Lock, &[ch('L')], "lock", "Lock the vault", F),
+                    a!(
+                        Act::ChangePassphrase,
+                        &[ch('p')],
+                        "change passphrase",
+                        "Change the vault passphrase (masked steps, then y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::RecoverVault,
+                        &[ch('R')],
+                        "recover vault",
+                        "Set a new passphrase from the recovery code (masked steps, then y/n)",
+                        F,
+                    ),
                     a!(
                         Act::RemoveValue,
                         &[ch('D')],
@@ -2467,7 +2492,15 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Start the highlighted path",
                         F,
                     ),
+                    a!(
+                        Act::ImportArchive,
+                        &[ch('a')],
+                        "import archive",
+                        "Restore this computer from an archive file",
+                        F,
+                    ),
                     QUIT,
+                    HELP,
                 ]
             }
         }

@@ -55,6 +55,7 @@ pub enum Start {
     New,
     Clone,
     Import,
+    Archive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,7 @@ pub enum Step {
     Clone,
     Unlock,
     Incoming,
+    Archive,
 }
 
 /// The steps of a path, in order.
@@ -75,6 +77,7 @@ pub fn steps(start: Start) -> &'static [Step] {
     match start {
         Start::New => &[Step::Machine, Step::Vault, Step::Remote, Step::Track],
         Start::Clone => &[Step::Clone, Step::Unlock, Step::Incoming],
+        Start::Archive => &[Step::Archive],
         Start::Import => &[
             Step::Source,
             Step::Machine,

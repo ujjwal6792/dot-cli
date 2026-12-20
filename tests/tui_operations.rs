@@ -295,3 +295,148 @@ fn restoring_a_snapshot_file_ends_as_snapshot_restore_does_and_enter_writes_noth
         tui.said()
     );
 }
+
+const NEW_PASS: &str = "second horse battery";
+
+fn with_vault() -> (TestEnv, String) {
+    let mut t = TestEnv::new();
+    let rt = t.root.path().canonicalize().unwrap().join("rt");
+    fs::create_dir_all(&rt).unwrap();
+    t.set("XDG_RUNTIME_DIR", rt);
+    t.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+    t.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let init = t.dw_json(&["vault", "init"]);
+    let code = init["recovery_code"].as_str().unwrap().to_string();
+    t.dw_ok(&["commit", "-m", "vault"]);
+    (t, code)
+}
+
+fn unlocks_with(t: &mut TestEnv, pass: &str) -> bool {
+    t.dw_ok(&["vault", "lock"]);
+    t.set("DOTWARDEN_TEST_PASSPHRASE", pass);
+    t.dw(&["vault", "unlock"]).status.success()
+}
+
+fn fill(tui: &mut Tui, steps: &[&str]) {
+    for s in steps {
+        tui.typed(s);
+        tui.enter();
+    }
+}
+
+#[test]
+fn changing_and_recovering_the_passphrase_end_as_vault_passwd_and_recover_do() {
+    let (t, code) = with_vault();
+    let mut tui = Tui::start(t);
+    tui.press('V');
+    assert!(tui.screen().contains("vault: unlocked"), "{}", tui.screen());
+    tui.press('p');
+    fill(&mut tui, &[PASS, NEW_PASS]);
+    assert!(
+        !tui.screen().contains(NEW_PASS),
+        "typed secrets stay masked"
+    );
+    tui.typed(NEW_PASS);
+    tui.enter();
+    assert!(
+        tui.screen().contains("identity.age is rewritten"),
+        "{}",
+        tui.screen()
+    );
+    confirm(&mut tui);
+    assert!(tui.said().contains("Passphrase changed"), "{}", tui.said());
+    assert!(!unlocks_with(&mut tui.t, PASS));
+    assert!(unlocks_with(&mut tui.t, NEW_PASS));
+
+    tui.t.dw_ok(&["vault", "lock"]);
+    tui.press('R');
+    fill(&mut tui, &[&code.to_lowercase(), PASS, PASS]);
+    confirm(&mut tui);
+    assert!(tui.said().contains("unlocked"), "{}", tui.said());
+    assert!(tui.t.dw_ok(&["vault", "status"]).contains("unlocked"));
+    assert!(unlocks_with(&mut tui.t, PASS));
+}
+
+#[test]
+fn a_refused_passphrase_reopens_the_first_step_empty_and_shows_nothing_typed() {
+    let (t, _) = with_vault();
+    let mut tui = Tui::start(t);
+    tui.press('V');
+    tui.press('p');
+    fill(&mut tui, &["not the passphrase", NEW_PASS, NEW_PASS]);
+    confirm(&mut tui);
+    assert!(tui.said().contains("wrong passphrase"), "{}", tui.said());
+    let s = tui.screen();
+    assert!(
+        tui.app.scope() == dotwarden::tui::actions::Scope::Ask && s.contains("Current passphrase:"),
+        "{s}"
+    );
+    assert!(
+        !s.contains("not the passphrase") && !s.contains(NEW_PASS),
+        "{s}"
+    );
+    let ask = tui.app.top::<dotwarden::tui::layer::ask::Ask>().unwrap();
+    assert!(ask.answer().is_empty());
+    assert!(
+        unlocks_with(&mut tui.t, PASS),
+        "a refused change leaves the passphrase"
+    );
+}
+
+#[test]
+fn exporting_an_archive_ends_as_archive_export_does_and_import_restores_it() {
+    let (mut t, _) = with_vault();
+    t.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    let head = t.git(&t.dirs().repo(), &["rev-parse", "HEAD"]);
+    let file = t.root.path().join("backup.archive");
+    let f = file.to_str().unwrap();
+    let mut tui = Tui::start(t);
+    tui.press('1');
+    tui.press('B');
+    for _ in 0.."dotwarden.archive".len() {
+        tui.press_key(KeyCode::Backspace);
+    }
+    fill(&mut tui, &[f, PASS]);
+    let s = tui.screen();
+    assert!(s.contains("Write ") && s.contains("branch main"), "{s}");
+    confirm(&mut tui);
+    assert!(file.exists(), "{}", tui.said());
+    assert!(tui.said().contains("wrote"), "{}", tui.said());
+
+    // The archive restores a fresh computer, as one the CLI wrote would.
+    let mut b = TestEnv::new();
+    b.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    b.dw_ok(&["archive", "import", f]);
+    assert_eq!(b.git(&b.dirs().repo(), &["rev-parse", "HEAD"]), head);
+
+    // Onboarding does the same on another fresh computer.
+    let c = TestEnv::new();
+    let mut tui = Tui::onboarding(c);
+    assert_eq!(tui.app.scope(), dotwarden::tui::actions::Scope::OnboardMenu);
+    tui.press('a');
+    fill(&mut tui, &[f, "not the passphrase"]);
+    let s = tui.screen();
+    assert!(
+        s.contains("could not be prepared") && !s.contains("not the passphrase"),
+        "{s}"
+    );
+    tui.enter();
+    let s = tui.screen();
+    assert!(s.contains("Which archive file") && !s.contains(f), "{s}");
+    fill(&mut tui, &[f, PASS]);
+    let s = tui.screen();
+    assert!(s.contains("restore branch main at"), "{s}");
+    tui.press('y');
+    tui.settle();
+    let s = tui.screen();
+    assert!(
+        s.contains("restored branch main at") && s.contains("Incoming"),
+        "{s}"
+    );
+    tui.enter();
+    assert_eq!(
+        tui.t.git(&tui.t.dirs().repo(), &["rev-parse", "HEAD"]),
+        head
+    );
+}

@@ -205,6 +205,27 @@ pub enum ActionReq {
     Unlock(Secret),
     Lock,
     OpenSnapshots,
+    /// `p`, `R`: check that the passphrase can be changed before asking.
+    OpenFlow(Act),
+    PlanExport {
+        file: String,
+        pass: Secret,
+    },
+    ExportArchive {
+        file: std::path::PathBuf,
+        pass: Secret,
+        force: bool,
+    },
+    Passwd {
+        old: Secret,
+        new: Secret,
+        repeated: Secret,
+    },
+    Recover {
+        code: Secret,
+        new: Secret,
+        repeated: Secret,
+    },
     RestoreSnapshot {
         id: String,
         paths: Vec<String>,
@@ -1507,12 +1528,22 @@ impl App {
     /// Why an action failed: busy on the message line, the rest in the
     /// details.
     fn failed(&mut self, kind: crate::error::Kind, message: String) {
+        let mut asking = false;
         match self.held.take() {
-            Some(Back::Layer(back)) => self.layers.open(back),
+            Some(Back::Layer(back)) => {
+                asking = back.scope() == Scope::Ask;
+                self.layers.open(back)
+            }
             Some(Back::Value(input)) => self.keep_input(input),
             None => {}
         }
-        if kind == crate::error::Kind::Busy {
+        if asking && kind != crate::error::Kind::Busy {
+            // A refused secret reopens its first step empty; the reason is
+            // said on the message line so no dialog covers it.
+            let first = message.lines().next().unwrap_or_default();
+            super::log::append(&self.store.dirs.state_dir(), &message);
+            self.message = Some(first.to_string());
+        } else if kind == crate::error::Kind::Busy {
             self.message = Some(
                 "Busy: another dotwarden command holds the lock; nothing was changed, try again"
                     .into(),
@@ -2650,6 +2681,31 @@ impl ActionReq {
                 Acted::Vault(crate::operation::vault::unlock(store, &pass.0)?)
             }
             ActionReq::Lock => Acted::Vault(crate::operation::vault::lock(store)?),
+            ActionReq::OpenFlow(act) => {
+                let (what, first) = match act {
+                    Act::RecoverVault => ("recovering the vault", flows::first_recover()),
+                    _ => ("changing the passphrase", flows::first_passwd()),
+                };
+                crate::operation::vault::ready(store, what)?;
+                Acted::Open(Box::new(first))
+            }
+            ActionReq::PlanExport { file, pass } => flows::plan_export(store, &file, &pass)?,
+            ActionReq::ExportArchive { file, pass, force } => {
+                flows::export(store, &file, &pass, force)?
+            }
+            ActionReq::Passwd { old, new, repeated } => Acted::Vault(
+                crate::operation::vault::passwd(store, &old.0, &new.0, &repeated.0)?,
+            ),
+            ActionReq::Recover {
+                code,
+                new,
+                repeated,
+            } => Acted::Vault(crate::operation::vault::recover(
+                store,
+                &code.0,
+                &new.0,
+                &repeated.0,
+            )?),
             ActionReq::OpenSnapshots => snapshots_screen::load(store)?,
             ActionReq::RestoreSnapshot { id, paths } => {
                 snapshots_screen::restore(store, &id, &paths)?

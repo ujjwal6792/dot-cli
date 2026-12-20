@@ -252,6 +252,9 @@ impl App {
             }
             Act::Unlock => v.input = Some(ValueInput::new(ValueEdit::Unlock, TextInput::new(""))),
             Act::Lock => self.request_action(ActionReq::Lock),
+            Act::ChangePassphrase | Act::RecoverVault => {
+                self.request_action(ActionReq::OpenFlow(act))
+            }
             Act::Wire => self.open_wire(),
             Act::UnsetValue => self.open_unset(),
             Act::RemoveValue => {
@@ -359,6 +362,15 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
     let input_h = if v.input.is_some() { 4 } else { 0 };
     let [table, input] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(input_h)]).areas(area);
+    let title = match &app.status {
+        super::Load::Ready(s) if s.vault.exists => {
+            format!(
+                " Values · vault: {} ",
+                if s.vault.locked { "locked" } else { "unlocked" }
+            )
+        }
+        _ => " Values ".to_string(),
+    };
     let mut lines = vec![Line::styled(
         format!(
             "{:<18} {:<9} {:<16} {:<34} {}",
@@ -406,7 +418,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
     f.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Values ")),
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
         table,
     );
     if let Some(i) = &v.input {

@@ -24,13 +24,14 @@ use super::ui::pal;
 use crate::hide::HideRules;
 use crate::import::ImportPlan;
 use crate::onboard::{self, Gh, RemoteChoice, Start, Step};
+use crate::operation::{self, What};
 use crate::pending::Item;
 use crate::repo::DEFAULT_BRANCH;
 use crate::review::Outcome;
 use crate::store::Store;
 use crate::vault::NewVault;
 
-const PATHS: [(Start, &str, &str); 3] = [
+const PATHS: [(Start, &str, &str); 4] = [
     (
         Start::New,
         "New",
@@ -46,6 +47,11 @@ const PATHS: [(Start, &str, &str); 3] = [
         "Import",
         "Take over an existing bare repository, such as ~/.dotfiles",
     ),
+    (
+        Start::Archive,
+        "Archive",
+        "Restore from a file made by `dw archive export`",
+    ),
 ];
 
 /// Lines of a list a preview shows before "… and N more".
@@ -58,6 +64,7 @@ fn path_title(start: Start) -> &'static str {
         Start::New => "New repository",
         Start::Clone => "Clone",
         Start::Import => "Import",
+        Start::Archive => "Archive",
     }
 }
 
@@ -72,6 +79,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Clone => "Repository",
         Step::Unlock => "Unlock",
         Step::Incoming => "Incoming",
+        Step::Archive => "Archive",
     }
 }
 
@@ -86,11 +94,16 @@ enum Field {
     Unlock,
     GhName,
     Url,
+    ArchiveFile,
+    ArchivePass,
 }
 
 impl Field {
     fn masked(self) -> bool {
-        matches!(self, Field::Pass | Field::Repeat | Field::Unlock)
+        matches!(
+            self,
+            Field::Pass | Field::Repeat | Field::Unlock | Field::ArchivePass
+        )
     }
 }
 
@@ -112,6 +125,11 @@ enum Run {
     Url(String),
     Track(Vec<Item>),
     Import(Arc<ImportPlan>),
+    /// The archive file and its passphrase, which a refusal drops.
+    Archive {
+        file: std::path::PathBuf,
+        pass: String,
+    },
 }
 
 struct Confirm {
@@ -157,6 +175,7 @@ struct Answers {
     pass: String,
     gh_name: String,
     url: String,
+    archive_file: String,
 }
 
 #[derive(Default)]
@@ -192,6 +211,7 @@ enum Out {
     Ran(String),
     Vault(NewVault),
     Incoming(Vec<String>),
+    Archived(Vec<String>),
     GhFailed {
         message: String,
         created: Option<String>,
@@ -421,6 +441,9 @@ impl Onboarding {
                 let a = onboard::incoming_summary(s).map_err(fmt_err)?;
                 Ok(Out::Incoming(incoming_lines(&a)))
             }),
+            Step::Archive => {
+                self.screen = input(Field::ArchiveFile, self.answers.archive_file.clone())
+            }
             Step::Import => {
                 let dir = self.answers.source.clone();
                 self.job(
@@ -464,12 +487,16 @@ impl Onboarding {
         let scope = self.scope();
         match (scope, act) {
             (Scope::OnboardMenu, Act::Down) => self.move_menu(1),
-            (Scope::OnboardMenu, Act::Up) => self.move_menu(2),
+            (Scope::OnboardMenu, Act::Up) => self.move_menu(PATHS.len() - 1),
             (Scope::OnboardMenu, Act::Submit) => {
                 if let Screen::Menu(c) = self.screen {
                     self.begin(PATHS[c].0);
                     self.enter(store, jobs);
                 }
+            }
+            (Scope::OnboardMenu, Act::ImportArchive) => {
+                self.begin(Start::Archive);
+                self.enter(store, jobs);
             }
             (Scope::OnboardMenu | Scope::OnboardDoneFirst, Act::Quit) => self.quit = true,
             (Scope::OnboardInput | Scope::OnboardGh, Act::Submit) => self.submit(store, jobs),
@@ -529,6 +556,9 @@ impl Onboarding {
                 Field::CloneName => {
                     self.screen = input(Field::CloneUrl, self.answers.clone_url.clone());
                 }
+                Field::ArchivePass => {
+                    self.screen = input(Field::ArchiveFile, self.answers.archive_file.clone());
+                }
                 Field::Url if self.gh == Gh::Ready && self.step() == Step::Remote => {
                     self.screen = input(Field::GhName, self.answers.gh_name.clone());
                 }
@@ -553,6 +583,7 @@ impl Onboarding {
                 Run::Url(_) => self.screen = input(Field::Url, self.answers.url.clone()),
                 Run::Track(_) => self.screen = Screen::Pick,
                 Run::Import(_) => self.prev_step(store, jobs),
+                Run::Archive { .. } => self.screen = input(Field::ArchivePass, ""),
             },
             Screen::Ask(_) | Screen::Pick | Screen::Info(_) | Screen::Done | Screen::Retry(_) => {
                 self.prev_step(store, jobs)
@@ -672,6 +703,47 @@ impl Onboarding {
                 self.job(store, jobs, "Unlocking the vault…", true, move |s| {
                     onboard::vault_unlock(s, &pass).map_err(fmt_err)?;
                     Ok(Out::Ran("unlocked the vault".into()))
+                });
+            }
+            Field::ArchiveFile => {
+                if text.is_empty() {
+                    return self.fail("type the archive file");
+                }
+                self.answers.archive_file = text;
+                self.screen = input(Field::ArchivePass, "");
+            }
+            Field::ArchivePass => {
+                let pass = match &self.screen {
+                    Screen::Input(i) => i.text.to_string(),
+                    _ => unreachable!(),
+                };
+                if pass.is_empty() {
+                    return self.fail("type the archive's vault passphrase");
+                }
+                let file = match std::env::current_dir() {
+                    Ok(d) => d.join(&self.answers.archive_file),
+                    Err(e) => return self.fail(e.to_string()),
+                };
+                self.job(store, jobs, "Reading the archive…", false, move |s| {
+                    let What::Ran(out) = operation::archive::import(s, &pass, &file, true)
+                        .map_err(fmt_err)?
+                        .what
+                    else {
+                        unreachable!("an import needs no approval")
+                    };
+                    let mut lines = vec![format!(
+                        "restore branch {} at {}",
+                        out.branch,
+                        &out.head[..out.head.len().min(8)]
+                    )];
+                    if let Some(m) = &out.machine {
+                        lines.push(format!("this computer is machine {m}"));
+                    }
+                    lines.push(format!("registry: {}", out.registry.join(", ")));
+                    Ok(Out::Confirm(Confirm {
+                        lines,
+                        run: Run::Archive { file, pass },
+                    }))
                 });
             }
             Field::GhName => {
@@ -882,6 +954,39 @@ impl Onboarding {
                     Ok(Out::Ran(results_fact("tracked", &results)))
                 });
             }
+            Run::Archive { file, pass } => {
+                self.screen = Screen::Confirm(again(Run::Archive {
+                    file: file.clone(),
+                    pass: pass.clone(),
+                }));
+                self.job(store, jobs, "Restoring…", true, move |s| {
+                    let What::Ran(out) = operation::archive::import(s, &pass, &file, false)
+                        .map_err(fmt_err)?
+                        .what
+                    else {
+                        unreachable!("an import needs no approval")
+                    };
+                    let mut lines = vec![format!(
+                        "restored branch {} at {}",
+                        out.branch,
+                        &out.head[..out.head.len().min(8)]
+                    )];
+                    match (&out.machine, out.registered) {
+                        (Some(m), true) => {
+                            lines[0].push_str(&format!("; this computer is machine {m}"))
+                        }
+                        (Some(m), false) => {
+                            lines[0].push_str(&format!("; this computer is machine {m}"));
+                            lines.push(format!(
+                                "{m} is not in the restored registry: {FOCUS_MACHINES} then {ADD_MACHINE} in Machines registers this computer"
+                            ));
+                        }
+                        _ => {}
+                    }
+                    lines.push("Incoming lists its files: apply them".into());
+                    Ok(Out::Archived(lines))
+                });
+            }
             Run::Import(plan) => {
                 if plan.planned.items.is_empty() {
                     return self.advance(store, jobs);
@@ -902,6 +1007,9 @@ impl Onboarding {
         let out = match reply.0 {
             Ok(out) => out,
             Err(message) => {
+                if self.start == Some(Start::Archive) && parked.is_none() {
+                    self.answers.archive_file.clear();
+                }
                 match parked {
                     Some(p) => {
                         self.screen = *p;
@@ -947,6 +1055,10 @@ impl Onboarding {
                 self.vault = Some(new);
             }
             Out::Incoming(lines) => self.screen = Screen::Info(lines),
+            Out::Archived(lines) => {
+                self.facts[self.idx] = Fact::Done(lines[0].clone());
+                self.screen = Screen::Info(lines);
+            }
             Out::GhFailed { message, created } => {
                 self.gh = Gh::SignedOut;
                 self.error = Some(message);
@@ -1139,6 +1251,17 @@ fn question(field: Field) -> (&'static str, Vec<String>) {
                 "`gh repo create <name> --private` runs after you confirm. Tab types an SSH URL instead."
             )],
         ),
+        Field::ArchiveFile => (
+            "Which archive file do you want to restore?",
+            vec![
+                "A file made by `dw archive export`; a relative path is from where dw started."
+                    .into(),
+            ],
+        ),
+        Field::ArchivePass => (
+            "Type the vault passphrase the archive was made with.",
+            vec!["Nothing is written until you confirm on the next screen.".into()],
+        ),
         Field::Url => (
             "Where should backups go? Type the SSH URL of a private repository.",
             vec![
@@ -1276,6 +1399,10 @@ impl App {
         let Some(o) = self.layers.find_mut::<Onboarding>() else {
             return false;
         };
+        if act == Act::Help && o.scope() == Scope::OnboardMenu {
+            self.open(crate::tui::layer::help::Help::default());
+            return true;
+        }
         let handled = o.act(act, &store, &mut self.jobs);
         self.settle_onboarding();
         handled
@@ -1394,6 +1521,25 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// The result of an import names keys the job cannot know: the keymap fills
+/// them in when the screen is drawn.
+const FOCUS_MACHINES: &str = "{focus machines}";
+const ADD_MACHINE: &str = "{add machine}";
+
+fn key_markers(text: &str, keymap: &actions::Keymap) -> String {
+    if !text.contains('{') {
+        return text.to_string();
+    }
+    text.replace(
+        FOCUS_MACHINES,
+        &keymap.key_of(Scope::Global, Act::Focus(Panel::Machines)),
+    )
+    .replace(
+        ADD_MACHINE,
+        &keymap.key_of(Scope::Machines, Act::AddMachine),
+    )
+}
+
 pub fn draw(f: &mut Frame, o: &Onboarding, keymap: &actions::Keymap) {
     let area = f.area();
     let w = area.width.saturating_sub(4).min(90);
@@ -1404,6 +1550,7 @@ pub fn draw(f: &mut Frame, o: &Onboarding, keymap: &actions::Keymap) {
     let mut lines: Vec<Line> = o
         .body(room)
         .into_iter()
+        .map(|(t, s)| (key_markers(&t, keymap), s))
         .flat_map(|(t, s)| wrap(&t, inner).into_iter().map(move |l| Line::styled(l, s)))
         .collect();
     if lines.len() > room {

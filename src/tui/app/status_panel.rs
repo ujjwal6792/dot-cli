@@ -13,6 +13,10 @@ use crate::tui::ui::pal;
 impl App {
     pub(super) fn status_act(&mut self, act: Act) -> bool {
         match act {
+            Act::ExportArchive => {
+                self.open(super::flows::first_export());
+                true
+            }
             Act::UpgradeTemplates => {
                 self.request_action(ActionReq::Plan(Planned::Templates));
                 true
