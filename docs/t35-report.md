@@ -16,8 +16,7 @@
 - The `json: bool` parameters are gone (90 functions). `--json` is set once in
   `cli.rs` via `cmds::set_json` and read by `cmds::json()`. `cli::report` keeps
   its flag: it prints parse errors before the flag is known.
-- Open file and copy path stay plain TUI code: they are local, change nothing
-  in the store and need no approval.
+- Open file and copy path stay TUI code: local, no store change, no approval.
 
 ## Decisions and deviations
 - Busy is a typed error with no code of its own: exit 1, kind `"error"`.
@@ -43,8 +42,7 @@
 - Diverged history is no dead end: "M in Git · Commits merges the remote's
   commits in"; `M` opens the merge confirmation (reuses the Git preview scope,
   so `dw keys` is unchanged). A sync's warnings and removed pushes now show.
-- Staging now reloads what is tracked (unstaging a never-committed file
-  untracks it). Vault, open file and copy path messages are unchanged.
+- Staging reloads what is tracked; vault, open and copy messages unchanged.
 
 ## Tests
 - `tests/operations.rs`: 35 tables of who asks (agreed, not agreed, agent) ×
@@ -58,5 +56,4 @@
   preview, and the `tui/ui.rs` Review detail count for discard.
 - `a_waiting_command_proceeds_once_the_review_is_applied` (`tests/track.rs`)
   is known flaky; left unchanged, and it passed in the closing full runs.
-- The `expires_in_seconds` 900/899 golden flake did not recur in the closing
-  runs; the scrub was not changed.
+- The `expires_in_seconds` golden flake did not recur; the scrub is unchanged.
