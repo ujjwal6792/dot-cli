@@ -305,6 +305,12 @@ fn restoring_a_snapshot_file_ends_as_snapshot_restore_does_and_enter_writes_noth
         s.contains("Restore 1 file(s)") && s.contains("~/.b (replaces)"),
         "{s}"
     );
+    let before = tui
+        .t
+        .dw_json(&["snapshot", "list"])
+        .as_array()
+        .unwrap()
+        .len();
     confirm(&mut tui);
     let id = cli.dw_json(&["snapshot", "list"])[0]["id"]
         .as_str()
@@ -320,6 +326,14 @@ fn restoring_a_snapshot_file_ends_as_snapshot_restore_does_and_enter_writes_noth
         tui.said().contains("what was there before is in snapshot"),
         "{}",
         tui.said()
+    );
+    // The screen was read again: the safety snapshot is listed.
+    let snaps = tui.t.dw_json(&["snapshot", "list"]);
+    assert_eq!(snaps.as_array().unwrap().len(), before + 1);
+    let s = tui.screen();
+    assert!(
+        s.contains("Snapshots") && !s.contains("· files") && s.contains(" restore "),
+        "the list was read again, with the safety snapshot: {s}"
     );
 }
 

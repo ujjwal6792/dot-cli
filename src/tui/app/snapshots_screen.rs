@@ -64,6 +64,10 @@ impl Layer for SnapshotsScreen {
 
 /// The snapshots and their restore plans, as a screen to open.
 pub(super) fn load(store: &Store) -> Result<Acted> {
+    Ok(Acted::Open(Box::new(screen(store)?)))
+}
+
+fn screen(store: &Store) -> Result<SnapshotsScreen> {
     let rows = crate::operation::snapshot::list(store, None)?
         .into_iter()
         .map(|snap| {
@@ -71,13 +75,13 @@ pub(super) fn load(store: &Store) -> Result<Acted> {
             Ok(SnapshotRow { snap, plan })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Acted::Open(Box::new(SnapshotsScreen {
+    Ok(SnapshotsScreen {
         rows,
         selected: 0,
         in_files: false,
         file_selected: 0,
         checked: BTreeSet::new(),
-    })))
+    })
 }
 
 /// `y`: put the files back.
@@ -92,7 +96,7 @@ pub(super) fn restore(store: &Store, id: &str, paths: &[String]) -> Result<Acted
     if let Some(s) = done.safety {
         line.push_str(&format!("; what was there before is in snapshot {s}"));
     }
-    Ok(Acted::Done(
+    Ok(Acted::Reloaded(
         vec![line],
         crate::operation::Touched {
             status: true,
@@ -100,6 +104,7 @@ pub(super) fn restore(store: &Store, id: &str, paths: &[String]) -> Result<Acted
             tracked: true,
             ..crate::operation::Touched::NONE
         },
+        Box::new(screen(store)?),
     ))
 }
 

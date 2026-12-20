@@ -1463,6 +1463,9 @@ impl App {
             Acted::Said(message) => (Said::plain(message), None),
             Acted::Open(layer) => (Said::opened(), Some(layer)),
             Acted::Done(lines, touched) => (Said::new(lines, Vec::new(), touched, None), None),
+            Acted::Reloaded(lines, touched, screen) => {
+                (Said::new(lines, Vec::new(), touched, None), Some(screen))
+            }
         };
         if said.failed.is_some() {
             return self.say(said);

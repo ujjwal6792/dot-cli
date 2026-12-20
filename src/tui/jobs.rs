@@ -129,6 +129,12 @@ pub enum Acted {
     Open(Box<dyn crate::tui::layer::Layer>),
     /// What an operation did, line by line, and what it touched.
     Done(Vec<String>, operation::Touched),
+    /// The same, with the screen it leaves read again.
+    Reloaded(
+        Vec<String>,
+        operation::Touched,
+        Box<dyn crate::tui::layer::Layer>,
+    ),
 }
 
 /// A plan made as its confirmation opens: the dialog shows its lines, and y
