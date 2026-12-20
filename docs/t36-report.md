@@ -34,26 +34,26 @@
 - Pure key/screen TUI tests pass unchanged. Test edits: `app.rs` unit helpers
   (`put_in`, the help test) and one field added to `tests/track.rs`.
 - Keymap golden (d918984): only 6 new help-only `text · fixed` rows.
-- Every key a footer or `?` offers is handled:
-  `every_key_a_footer_or_help_offers_is_handled_there`.
+- Every footer/`?` key is handled: `every_key_a_footer_or_help_offers_is_handled_there`.
 - A long subject edited in the middle: `a_long_commit_subject_is_edited_in_the_middle_before_it_commits`.
-- Suite: 751 passed, 0 failed, 52 binaries; fmt and clippy clean; the known
-  flake did not show up. Every hand break was caught (latest: panel dispatch,
-  `?` missing in a screen, the also-reaches filter, the discard line).
+- Suite (after 7782724): 751 passed, 0 failed, 52 binaries; fmt and clippy
+  clean; no flake. Every hand break was caught (latest: panel dispatch, `?`
+  missing in a screen, the also-reaches filter, the discard line).
 
 ## TUI messages and behaviour changed
-- The text cursor can sit inside the text (`ab█cd`). The passphrase prompt
-  keeps its cursor. A long line scrolls to its cursor.
-- Word and line editing keys work; Review walks rows in drawn order.
+- Cursor inside the text (`ab█cd`), also in the passphrase prompt; a long line
+  scrolls to it; word/line editing keys; Review walks rows in drawn order.
 - The screen opened last is on top, and Esc goes back to the one under it.
 - New Settings detail line: `[keys] NAME also reaches N more: …` or
   `… reaches only this row`. New help group: "Typing in a text field".
+- Backspace help: "Delete the character before the cursor" (7782724). The
+  golden diff is only that string: 12 `"help"` lines in `one_machine.json`
+  (same shape) and 12 help cells in `keymap.text`.
 
-## Gaps (stopped, need the owner's decision)
-- **Settings writes the flat name, one row per name:** not done. It would
-  change pure TUI tests: `[keys.files]` is expected in the file, and so are
-  the `Files: track` label and the collision text. It would also rebind every
-  row the name reaches (`track = "n"` moves 5 rows, global `t` among them).
-- **Backspace help "Delete the character before the cursor":** not done. The
-  help text is part of CLI `--json` output (`tests/golden/one_machine.json`,
-  12 rows).
+## Gap (stopped): Settings writing the flat name
+- `effective()` counts a panel row and the global row of the same name and
+  action as a clash. So 17 flat names (track, push, pull, fetch, sync, review,
+  undo, …) can never be set: `dw settings set keys.push X` fails today with
+  "X is push's key in Status". Writing them flat from Settings would always
+  be refused. Making it work changes what those names reach in the keymap
+  golden. Work in progress: `$TMPDIR/opencode/flat-settings-wip.patch`.
