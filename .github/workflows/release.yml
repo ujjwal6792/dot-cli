@@ -1,0 +1,102 @@
+# Release on a v* tag (spec §2): format, clippy and tests on macOS and Ubuntu,
+# then the bundles, install.sh and SHA256SUMS on a GitHub Release.
+# macOS arm64 is published on every tag; Linux x86-64 on prerelease (-rc) tags
+# only until v1.1. Linux arm64 stays pinned but unpublished.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  DOTWARDEN_SESSION_BACKEND: file
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Tag matches the crate version
+        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" = "$GITHUB_REF_NAME"
+      - name: Bundled tools
+        run: scripts/fetch-tools
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Shell scripts
+        if: runner.os == 'Linux'
+        run: shellcheck -s sh -e SC1007 scripts/install.sh scripts/bundle scripts/fetch-tools scripts/gen-share
+
+  bundle:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin-arm64
+          - os: ubuntu-22.04
+            platform: linux-amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+      - name: Build the bundle
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        run: |
+          scripts/fetch-tools --platform "${{ matrix.platform }}"
+          cargo build --locked --release --bin dotwarden
+          scripts/bundle --bin target/release/dotwarden --out dist
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: bundle
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: dist
+          merge-multiple: true
+      - name: install.sh and SHA256SUMS
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          prerelease=$(git tag -l 'v*-*' --sort=-v:refname | head -n 1)
+          sed -e "s/@VERSION@/$version/" -e "s/@PRERELEASE@/${prerelease#v}/" \
+            scripts/install.sh > dist/install.sh
+          cd dist
+          sha256sum -- *.tar.gz install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag $pre \
+            --title "Dotwarden ${GITHUB_REF_NAME#v}" \
+            --notes "Install: curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/install.sh | sh"
