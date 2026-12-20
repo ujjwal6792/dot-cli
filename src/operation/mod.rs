@@ -13,6 +13,7 @@
 
 pub mod apply;
 pub mod discard;
+pub mod git;
 pub mod items;
 pub mod pull;
 pub mod push;
@@ -420,6 +421,60 @@ mod tests {
         }));
         out.extend(pull_sentences());
         out.extend(sync_sentences());
+        out.extend(git_sentences());
+        out
+    }
+
+    /// What branch, stash and restore steps say.
+    fn git_sentences() -> Vec<String> {
+        use git::{Done, Plan, Ran, Step};
+        let stash = crate::stashes::Stash {
+            id: "s1".into(),
+            base: String::new(),
+            index_commit: String::new(),
+            paths: vec![".a".into()],
+            index_paths: Vec::new(),
+            encrypted: false,
+            clean: Default::default(),
+        };
+        let candidate = |conflict| crate::restores::Candidate {
+            path: ".a".into(),
+            commit: "abc123d".into(),
+            guard: String::new(),
+            home: String::new(),
+            desired: String::new(),
+            conflict,
+        };
+        let all = [
+            Done::Created("work".into()),
+            Done::Switched {
+                name: "work".into(),
+                files: vec![".a".into()],
+                default: false,
+            },
+            Done::Switched {
+                name: "main".into(),
+                files: Vec::new(),
+                default: true,
+            },
+            Done::Stashed(stash.clone()),
+            Done::Popped(stash),
+            Done::Marked {
+                commit: "abc123d".into(),
+                candidates: vec![candidate(false), candidate(true)],
+            },
+        ];
+        let mut out = Vec::new();
+        for d in all {
+            let plan = Plan {
+                step: Step::StashPush,
+                would: d.clone(),
+                guard: String::new(),
+            };
+            out.extend(plan.lines());
+            out.extend(Ran::Done(d).lines());
+            out.extend(Ran::Changed(Box::new(plan)).lines());
+        }
         out
     }
 

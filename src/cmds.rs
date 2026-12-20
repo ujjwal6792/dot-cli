@@ -2022,9 +2022,17 @@ pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd, json: bool) -> R
             }
         }
         BranchCmd::Create { name, dry_run } | BranchCmd::Switch { name, dry_run } => {
-            let files = crate::branches::change(store, &name, create, dry_run)?;
-            let warning = (!create && name != crate::branches::default_name(store))
-                .then_some("non-default branch");
+            use crate::operation::git::{Done, Step};
+            let step = if create {
+                Step::Create(name.clone())
+            } else {
+                Step::Switch(name.clone())
+            };
+            let (files, default) = match git_step(store, step, dry_run, |_| Ok(()))? {
+                Done::Switched { files, default, .. } => (files, default),
+                _ => (Vec::new(), true),
+            };
+            let warning = (!create && !default).then_some("non-default branch");
             if json {
                 print_json(
                     &json!({"branch":name,"create":create,"dry_run":dry_run,"source_paths":files,"warning":warning}),
@@ -2051,6 +2059,41 @@ pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd, json: bool) -> R
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Plan `step`, then (unless `dry`) let `confirm` see what it would do and
+/// run it: what it did, or a stale error when the repository moved meanwhile.
+fn git_step(
+    store: &Store,
+    step: crate::operation::git::Step,
+    dry: bool,
+    confirm: impl FnOnce(&crate::operation::git::Done) -> Result<()>,
+) -> Result<crate::operation::git::Done> {
+    use crate::operation::What;
+    use crate::operation::git::{self, Ran};
+    let stash = matches!(step, git::Step::StashPush | git::Step::StashPop(_));
+    let plan = git::plan(store, step)?;
+    if dry {
+        return Ok(plan.would);
+    }
+    confirm(&plan.would)?;
+    let ran = git::run(store, &plan.step, &plan.guard).map(|o| o.what);
+    let stale = |e: &anyhow::Error| crate::error::classify(e).0 == Kind::Stale;
+    match ran {
+        Ok(What::Ran(Ran::Done(done))) => Ok(done),
+        Err(e) if !stale(&e) => Err(e),
+        Ok(What::Pending { .. }) => unreachable!("it needs no human"),
+        // The CLI says it as it always did; the plan now is its dry run.
+        Err(_) | Ok(What::Ran(Ran::Changed(_))) => Err(DwError::new(
+            Kind::Stale,
+            if stash {
+                "state changed since stash preview; review again"
+            } else {
+                "state changed since the plan; review again"
+            },
+        )
+        .into()),
+    }
 }
 
 fn confirm_stash(s: &crate::stashes::Stash, yes: bool, json: bool) -> Result<()> {
@@ -2098,20 +2141,15 @@ pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Res
             }
         }
         StashCmd::Push { dry_run, yes } => {
-            let guard = crate::git_state::preview_guard(store)?;
-            let preview = crate::stashes::push(store, true)?;
-            let s = if dry_run {
-                preview
-            } else {
-                confirm_stash(&preview, yes, json)?;
-                if crate::git_state::preview_guard(store)? != guard {
-                    return Err(DwError::new(
-                        Kind::Stale,
-                        "state changed since stash preview; review again",
-                    )
-                    .into());
-                }
-                crate::stashes::push(store, false)?
+            use crate::operation::git::{Done, Step};
+            let confirm = |d: &Done| match d {
+                Done::Stashed(s) => confirm_stash(s, yes, json),
+                _ => Ok(()),
+            };
+            let (Done::Stashed(s) | Done::Popped(s)) =
+                git_step(store, Step::StashPush, dry_run, confirm)?
+            else {
+                unreachable!("a stash step")
             };
             if json {
                 print_json(&json!({"dry_run":dry_run,"stash":s}))?;
@@ -2126,20 +2164,15 @@ pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Res
             }
         }
         StashCmd::Pop { id, dry_run, yes } => {
-            let guard = crate::git_state::preview_guard(store)?;
-            let preview = crate::stashes::pop(store, id.as_deref(), true)?;
-            let s = if dry_run {
-                preview
-            } else {
-                confirm_stash(&preview, yes, json)?;
-                if crate::git_state::preview_guard(store)? != guard {
-                    return Err(DwError::new(
-                        Kind::Stale,
-                        "state changed since stash preview; review again",
-                    )
-                    .into());
-                }
-                crate::stashes::pop(store, id.as_deref(), false)?
+            use crate::operation::git::{Done, Step};
+            let confirm = |d: &Done| match d {
+                Done::Popped(s) => confirm_stash(s, yes, json),
+                _ => Ok(()),
+            };
+            let (Done::Stashed(s) | Done::Popped(s)) =
+                git_step(store, Step::StashPop(id), dry_run, confirm)?
+            else {
+                unreachable!("a stash step")
             };
             if json {
                 print_json(&json!({"dry_run":dry_run,"stash":s}))?;
@@ -2206,7 +2239,12 @@ pub fn restore_at_cmd(
     let result = if clear {
         crate::restores::clear(store, sel.as_deref(), dry)?
     } else {
-        crate::restores::plan(store, at.expect("clap requires --at"), sel.as_deref(), dry)?
+        use crate::operation::git::{Done, Step};
+        let step = Step::Restore(at.expect("clap requires --at").into(), sel);
+        match git_step(store, step, dry, |_| Ok(()))? {
+            Done::Marked { candidates, .. } => candidates,
+            _ => unreachable!("a restore step"),
+        }
     };
     if json {
         print_json(&json!({"dry_run":dry,"cleared":clear,"candidates":result}))?;

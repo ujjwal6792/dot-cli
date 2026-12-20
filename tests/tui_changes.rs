@@ -85,7 +85,7 @@ fn git_stash_confirmation_lists_home_and_round_trips() {
     tui.press('[');
     tui.press('s');
     let screen = tui.screen();
-    assert!(screen.contains("HOME: .a"), "{screen}");
+    assert!(screen.contains("Stash HOME ~/.a"), "{screen}");
     tui.press('n');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "two\n");
     tui.press('s');
@@ -97,7 +97,7 @@ fn git_stash_confirmation_lists_home_and_round_trips() {
             .message
             .as_deref()
             .unwrap_or("")
-            .contains("changed since preview")
+            .contains("changed since the plan")
     );
     tui.send(KeyCode::Esc, KeyModifiers::NONE);
     fs::write(tui.t.home.join(".a"), "two\n").unwrap();
@@ -182,7 +182,7 @@ fn git_history_restore_is_reviewed_as_incoming_before_apply() {
     tui.press('3');
     tui.press('j');
     tui.press('R');
-    assert!(tui.screen().contains("Review restore"));
+    assert!(tui.screen().contains("to restore"));
     tui.press('y');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "two\n");
     tui.press('2');

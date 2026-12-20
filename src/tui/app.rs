@@ -191,6 +191,21 @@ pub enum GitOp {
     RemoteRemove(String),
 }
 
+impl GitOp {
+    /// The operation step, for the steps that need no human.
+    fn step(&self) -> Option<crate::operation::git::Step> {
+        use crate::operation::git::Step;
+        Some(match self {
+            GitOp::Create(n) => Step::Create(n.clone()),
+            GitOp::Switch(n) => Step::Switch(n.clone()),
+            GitOp::StashPush => Step::StashPush,
+            GitOp::StashPop(id) => Step::StashPop(Some(id.clone())),
+            GitOp::Restore(hash) => Step::Restore(hash.clone(), None),
+            _ => return None,
+        })
+    }
+}
+
 /// Tabs of the Git panel.
 pub const GIT_TABS: [&str; 4] = ["Commits", "Branches", "Remotes", "Stash"];
 
@@ -229,6 +244,9 @@ fn readable_paths(store: &Store, commit: &str, diff: String) -> String {
 fn preview_git(store: &Store, op: &GitOp) -> anyhow::Result<String> {
     use crate::remote::Host;
     let agent = changes::agent(store).is_some();
+    if let Some(step) = op.step() {
+        return Ok(crate::operation::git::plan(store, step)?.lines().join("\n"));
+    }
     Ok(match op {
         GitOp::RemoteAdd(name, url) => {
             crate::remote::plan_add(store, name, url)?;
@@ -264,46 +282,13 @@ fn preview_git(store: &Store, op: &GitOp) -> anyhow::Result<String> {
                 }
             )
         }
-        GitOp::Create(n) | GitOp::Switch(n) => {
-            let files = crate::branches::change(store, n, matches!(op, GitOp::Create(_)), true)?;
-            format!(
-                "{op:?}\nSource/index: {}\nHOME unchanged.{}",
-                files.join(", "),
-                if *n != crate::branches::default_name(store) {
-                    " Non-default branch."
-                } else {
-                    ""
-                }
-            )
-        }
         GitOp::Delete(n, f) => crate::branches::plan_delete(store, n, *f)?.render(),
         GitOp::StashDrop(id) => crate::stashes::plan_drop(store, Some(id))?.render(),
-        GitOp::StashPush | GitOp::StashPop(_) => {
-            let s = if let GitOp::StashPop(id) = op {
-                crate::stashes::pop(store, Some(id), true)?
-            } else {
-                crate::stashes::push(store, true)?
-            };
-            format!(
-                "{op:?}\nHOME: {}\nSource index: {}\nSnapshot before overwrite; untracked HOME excluded.",
-                s.paths.join(", "),
-                s.index_paths.join(", ")
-            )
-        }
-        GitOp::Restore(hash) => {
-            let cs = crate::restores::plan(store, hash, None, true)?;
-            format!(
-                "Review restore from {hash}\n{}\nHOME and HEAD unchanged until review/apply.",
-                cs.iter()
-                    .map(|c| format!(
-                        "~/{}{}",
-                        c.path,
-                        if c.conflict { " (Conflict)" } else { "" }
-                    ))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        }
+        GitOp::Create(_)
+        | GitOp::Switch(_)
+        | GitOp::StashPush
+        | GitOp::StashPop(_)
+        | GitOp::Restore(_) => unreachable!("an operation step"),
     })
 }
 
@@ -4179,6 +4164,10 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
     }
     match req {
         ActionReq::Git(op, guard) => {
+            if let Some(step) = op.step() {
+                let o = crate::operation::git::run(store, &step, &guard)?;
+                return said(o.lines(|r| r.lines()), &o.advice, o.touched, o.exit_kind());
+            }
             if crate::git_state::preview_guard(store)? != guard {
                 return Err(crate::error::DwError::new(
                     crate::error::Kind::Stale,
@@ -4187,18 +4176,11 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 .into());
             }
             match &op {
-                GitOp::Create(n) | GitOp::Switch(n) => {
-                    crate::branches::change(store, n, matches!(op, GitOp::Create(_)), false)?;
-                }
-                GitOp::StashPush => {
-                    crate::stashes::push(store, false)?;
-                }
-                GitOp::StashPop(id) => {
-                    crate::stashes::pop(store, Some(id), false)?;
-                }
-                GitOp::Restore(hash) => {
-                    crate::restores::plan(store, hash, None, false)?;
-                }
+                GitOp::Create(_)
+                | GitOp::Switch(_)
+                | GitOp::StashPush
+                | GitOp::StashPop(_)
+                | GitOp::Restore(_) => unreachable!("an operation step"),
                 // The y on the preview is the human's yes, and confirms
                 // that a host nobody can check is private.
                 GitOp::RemoteAdd(name, url) => {
@@ -4206,14 +4188,14 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     let plan = remotes::plan_add(store, name, url)?;
                     let outcome = remotes::add(store, plan, true, Some(&|_| Ok(true)))?;
                     let lines = outcome.lines(|d| d.lines());
-                    return said(lines, &outcome.advice, outcome.touched, outcome.kind());
+                    said(lines, &outcome.advice, outcome.touched, outcome.kind())
                 }
                 GitOp::RemoteRemove(name) => {
                     use crate::operation::remotes;
                     let plan = remotes::plan_remove(store, name)?;
                     let outcome = remotes::remove(store, plan, true)?;
                     let lines = outcome.lines(|d| d.lines());
-                    return said(lines, &outcome.advice, outcome.touched, outcome.kind());
+                    said(lines, &outcome.advice, outcome.touched, outcome.kind())
                 }
                 GitOp::Delete(..) | GitOp::StashDrop(_) => {
                     use crate::operation::repo_items;
@@ -4224,12 +4206,9 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     };
                     let outcome = repo_items::run(store, plan, true)?;
                     let lines = outcome.lines(|d| d.lines());
-                    return said(lines, &outcome.advice, outcome.touched, outcome.kind());
+                    said(lines, &outcome.advice, outcome.touched, outcome.kind())
                 }
             }
-            Ok(report(format!(
-                "Completed {op:?}; review Changes for Incoming/Conflicts"
-            )))
         }
         ActionReq::Revert(hash) => {
             let o = crate::operation::undo::revert(store, &hash)?;

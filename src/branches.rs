@@ -54,7 +54,17 @@ fn valid(store: &Store, name: &str) -> Result<()> {
     Ok(())
 }
 pub fn change(store: &Store, name: &str, create: bool, dry: bool) -> Result<Vec<String>> {
-    let _lock = store.lock()?;
+    change_locked(store, &store.lock()?, name, create, dry)
+}
+
+/// [`change`] under the caller's lock.
+pub fn change_locked(
+    store: &Store,
+    _lock: &crate::lock::Lock,
+    name: &str,
+    create: bool,
+    dry: bool,
+) -> Result<Vec<String>> {
     crate::staging::ensure_repo_clean(store)?;
     valid(store, name)?;
     let branches = list(store)?;

@@ -52,3 +52,11 @@
   Diverged history in the sync's pull was an error naming `dw pull`; now
   "History has diverged from the remote; a sync's pull does not take it in · p
   pulls". A stopped sync is still an error dialog ending "sync stopped: …".
+- 8a git: previews "Create(\"x\")… Source/index…", "StashPush HOME: …", "Review
+  restore from H…" → the operation's plan ("Create branch x at this commit; HOME
+  is not touched", "Stash HOME ~/.a; stored index nothing", "Mark N file(s) as
+  they were at H to restore"); "Completed Create(..); review Changes for
+  Incoming/Conflicts" → "Created branch x", "Switched to x…", "Stashed s1: HOME
+  ~/.a", "Popped …", "Marked N file(s) from H to restore · … Incoming applies";
+  stale "state changed since preview; review again" → "The repository or HOME
+  changed since the plan; nothing ran" with the plan now.

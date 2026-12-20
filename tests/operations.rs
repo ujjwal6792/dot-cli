@@ -927,3 +927,155 @@ fn sync_of_history_a_fast_forward_cannot_take_in_advises_a_pull() {
         assert_eq!(head(&t), before, "nothing was pulled");
     }
 }
+
+/// What a branch, stash or restore step did: ran, stale, or its error.
+fn git_got(r: anyhow::Result<Outcome<dotwarden::operation::git::Ran>>) -> Got {
+    use dotwarden::operation::git::Ran;
+    match r {
+        Ok(o) => {
+            let what = match &o.what {
+                What::Ran(Ran::Done(_)) => "ran",
+                What::Ran(Ran::Changed(_)) => "stale",
+                What::Pending { .. } => "pending",
+            };
+            (what, o.exit_kind().map_or(0, |k| k.code()))
+        }
+        Err(e) => failed(&e),
+    }
+}
+
+/// The table of a step that needs no human: it runs for anyone; a tracked
+/// HOME file changed since the plan makes it stale; `nothing` is what asking
+/// with nothing to do gives.
+fn needs_no_human(nothing: Got) -> [(Who, State, Got); 9] {
+    [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("ran", 0)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        (Agreed, Nothing, nothing),
+        (NotAgreed, Nothing, nothing),
+        (Agent, Nothing, nothing),
+    ]
+}
+
+/// Plan `step` as `who` on `t`, move HOME when stale, then run it.
+fn git_ran(t: &TestEnv, who: Who, state: State, step: dotwarden::operation::git::Step) -> Got {
+    use dotwarden::operation::git;
+    let store = who.store(t);
+    let plan = match git::plan(&store, step) {
+        Ok(p) => p,
+        Err(e) => return failed(&e),
+    };
+    if matches!(state, Stale) {
+        write(t, ".a", "moved\n");
+    }
+    git_got(git::run(&store, &plan.step, &plan.guard))
+}
+
+fn branch(t: &TestEnv) -> String {
+    repo_git(t, &["branch", "--show-current"])
+}
+
+#[test]
+fn branch_create() {
+    use dotwarden::operation::git::Step;
+    // Creating a branch that exists is an error.
+    check(&needs_no_human(("error", 1)), |who, state| {
+        let t = machine();
+        let name = if matches!(state, Nothing) {
+            "main"
+        } else {
+            "work"
+        };
+        let got = git_ran(&t, who, state, Step::Create(name.into()));
+        let made = repo_git(&t, &["branch", "--list", "work"]).contains("work");
+        assert_eq!(made, got.0 == "ran");
+        got
+    });
+}
+
+#[test]
+fn branch_switch() {
+    use dotwarden::operation::git::Step;
+    // Switching to a branch that does not exist is an error.
+    check(&needs_no_human(("error", 1)), |who, state| {
+        let t = machine();
+        repo_git(&t, &["branch", "work"]);
+        let name = if matches!(state, Nothing) {
+            "nope"
+        } else {
+            "work"
+        };
+        let got = git_ran(&t, who, state, Step::Switch(name.into()));
+        assert_eq!(branch(&t) == "work", got.0 == "ran");
+        got
+    });
+}
+
+#[test]
+fn stash_push() {
+    use dotwarden::operation::git::Step;
+    check(&needs_no_human(("error", 1)), |who, state| {
+        let t = machine();
+        if !matches!(state, Nothing) {
+            write(&t, ".a", "two\n");
+        }
+        let got = git_ran(&t, who, state, Step::StashPush);
+        let stashed = fs::read_to_string(t.home.join(".a")).unwrap() == "one\n";
+        assert_eq!(stashed, got.0 == "ran" || matches!(state, Nothing));
+        got
+    });
+}
+
+#[test]
+fn stash_pop() {
+    use dotwarden::operation::git::Step;
+    // With no stash there is nothing to pop.
+    check(&needs_no_human(("error", 1)), |who, state| {
+        let t = machine();
+        if !matches!(state, Nothing) {
+            write(&t, ".a", "two\n");
+            t.dw_ok(&["stash", "push", "--yes"]);
+        }
+        let got = git_ran(&t, who, state, Step::StashPop(None));
+        let popped = fs::read_to_string(t.home.join(".a")).unwrap() == "two\n";
+        assert_eq!(popped, got.0 == "ran");
+        got
+    });
+}
+
+#[test]
+fn restore_mark() {
+    use dotwarden::operation::git::{Done, Ran, Step};
+    // An unknown commit is an error.
+    check(&needs_no_human(("error", 1)), |who, state| {
+        let t = machine();
+        write(&t, ".a", "two\n");
+        t.dw_ok(&["stage", ".a"]);
+        t.dw_ok(&["commit", "-m", "two"]);
+        let rev = if matches!(state, Nothing) {
+            "0000000"
+        } else {
+            "HEAD~1"
+        };
+        let step = Step::Restore(rev.into(), None);
+        let store = who.store(&t);
+        let plan = match dotwarden::operation::git::plan(&store, step) {
+            Ok(p) => p,
+            Err(e) => return failed(&e),
+        };
+        if matches!(state, Stale) {
+            write(&t, ".a", "moved\n");
+        }
+        let r = dotwarden::operation::git::run(&store, &plan.step, &plan.guard);
+        if let Ok(o) = &r
+            && let What::Ran(Ran::Done(Done::Marked { candidates, .. })) = &o.what
+        {
+            assert_eq!(candidates.len(), 1);
+        }
+        git_got(r)
+    });
+}
