@@ -3,9 +3,17 @@
 //! state, its keys and its drawing; what it asks of the app comes back as a
 //! [`Step`].
 
+pub mod assign;
+pub mod commit;
 pub mod confirm;
+pub mod git;
 pub mod help;
 pub mod menu;
+pub mod outcome;
+pub mod pick;
+pub mod review;
+pub mod setting;
+pub mod sync;
 
 use std::any::Any;
 use std::collections::BTreeSet;
@@ -16,7 +24,7 @@ use ratatui::layout::Rect;
 
 use super::actions::Keymap;
 use super::actions::{Act, Scope};
-use super::app::ActionReq;
+use super::app::{ActionReq, App};
 use super::input::TextInput;
 
 /// What a layer is, for the stack.
@@ -29,7 +37,6 @@ pub enum Kind {
 }
 
 /// What an action did, for the app to carry out.
-#[derive(Debug)]
 pub enum Step {
     /// Handled; the layer stays.
     Stay,
@@ -43,6 +50,11 @@ pub enum Step {
     Then(Scope, Act),
     /// The layer stays and the footer says this.
     Say(String),
+    /// This layer gives way to another.
+    Open(Box<dyn Layer>),
+    /// The layer closes and the app does this: what needs more of the app
+    /// than [`Cx`] holds.
+    Do(Box<dyn FnOnce(&mut App)>),
 }
 
 /// What a layer reads and changes of the app while it acts.
@@ -83,6 +95,9 @@ pub trait Layer: Any + Debug + Send {
     fn input(&mut self) -> Option<&mut TextInput> {
         None
     }
+
+    /// What follows a change to the text of [`Layer::input`].
+    fn edited(&mut self) {}
 }
 
 /// The layers, bottom first.

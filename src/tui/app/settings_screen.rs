@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, Dialog};
+use super::App;
 use crate::prefs::{self, Place, Ty};
 use crate::settings::{self, Entry, KeyRow};
 use crate::tui::actions::{Act, Key};
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_SETTING_PLAN, KEY_SETTINGS, Payload, SettingsView};
+use crate::tui::layer::setting::{KeyCapture, SettingInput, SettingPick};
 use crate::tui::list;
 
 /// The Settings screen's state.
@@ -178,7 +179,7 @@ impl App {
                     Ty::Bool => vec!["true".into(), "false".into()],
                     Ty::Choice(c) => c.iter().map(|c| c.to_string()).collect(),
                     _ => {
-                        self.open_dialog(Dialog::SettingInput {
+                        self.open(SettingInput {
                             key: d.key,
                             text: TextInput::new(e.value.clone().unwrap_or_default()),
                             error: None,
@@ -190,7 +191,7 @@ impl App {
                     .iter()
                     .position(|c| Some(c) == e.value.as_ref())
                     .unwrap_or(0);
-                self.open_dialog(Dialog::SettingPick {
+                self.open(SettingPick {
                     key: d.key,
                     choices,
                     cursor,
@@ -198,7 +199,7 @@ impl App {
             }
             Some(SettingRow::Key(i)) => {
                 let k = &s.keys[i];
-                self.open_dialog(Dialog::KeyCapture {
+                self.open(KeyCapture {
                     scope: k.scope,
                     index: k.index,
                     error: None,
@@ -211,7 +212,7 @@ impl App {
     /// Write a value (`Some`) or remove it (`None`: the default applies). A
     /// preference takes effect at once; a repository-wide setting is planned
     /// first and asked about.
-    fn apply_setting(&mut self, key: &'static str, value: Option<String>) {
+    pub(crate) fn apply_setting(&mut self, key: &'static str, value: Option<String>) {
         let Ok(d) = settings::find(key) else { return };
         if d.place == Place::Repository {
             let store = Arc::clone(&self.store);
@@ -296,7 +297,7 @@ impl App {
     /// The key pressed while the capture dialog is open: it becomes the binding,
     /// or the dialog says why not and nothing is written.
     pub(super) fn capture_key(&mut self, ev: KeyEvent) {
-        let Some(Dialog::KeyCapture { scope, index, .. }) = self.layers.top_as::<Dialog>() else {
+        let Some(KeyCapture { scope, index, .. }) = self.layers.top_as::<KeyCapture>() else {
             return;
         };
         let (scope, index) = (*scope, *index);
@@ -328,7 +329,7 @@ impl App {
                     .strip_prefix(&format!("{} ", row.key))
                     .unwrap_or(&text)
                     .to_string();
-                if let Some(Dialog::KeyCapture { error, .. }) = self.layers.top_as_mut::<Dialog>() {
+                if let Some(KeyCapture { error, .. }) = self.layers.top_as_mut::<KeyCapture>() {
                     *error = Some(text);
                 }
             }
@@ -337,79 +338,6 @@ impl App {
 
     /// An action of a Settings dialog. The dialog is open (taken from
     /// `self.dialog`); it stays open unless this puts it back unchanged or the
-    /// action ends it. False when the action is not the dialog's.
-    pub(super) fn setting_dialog_act(&mut self, dialog: Dialog, act: Act) -> bool {
-        match (dialog, act) {
-            (Dialog::SettingPick { .. } | Dialog::SettingInput { .. }, Act::Cancel) => true,
-            (Dialog::KeyCapture { .. }, Act::Cancel) => true,
-            (
-                Dialog::SettingPick {
-                    key,
-                    choices,
-                    cursor,
-                },
-                act,
-            ) => {
-                let mut cursor = cursor;
-                match act {
-                    Act::Down | Act::Up => {
-                        list::step(&mut cursor, act, choices.len());
-                    }
-                    Act::Submit => {
-                        if let Some(c) = choices.get(cursor).cloned() {
-                            self.apply_setting(key, Some(c));
-                            return true;
-                        }
-                    }
-                    _ => {
-                        self.open_dialog(Dialog::SettingPick {
-                            key,
-                            choices,
-                            cursor,
-                        });
-                        return false;
-                    }
-                };
-                self.open_dialog(Dialog::SettingPick {
-                    key,
-                    choices,
-                    cursor,
-                });
-                true
-            }
-            (
-                Dialog::SettingInput {
-                    key,
-                    text,
-                    mut error,
-                },
-                act,
-            ) => {
-                match act {
-                    Act::Submit => {
-                        match settings::find(key).and_then(|d| settings::parse(d, &text)) {
-                            Ok(_) => {
-                                self.apply_setting(key, Some(text.into_text()));
-                                return true;
-                            }
-                            Err(e) => error = Some(format!("{e:#}")),
-                        }
-                    }
-                    _ => {
-                        self.open_dialog(Dialog::SettingInput { key, text, error });
-                        return false;
-                    }
-                }
-                self.open_dialog(Dialog::SettingInput { key, text, error });
-                true
-            }
-            (other, _) => {
-                self.open_dialog(other);
-                false
-            }
-        }
-    }
-
     /// The pending item a repository-wide change would add, to be asked about.
     pub(super) fn setting_planned(&mut self, planned: Result<Box<crate::pending::Item>, String>) {
         match planned {
