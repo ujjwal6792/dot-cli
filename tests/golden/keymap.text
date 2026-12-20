@@ -1,0 +1,584 @@
+# Built in: scope · name · keys · shown · help
+global · quit · q / Ctrl-C · help · Quit dotwarden (Ctrl-C also in dialogs)
+global · help · ? · help · Show every key; j/k scroll
+global · menu · x · help · List the focused panel's actions; Enter runs one
+global · review · W · footer · Review the pending list and apply the checked items
+global · track · t · footer · Open the file browser to track or untrack files (Esc comes back)
+global · sync · S · footer · Pull, apply, stage, commit and push in one plan (y/n)
+global · fetch · f · footer · Fetch from the remote
+global · pull · p · footer · Bring the branch up to the remote's; HOME is not touched
+global · push · P · footer · Push the branch to its remote (y/n)
+global · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+global · values · V · menu · Open the Values screen (variables and secrets)
+global · log · @ · menu · Open the log: the commands this session ran and the activity records
+global · refresh · r · menu · Re-read the files, the hide rules and the status
+global · settings · , · menu · Open Settings: preferences, repository-wide settings and keys
+global · lazygit · G · menu · Open lazygit on the repository (dotwarden waits and refreshes after)
+global · bigger view · + · menu · Screen mode: normal, then half, then the main view alone
+global · smaller view · _ · menu · Screen mode: back one step
+global · next panel · Tab · help · Focus the next panel
+global · previous panel · Shift-Tab · help · Focus the previous panel
+global · status · 1 · help · Focus Status
+global · changes · 2 · help · Focus Changes
+global · git · 3 · help · Focus Git
+global · machines · 4 · help · Focus Machines (shown from two machines on)
+global · pending · 0 · help · Focus the Pending pane
+global · scroll down · J · help · Scroll the main view down a line
+global · scroll up · K · help · Scroll the main view up a line
+global · half page down · Ctrl-D · help · Scroll the main view down half a page
+global · half page up · Ctrl-U · help · Scroll the main view up half a page
+global · page down · PgDn · help · Scroll the main view down a page (Files: moves the selection)
+global · page up · PgUp · help · Scroll the main view up a page (Files: moves the selection)
+global · top · Home · help · Scroll the main view to the top (Files: selects the first entry)
+global · bottom · End · help · Scroll the main view to the bottom (Files: selects the last entry)
+status · track · t · footer · Open the file browser to track or untrack files (Esc comes back)
+status · sync · S · footer · Pull, apply, stage, commit and push in one plan (y/n)
+status · fetch · f · footer · Fetch from the remote
+status · pull · p · footer · Bring the branch up to the remote's; HOME is not touched
+status · push · P · footer · Push the branch to its remote (y/n)
+status · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+status · review · W · footer · Review the pending list and apply the checked items
+status · previous panel · h / ← · help · Focus the panel before this one
+status · next panel · l / → · help · Focus the panel after this one
+files · track · Space · footer · Track or untrack the selected entry (or the v range) now; z undoes
+files · track all · a · footer · Track every visible entry of the folder, or ask to untrack them when all are tracked; z undoes
+files · assign · m · footer · Choose the machines that receive the selected file (or the v range)
+files · hide · i · footer · Hide (or un-hide) the selected path; z undoes
+files · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+files · show hidden · . · footer · Show or hide the entries matched by hide rules
+files · variant · T · menu · Add a variant of the selected file for one target
+files · remove variant · D · menu · Remove one variant of the selected file; z undoes
+files · editor · e · menu · Edit the selected file in $EDITOR
+files · open in app · o · menu · Open the selected file with the system opener
+files · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
+files · encrypt · E · menu · Store the selected tracked file encrypted; z undoes
+files · range · v · menu · Start or end a range selection; Space then acts on it
+files · drop all · A · menu · Drop every pending item of the folder
+files · history · H · menu · Show the commits of the selected file on the Git Commits tab
+files · values · V · menu · Open the Values screen (variables and secrets)
+files · open · l / → / Enter · help · Open the selected folder
+files · back · h / ← / Backspace · help · Go up to the parent folder
+files · back · Esc · footer · End the range selection, else clear the filter, else go back to Changes
+files · back · q · help · Go back to Changes
+files · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+files · down · j / ↓ · help · Move down
+files · up · k / ↑ · help · Move up
+files · page down · PgDn · help · Move down a page
+files · page up · PgUp · help · Move up a page
+files · first · < / Home · help · Select the first entry
+files · last · > / End · help · Select the last entry
+changes_local · stage · Space · footer · Stage the selected change
+changes_local · commit · c · footer · Commit the staged changes (message box)
+changes_local · push · P · footer · Push the branch to its remote (y/n)
+changes_local · pull · p · footer · Bring the branch up to the remote's; HOME is not touched
+changes_local · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+changes_local · track · t · footer · Open the file browser to track or untrack files (Esc comes back)
+changes_local · stage all · a · footer · Stage every local change; when none is left, unstage everything
+changes_local · discard · d · footer · Put the committed version back in HOME (y/n; snapshot first)
+changes_local · stage lines · Enter · footer · Stage single hunks or lines of the selected file
+changes_local · amend · A · menu · Replace the last commit with the staged changes
+changes_local · assign · m · menu · Choose the machines that receive the selected file
+changes_local · variant · T · menu · Add a variant of the selected file for one target
+changes_local · remove variant · D · menu · Remove one variant of the selected file; z undoes
+changes_local · editor · e · menu · Edit the selected file in $EDITOR
+changes_local · open in app · o · menu · Open the selected file with the system opener
+changes_local · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
+changes_local · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_local · close all · - · menu · Close every folder of the Changes tree
+changes_local · open all · = · menu · Open every folder of the Changes tree
+changes_local · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+changes_local · clear filter · Esc · help · Show every row again
+changes_local · down · j / ↓ · help · Move down
+changes_local · up · k / ↑ · help · Move up
+changes_local · previous panel · h / ← · help · Focus the panel before this one
+changes_local · next panel · l / → · help · Focus the panel after this one
+changes_dir · stage folder · Space · footer · Stage everything in the folder; unstage it when nothing is left to stage
+changes_dir · open/close · Enter · footer · Open or close the folder
+changes_dir · commit · c · footer · Commit the staged changes (message box)
+changes_dir · push · P · footer · Push the branch to its remote (y/n)
+changes_dir · pull · p · footer · Bring the branch up to the remote's; HOME is not touched
+changes_dir · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+changes_dir · track · t · footer · Open the file browser to track or untrack files (Esc comes back)
+changes_dir · stage all · a · footer · Stage every local change; when none is left, unstage everything
+changes_dir · close all · - · menu · Close every folder of the Changes tree
+changes_dir · open all · = · menu · Open every folder of the Changes tree
+changes_dir · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+changes_dir · clear filter · Esc · help · Show every row again
+changes_dir · down · j / ↓ · help · Move down
+changes_dir · up · k / ↑ · help · Move up
+changes_dir · previous panel · h / ← · help · Focus the panel before this one
+changes_dir · next panel · l / → · help · Focus the panel after this one
+changes_staged · unstage · Space · footer · Unstage the selected change
+changes_staged · commit · c · footer · Commit the staged changes (message box)
+changes_staged · push · P · footer · Push the branch to its remote (y/n)
+changes_staged · pull · p · footer · Bring the branch up to the remote's; HOME is not touched
+changes_staged · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+changes_staged · track · t · footer · Open the file browser to track or untrack files (Esc comes back)
+changes_staged · stage all · a · footer · Stage every local change; when none is left, unstage everything
+changes_staged · unstage lines · Enter · footer · Unstage single hunks or lines of the selected file
+changes_staged · amend · A · menu · Replace the last commit with the staged changes
+changes_staged · assign · m · menu · Choose the machines that receive the selected file
+changes_staged · variant · T · menu · Add a variant of the selected file for one target
+changes_staged · remove variant · D · menu · Remove one variant of the selected file; z undoes
+changes_staged · editor · e · menu · Edit the selected file in $EDITOR
+changes_staged · open in app · o · menu · Open the selected file with the system opener
+changes_staged · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
+changes_staged · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_staged · close all · - · menu · Close every folder of the Changes tree
+changes_staged · open all · = · menu · Open every folder of the Changes tree
+changes_staged · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+changes_staged · clear filter · Esc · help · Show every row again
+changes_staged · down · j / ↓ · help · Move down
+changes_staged · up · k / ↑ · help · Move up
+changes_staged · previous panel · h / ← · help · Focus the panel before this one
+changes_staged · next panel · l / → · help · Focus the panel after this one
+changes_incoming · apply · Space / Enter · footer · Write the selected incoming file to HOME (y/n; snapshot first)
+changes_incoming · apply all · a · footer · Write every incoming file to HOME (y/n; snapshot first)
+changes_incoming · fetch · f · footer · Fetch from the remote
+changes_incoming · commit · c · footer · Commit the staged changes (message box)
+changes_incoming · assign · m · menu · Choose the machines that receive the selected file
+changes_incoming · variant · T · menu · Add a variant of the selected file for one target
+changes_incoming · remove variant · D · menu · Remove one variant of the selected file; z undoes
+changes_incoming · editor · e · menu · Edit the selected file in $EDITOR
+changes_incoming · open in app · o · menu · Open the selected file with the system opener
+changes_incoming · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
+changes_incoming · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_incoming · close all · - · menu · Close every folder of the Changes tree
+changes_incoming · open all · = · menu · Open every folder of the Changes tree
+changes_incoming · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+changes_incoming · clear filter · Esc · help · Show every row again
+changes_incoming · down · j / ↓ · help · Move down
+changes_incoming · up · k / ↑ · help · Move up
+changes_incoming · previous panel · h / ← · help · Focus the panel before this one
+changes_incoming · next panel · l / → · help · Focus the panel after this one
+changes_conflicts · resolve · Enter · footer · Open the conflict view of the selected file
+changes_conflicts · commit · c · footer · Commit the staged changes (message box)
+changes_conflicts · assign · m · menu · Choose the machines that receive the selected file
+changes_conflicts · variant · T · menu · Add a variant of the selected file for one target
+changes_conflicts · remove variant · D · menu · Remove one variant of the selected file; z undoes
+changes_conflicts · editor · e · menu · Edit the selected file in $EDITOR
+changes_conflicts · open in app · o · menu · Open the selected file with the system opener
+changes_conflicts · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
+changes_conflicts · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_conflicts · close all · - · menu · Close every folder of the Changes tree
+changes_conflicts · open all · = · menu · Open every folder of the Changes tree
+changes_conflicts · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+changes_conflicts · clear filter · Esc · help · Show every row again
+changes_conflicts · down · j / ↓ · help · Move down
+changes_conflicts · up · k / ↑ · help · Move up
+changes_conflicts · previous panel · h / ← · help · Focus the panel before this one
+changes_conflicts · next panel · l / → · help · Focus the panel after this one
+commits · files · Enter · footer · List the files of the selected commit
+commits · revert · r · footer · Create a commit that reverts the selected one (y/n)
+commits · restore · R · footer · Restore HOME files as of the selected commit (preview, y/n)
+commits · next tab · ] · footer · Show the next tab
+commits · pull · p · footer · Bring the branch up to the remote's; HOME is not touched
+commits · push · P · footer · Push the branch to its remote (y/n)
+commits · merge · M · menu · Pull by merging the remote's commits
+commits · continue · C · menu · Continue the merge once its conflicts are resolved
+commits · abort · X · menu · Abort the merge
+commits · all history · Esc · menu · Show every commit again after H
+commits · previous tab · [ · menu · Show the previous tab
+commits · down · j / ↓ · help · Move down
+commits · up · k / ↑ · help · Move up
+commits · previous panel · h / ← · help · Focus the panel before this one
+commits · next panel · l / → · help · Focus the panel after this one
+commit_files · diff · Enter / l / → · footer · Focus the diff of the selected file
+commit_files · back · Esc / h / ← · footer · Back to the commits
+commit_files · down · j / ↓ · help · Move down
+commit_files · up · k / ↑ · help · Move up
+commit_diff · back · Esc / h / ← · footer · Back to the files of the commit
+commit_diff · scroll down · j / ↓ · footer · Scroll down a line
+commit_diff · scroll up · k / ↑ · footer · Scroll up a line
+commit_diff · page down · PgDn · help · Scroll down a page
+commit_diff · page up · PgUp · help · Scroll up a page
+commit_diff · top · < / Home · help · Scroll to the top
+commit_diff · bottom · > / End · help · Scroll to the bottom
+branches · switch · Enter · footer · Switch to the selected branch (preview, y/n); HOME never changes
+branches · create · n · footer · Create a branch at the latest commit
+branches · delete · d · footer · Delete the selected branch (preview, y/n)
+branches · force delete · D · menu · Delete the selected branch even when unmerged (preview, y/n)
+branches · next tab · ] · footer · Show the next tab
+branches · previous tab · [ · menu · Show the previous tab
+branches · down · j / ↓ · help · Move down
+branches · up · k / ↑ · help · Move up
+branches · previous panel · h / ← · help · Focus the panel before this one
+branches · next panel · l / → · help · Focus the panel after this one
+remotes · add · n · footer · Add a remote: name, then URL (preview, y/n)
+remotes · remove · d · footer · Remove the selected remote (preview, y/n)
+remotes · next tab · ] · footer · Show the next tab
+remotes · previous tab · [ · menu · Show the previous tab
+remotes · down · j / ↓ · help · Move down
+remotes · up · k / ↑ · help · Move up
+remotes · previous panel · h / ← · help · Focus the panel before this one
+remotes · next panel · l / → · help · Focus the panel after this one
+stash · stash · s · footer · Stash tracked HOME and index changes (preview, y/n)
+stash · pop · Enter · footer · Restore the selected stash (preview, y/n)
+stash · drop · d · footer · Delete the selected stash (preview, y/n)
+stash · next tab · ] · footer · Show the next tab
+stash · previous tab · [ · menu · Show the previous tab
+stash · down · j / ↓ · help · Move down
+stash · up · k / ↑ · help · Move up
+stash · previous panel · h / ← · help · Focus the panel before this one
+stash · next panel · l / → · help · Focus the panel after this one
+machines · preview · Enter · footer · Preview the tracked files the selected machine would receive
+machines · down · j / ↓ · help · Move down
+machines · up · k / ↑ · help · Move up
+machines · previous panel · h / ← · help · Focus the panel before this one
+machines · next panel · l / → · help · Focus the panel after this one
+pending · review · Enter · footer · Review the checked items and apply them
+pending · check · Space · footer · Check or uncheck the selected item for the review
+pending · drop · d · footer · Drop the selected pending item
+pending · down · j / ↓ · help · Move down
+pending · up · k / ↑ · help · Move up
+pending · previous panel · h / ← · help · Focus the panel before this one
+pending · next panel · l / → · help · Focus the panel after this one
+values · edit · Enter / e · footer · Set the default of the selected variable or secret
+values · close · Esc · footer · Back to the panels
+values · show · Space · footer · Show or hide the selected secret's value (unlocked vault)
+values · override · o · footer · Set an override for one target: TARGET VALUE
+values · wire · w · footer · Put references to the selected variable into a tracked file (pick the file)
+values · unset · - · footer · Remove one override of the selected variable, or the variable when no file uses it
+values · set variable · n · footer · Create a variable: NAME VALUE
+values · add secret · s · footer · Create a secret: NAME VALUE
+values · unlock · u · footer · Unlock the vault (masked passphrase)
+values · lock · L · footer · Lock the vault
+values · help · ? · help · Show every key
+values · down · j / ↓ · help · Move down
+values · up · k / ↑ · help · Move up
+value_input · save · Enter · footer · Save what was typed
+value_input · cancel · Esc · footer · Close without doing anything
+value_input · delete · Backspace · help · Delete the last character
+conflict · local · l · footer · Keep this machine's side of the hunk
+conflict · incoming · i · footer · Take the incoming side of the hunk
+conflict · both · b · footer · Keep both sides
+conflict · write · w / Enter · footer · Write the result and stage it (y/n)
+conflict · editor · e · footer · Edit the merge in $EDITOR
+conflict · cancel · Esc · footer · Back without writing anything
+conflict · help · ? · help · Show every key
+conflict · next hunk · j / ↓ · help · Next hunk
+conflict · previous hunk · k / ↑ · help · Previous hunk
+conflict_confirm · write · y / Enter · footer · Write the result and stage it
+conflict_confirm · cancel · n / Esc · footer · Close without doing anything
+staging · stage line · Space / Enter · footer · Stage the selected line (or the hunk on its header)
+staging · stage hunk · a · footer · Stage the hunk of the selected line
+staging · next hunk · ] / Tab · menu · Jump to the next hunk
+staging · previous hunk · [ / Shift-Tab · menu · Jump to the previous hunk
+staging · back · Esc / q · footer · Back to Changes
+staging · help · ? · help · Show every key
+staging · down · j / ↓ · help · Move down
+staging · up · k / ↑ · help · Move up
+unstaging · unstage line · Space / Enter · footer · Unstage the selected line (or the hunk on its header)
+unstaging · unstage hunk · a · footer · Unstage the hunk of the selected line
+unstaging · next hunk · ] / Tab · menu · Jump to the next hunk
+unstaging · previous hunk · [ / Shift-Tab · menu · Jump to the previous hunk
+unstaging · back · Esc / q · footer · Back to Changes
+unstaging · help · ? · help · Show every key
+unstaging · down · j / ↓ · help · Move down
+unstaging · up · k / ↑ · help · Move up
+help · close · Esc / ? · footer · Close help
+help · scroll · j / ↓ · footer · Scroll down
+help · scroll up · k / ↑ · help · Scroll up
+help · page down · PgDn · footer · Scroll down a page
+help · page up · PgUp · help · Scroll up a page
+menu · run · Enter · footer · Run the selected action
+menu · close · Esc · footer · Close the menu
+menu · down · j / ↓ · help · Move down
+menu · up · k / ↑ · help · Move up
+filter · keep · Enter · footer · Keep the filter and return to the list
+filter · clear · Esc · footer · Clear the filter and return to the list
+filter · delete · Backspace · help · Delete the last character
+filter · down · ↓ · help · Move down in the list
+filter · up · ↑ · help · Move up in the list
+review · check · Space · footer · Check or uncheck the selected item
+review · apply checked · Enter · footer · Apply the checked items
+review · cancel · Esc · footer · Close without doing anything
+review · move · j / ↓ · footer · Move down
+review · up · k / ↑ · help · Move up
+result · close · Enter / Esc · footer · Close the result
+details · close · Esc / Enter / q · footer · Close
+details · scroll · j / ↓ · footer · Scroll down
+details · scroll up · k / ↑ · help · Scroll up
+details · page down · PgDn · help · Move down a page
+details · page up · PgUp · help · Move up a page
+commit · commit · Enter · footer · Commit with this message
+commit · new line · Ctrl-J / Alt-Enter / Shift-Enter · footer · Start a new line
+commit · cancel · Esc · footer · Close without doing anything
+commit · delete · Backspace · help · Delete the last character
+confirm_discard · discard · y · footer · Overwrite the file (snapshot first)
+confirm_discard · cancel · n / Esc · footer · Close without doing anything
+confirm_untrack · untrack · y · footer · Stop tracking these entries (z undoes)
+confirm_untrack · cancel · n / Esc · footer · Close without doing anything
+confirm_apply · apply · y · footer · Write to HOME (snapshot first)
+confirm_apply · cancel · n / Esc · footer · Close without doing anything
+confirm_push · push · y · footer · Push
+confirm_push · cancel · n / Esc · footer · Close without doing anything
+confirm_revert · revert · y · footer · Create the revert commit
+confirm_revert · cancel · n / Esc · footer · Close without doing anything
+git_confirm · confirm · y · footer · Do what the preview says
+git_confirm · cancel · n / Esc · footer · Close without doing anything
+sync · sync · y · footer · Run the plan
+sync · cancel · n / Esc · footer · Close without doing anything
+sync_locked · sync without them · y · footer · Run the plan without the files that need the vault
+sync_locked · unlock · u · footer · Unlock the vault and make the plan again
+sync_locked · cancel · n / Esc · footer · Close without doing anything
+sync_unlock · unlock · Enter · footer · Unlock and make the plan again
+sync_unlock · back · Esc · footer · Back to the plan
+sync_unlock · delete · Backspace · help · Delete the last character
+new_branch · preview · Enter · footer · Show what will happen
+new_branch · cancel · Esc · footer · Close without doing anything
+new_branch · delete · Backspace · help · Delete the last character
+remote_name · next · Enter · footer · Go on to the URL
+remote_name · cancel · Esc · footer · Close without doing anything
+remote_name · delete · Backspace · help · Delete the last character
+remote_url · preview · Enter · footer · Show what will happen
+remote_url · cancel · Esc · footer · Close without doing anything
+remote_url · delete · Backspace · help · Delete the last character
+assign · cycle · Space · footer · Cycle the target: include, exclude, none
+assign · include · i · footer · Include the target
+assign · exclude · x · footer · Exclude the target
+assign · none · - · footer · Neither include nor exclude
+assign · apply · Enter · footer · Apply the assignment now; z undoes
+assign · cancel · Esc · footer · Close without doing anything
+assign · down · j / ↓ · help · Move down
+assign · up · k / ↑ · help · Move up
+variant · add variant · Enter · footer · Add the variant for the selected target now; z undoes
+variant · cancel · Esc · footer · Close without doing anything
+variant · move · j / ↓ · footer · Move down
+variant · up · k / ↑ · help · Move up
+log · next tab · ] · footer · Show the other tab (Commands, Activity)
+log · actor · a · footer · Activity: show one actor's records, then the next, then all
+log · close · Esc / @ · footer · Back to the panels
+log · previous tab · [ · menu · Show the previous tab
+log · help · ? · help · Show every key
+log · scroll down · j / J / ↓ · help · Scroll down a line
+log · scroll up · k / K / ↑ · help · Scroll up a line
+log · half page down · Ctrl-D · help · Scroll down half a page
+log · half page up · Ctrl-U · help · Scroll up half a page
+log · page down · PgDn · help · Scroll down a page
+log · page up · PgUp · help · Scroll up a page
+log · top · Home · help · Scroll to the top
+log · bottom · End · help · Scroll to the bottom
+variant_remove · remove variant · Enter · footer · Remove the selected variant now; z undoes
+variant_remove · cancel · Esc · footer · Close without doing anything
+variant_remove · move · j / ↓ · footer · Move down
+variant_remove · up · k / ↑ · help · Move up
+value_unset · unset · Enter · footer · Remove the selected override (or the variable) now; z undoes
+value_unset · cancel · Esc · footer · Close without doing anything
+value_unset · move · j / ↓ · footer · Move down
+value_unset · up · k / ↑ · help · Move up
+wire_path · wire · Enter · footer · Wire the variable into the selected file now; z undoes
+wire_path · literal · Tab · footer · Switch between every occurrence of the value and the stand-in text of a placeholder secret
+wire_path · back · Esc · footer · Back to the Values screen
+wire_path · delete · Backspace · help · Delete the last character
+wire_path · down · ↓ · help · Move down in the list
+wire_path · up · ↑ · help · Move up in the list
+onboard_menu · down · j / ↓ · footer · Move down
+onboard_menu · up · k / ↑ · footer · Move up
+onboard_menu · choose · Enter · footer · Start the highlighted path
+onboard_menu · quit · q · footer · Quit dotwarden
+onboard_input · continue · Enter · footer · Use the answer and show what the step will do
+onboard_input · back · Esc · footer · Back one step; nothing is written
+onboard_input · delete · Backspace · help · Delete the last character
+onboard_gh · continue · Enter · footer · Show what creating the repository with gh will do
+onboard_gh · type a URL · Tab · footer · Use an SSH URL instead of creating a repository with gh
+onboard_gh · back · Esc · footer · Back one step; nothing is written
+onboard_gh · delete · Backspace · help · Delete the last character
+onboard_ask · yes · Enter · footer · Answer yes and go on to the passphrase
+onboard_ask · skip · s · footer · Skip this step; it can be done later
+onboard_ask · back · Esc · footer · Back one step; nothing is written
+onboard_confirm · yes · y · footer · Do what the preview lists
+onboard_confirm · back · n / Esc · footer · Back to the question; nothing is written
+onboard_pick · check · Space · footer · Check or uncheck the file
+onboard_pick · continue · Enter · footer · Show what tracking the checked files will do (none: skip)
+onboard_pick · back · Esc · footer · Back one step; nothing is written
+onboard_pick · down · j / ↓ · footer · Move down
+onboard_pick · up · k / ↑ · footer · Move up
+onboard_done · continue · Enter · footer · Go on to the next step
+onboard_done · back · Esc · footer · Back one step; what was done stays
+onboard_done_first · continue · Enter · footer · Go on to the next step
+onboard_done_first · quit · q · footer · Quit dotwarden
+onboard_retry · retry · Enter · footer · Try the step again
+onboard_retry · back · Esc · footer · Back one step; what was done stays
+settings · edit · Enter / e · footer · Change the selected setting, or ask for the selected action's new key
+settings · reset · - · footer · Return the selected setting or key to its default
+settings · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
+settings · filter · / · footer · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
+settings · close · Esc · footer · Back to the panels
+settings · help · ? · help · Show every key
+settings · down · j / ↓ · help · Move down
+settings · up · k / ↑ · help · Move up
+settings_filter · keep · Enter · footer · Keep the filter and return to the list
+settings_filter · clear · Esc · footer · Clear the filter and show every row
+settings_filter · delete · Backspace · help · Delete the last character
+settings_filter · down · ↓ · help · Move down
+settings_filter · up · ↑ · help · Move up
+setting_pick · set · Enter · footer · Set the setting to the selected value
+setting_pick · cancel · Esc · footer · Close without doing anything
+setting_pick · move · j / ↓ · footer · Move down
+setting_pick · up · k / ↑ · help · Move up
+setting_input · set · Enter · footer · Set the setting to what was typed
+setting_input · cancel · Esc · footer · Close without doing anything
+setting_input · delete · Backspace · help · Delete the last character
+setting_confirm · add to pending · y · footer · Add the change to the pending list (apply it from there)
+setting_confirm · cancel · n / Esc · footer · Close without doing anything
+key_capture · cancel · Esc · footer · Keep the current key; Esc and Ctrl-C cannot be bound here
+
+# [keys] NAME = "f12": the rows it rebinds (137 names)
+abort → commits.abort
+actor → log.actor
+add → remotes.add
+add secret → values.add secret
+add to pending → setting_confirm.add to pending
+add variant → variant.add variant
+all history → commits.all history
+amend → changes_local.amend, changes_staged.amend
+apply → changes_incoming.apply, confirm_apply.apply, assign.apply
+apply all → changes_incoming.apply all
+apply checked → review.apply checked
+assign → files.assign, changes_local.assign, changes_staged.assign, changes_incoming.assign, changes_conflicts.assign
+back → files.back, commit_files.back, commit_diff.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
+  ! keys.back: F(12) is back's key in Files; back keeps h / ← / Backspace
+  ! keys.back: F(12) is back's key in Files; back keeps Esc
+bigger view → global.bigger view
+both → conflict.both
+bottom → commit_diff.bottom, log.bottom
+  ! keys.bottom: F(12) is bottom's key in Git · Diff of a commit file; bottom keeps End
+cancel → value_input.cancel, conflict.cancel, conflict_confirm.cancel, review.cancel, commit.cancel, confirm_discard.cancel, confirm_untrack.cancel, confirm_apply.cancel, confirm_push.cancel, confirm_revert.cancel, git_confirm.cancel, sync.cancel, sync_locked.cancel, new_branch.cancel, remote_name.cancel, remote_url.cancel, assign.cancel, variant.cancel, variant_remove.cancel, value_unset.cancel, setting_pick.cancel, setting_input.cancel, setting_confirm.cancel, key_capture.cancel
+changes → global.changes
+check → pending.check, review.check, onboard_pick.check
+choose → onboard_menu.choose
+clear → filter.clear, settings_filter.clear
+clear filter → changes_local.clear filter, changes_dir.clear filter, changes_staged.clear filter, changes_incoming.clear filter, changes_conflicts.clear filter
+close → values.close, help.close, menu.close, result.close, details.close, log.close, settings.close
+close all → changes_local.close all, changes_dir.close all, changes_staged.close all, changes_incoming.close all, changes_conflicts.close all
+commit → changes_local.commit, changes_dir.commit, changes_staged.commit, changes_incoming.commit, changes_conflicts.commit, commit.commit
+confirm → git_confirm.confirm
+continue → commits.continue, onboard_input.continue, onboard_gh.continue, onboard_pick.continue, onboard_done.continue, onboard_done_first.continue
+copy path → files.copy path, changes_local.copy path, changes_staged.copy path, changes_incoming.copy path, changes_conflicts.copy path
+create → branches.create
+cycle → assign.cycle
+delete → branches.delete, value_input.delete, filter.delete, commit.delete, sync_unlock.delete, new_branch.delete, remote_name.delete, remote_url.delete, wire_path.delete, onboard_input.delete, onboard_gh.delete, settings_filter.delete, setting_input.delete
+diff → commit_files.diff
+discard → changes_local.discard, confirm_discard.discard
+down → files.down, changes_local.down, changes_dir.down, changes_staged.down, changes_incoming.down, changes_conflicts.down, commits.down, commit_files.down, branches.down, remotes.down, stash.down, machines.down, pending.down, values.down, staging.down, unstaging.down, menu.down, filter.down, assign.down, wire_path.down, onboard_menu.down, onboard_pick.down, settings.down, settings_filter.down
+drop → stash.drop, pending.drop
+drop all → files.drop all
+edit → values.edit, settings.edit
+editor → files.editor, changes_local.editor, changes_staged.editor, changes_incoming.editor, changes_conflicts.editor, conflict.editor
+encrypt → files.encrypt
+exclude → assign.exclude
+fetch → status.fetch, changes_incoming.fetch
+  ! keys.fetch: F(12) is fetch's key in Status; fetch keeps f
+files → commits.files
+filter → files.filter, changes_local.filter, changes_dir.filter, changes_staged.filter, changes_incoming.filter, changes_conflicts.filter, settings.filter
+first → files.first
+force delete → branches.force delete
+git → global.git
+half page down → global.half page down, log.half page down
+half page up → global.half page up, log.half page up
+help → global.help, values.help, conflict.help, staging.help, unstaging.help, log.help, settings.help
+hide → files.hide
+history → files.history, changes_local.history, changes_staged.history, changes_incoming.history, changes_conflicts.history
+include → assign.include
+incoming → conflict.incoming
+keep → filter.keep, settings_filter.keep
+last → files.last
+lazygit → global.lazygit
+literal → wire_path.literal
+local → conflict.local
+lock → values.lock
+log → global.log
+machines → global.machines
+menu → global.menu
+merge → commits.merge
+move → review.move, variant.move, variant_remove.move, value_unset.move, setting_pick.move
+new line → commit.new line
+next → remote_name.next
+next hunk → conflict.next hunk, staging.next hunk, unstaging.next hunk
+next panel → status.next panel, changes_local.next panel, changes_dir.next panel, changes_staged.next panel, changes_incoming.next panel, changes_conflicts.next panel, commits.next panel, branches.next panel, remotes.next panel, stash.next panel, machines.next panel, pending.next panel
+  ! keys.next panel: F(12) is next panel's key in Status; next panel keeps Tab
+next tab → commits.next tab, branches.next tab, remotes.next tab, stash.next tab, log.next tab
+none → assign.none
+open → files.open
+open all → changes_local.open all, changes_dir.open all, changes_staged.open all, changes_incoming.open all, changes_conflicts.open all
+open in app → files.open in app, changes_local.open in app, changes_staged.open in app, changes_incoming.open in app, changes_conflicts.open in app
+open/close → changes_dir.open/close
+override → values.override
+page down → files.page down, commit_diff.page down, help.page down, details.page down, log.page down
+  ! keys.page down: F(12) is page down's key in Files; page down keeps PgDn
+page up → files.page up, commit_diff.page up, help.page up, details.page up, log.page up
+  ! keys.page up: F(12) is page up's key in Files; page up keeps PgUp
+pending → global.pending
+pop → stash.pop
+preview → machines.preview, new_branch.preview, remote_url.preview
+previous hunk → conflict.previous hunk, staging.previous hunk, unstaging.previous hunk
+previous panel → status.previous panel, changes_local.previous panel, changes_dir.previous panel, changes_staged.previous panel, changes_incoming.previous panel, changes_conflicts.previous panel, commits.previous panel, branches.previous panel, remotes.previous panel, stash.previous panel, machines.previous panel, pending.previous panel
+  ! keys.previous panel: F(12) is previous panel's key in Status; previous panel keeps Shift-Tab
+previous tab → commits.previous tab, branches.previous tab, remotes.previous tab, stash.previous tab, log.previous tab
+pull → status.pull, changes_local.pull, changes_dir.pull, changes_staged.pull, commits.pull
+  ! keys.pull: F(12) is pull's key in Status; pull keeps p
+push → status.push, changes_local.push, changes_dir.push, changes_staged.push, commits.push, confirm_push.push
+  ! keys.push: F(12) is push's key in Status; push keeps P
+quit → global.quit, onboard_menu.quit, onboard_done_first.quit
+range → files.range
+refresh → global.refresh
+remove → remotes.remove
+remove variant → files.remove variant, changes_local.remove variant, changes_staged.remove variant, changes_incoming.remove variant, changes_conflicts.remove variant, variant_remove.remove variant
+reset → settings.reset
+resolve → changes_conflicts.resolve
+restore → commits.restore
+retry → onboard_retry.retry
+revert → commits.revert, confirm_revert.revert
+review → status.review, pending.review
+  ! keys.review: F(12) is review's key in Status; review keeps W
+run → menu.run
+save → value_input.save
+scroll → help.scroll, details.scroll
+scroll down → commit_diff.scroll down, log.scroll down
+  ! keys.scroll down: F(12) is scroll down's key in Git · Diff of a commit file; scroll down keeps J
+scroll up → commit_diff.scroll up, help.scroll up, details.scroll up, log.scroll up
+  ! keys.scroll up: F(12) is scroll up's key in Git · Diff of a commit file; scroll up keeps K
+set → setting_pick.set, setting_input.set
+set variable → values.set variable
+settings → global.settings
+show → values.show
+show hidden → files.show hidden
+skip → onboard_ask.skip
+smaller view → global.smaller view
+stage → changes_local.stage
+stage all → changes_local.stage all, changes_dir.stage all, changes_staged.stage all
+stage folder → changes_dir.stage folder
+stage hunk → staging.stage hunk
+stage line → staging.stage line
+stage lines → changes_local.stage lines
+stash → stash.stash
+status → global.status
+switch → branches.switch
+sync → status.sync, sync.sync
+  ! keys.sync: F(12) is sync's key in Status; sync keeps S
+sync without them → sync_locked.sync without them
+top → commit_diff.top, log.top
+  ! keys.top: F(12) is top's key in Git · Diff of a commit file; top keeps Home
+track → status.track, files.track, changes_local.track, changes_dir.track, changes_staged.track
+  ! keys.track: F(12) is track's key in Status; track keeps t
+track all → files.track all
+type a URL → onboard_gh.type a URL
+undo → status.undo, files.undo, changes_local.undo, changes_dir.undo, changes_staged.undo, settings.undo
+  ! keys.undo: F(12) is undo's key in Status; undo keeps z
+unlock → values.unlock, sync_locked.unlock, sync_unlock.unlock
+unset → values.unset, value_unset.unset
+unstage → changes_staged.unstage
+unstage hunk → unstaging.unstage hunk
+unstage line → unstaging.unstage line
+unstage lines → changes_staged.unstage lines
+untrack → confirm_untrack.untrack
+up → files.up, changes_local.up, changes_dir.up, changes_staged.up, changes_incoming.up, changes_conflicts.up, commits.up, commit_files.up, branches.up, remotes.up, stash.up, machines.up, pending.up, values.up, staging.up, unstaging.up, menu.up, filter.up, review.up, assign.up, variant.up, variant_remove.up, value_unset.up, wire_path.up, onboard_menu.up, onboard_pick.up, settings.up, settings_filter.up, setting_pick.up
+values → files.values
+  ! keys.values: F(12) is values's key in Files; values keeps V
+variant → files.variant, changes_local.variant, changes_staged.variant, changes_incoming.variant, changes_conflicts.variant
+wire → values.wire, wire_path.wire
+write → conflict.write, conflict_confirm.write
+yes → onboard_ask.yes, onboard_confirm.yes
+
+# [keys.SCOPE] NAME = "f12": every row that rebinds more or less than itself

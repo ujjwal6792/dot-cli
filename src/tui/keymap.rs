@@ -408,6 +408,82 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
 
+    /// The effective keymap for every `[keys]` name, flat and scoped, against
+    /// `tests/golden/keymap.text`: what each name reaches must not move while
+    /// the action table is rewritten (T36). `DOTWARDEN_BLESS=1` writes it.
+    #[test]
+    fn every_key_name_reaches_what_the_golden_file_says() {
+        use crate::tui::actions::{Show, all_keys};
+        let builtin = Keymap::builtin();
+        let rows_of = |map: &Keymap| -> Vec<String> {
+            let mut out = Vec::new();
+            for s in Scope::ALL {
+                for (i, a) in map.table(s).iter().enumerate() {
+                    if a.keys != builtin.table(s)[i].keys {
+                        out.push(format!("{}.{}", s.id(), a.name));
+                    }
+                }
+            }
+            out
+        };
+        let mut out = String::from("# Built in: scope · name · keys · shown · help\n");
+        let mut names = std::collections::BTreeSet::new();
+        for s in Scope::ALL {
+            for a in builtin.table(s) {
+                let show = match a.show {
+                    Show::Footer => "footer",
+                    Show::Menu => "menu",
+                    Show::Help => "help",
+                };
+                out.push_str(&format!(
+                    "{} · {} · {} · {show} · {}\n",
+                    s.id(),
+                    a.name,
+                    all_keys(a),
+                    a.help
+                ));
+                names.insert(a.name);
+            }
+        }
+        out.push_str(&format!(
+            "\n# [keys] NAME = \"f12\": the rows it rebinds ({} names)\n",
+            names.len()
+        ));
+        for name in &names {
+            let (map, problems) =
+                effective(&Prefs::parse(&format!("[keys]\n\"{name}\" = \"f12\"\n")));
+            out.push_str(&format!("{name} → {}\n", rows_of(&map).join(", ")));
+            for p in problems {
+                out.push_str(&format!("  ! {p}\n"));
+            }
+        }
+        out.push_str(
+            "\n# [keys.SCOPE] NAME = \"f12\": every row that rebinds more or less than itself\n",
+        );
+        for s in Scope::ALL {
+            for a in builtin.table(s) {
+                let toml = format!("[keys.{}]\n\"{}\" = \"f12\"\n", s.id(), a.name);
+                let (map, problems) = effective(&Prefs::parse(&toml));
+                let reached = rows_of(&map);
+                if reached != [format!("{}.{}", s.id(), a.name)] || !problems.is_empty() {
+                    out.push_str(&format!("{}.{} → {}\n", s.id(), a.name, reached.join(", ")));
+                    for p in problems {
+                        out.push_str(&format!("  ! {p}\n"));
+                    }
+                }
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/keymap.text");
+        if std::env::var_os("DOTWARDEN_BLESS").is_some() {
+            std::fs::write(path, &out).unwrap();
+        }
+        let want = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            want == out,
+            "the effective keymap moved; diff {path} against a blessed run"
+        );
+    }
+
     #[test]
     fn text_fields_keep_their_characters_and_unknown_names_are_reported() {
         let prefs = Prefs::parse(
