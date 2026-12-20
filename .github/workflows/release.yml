@@ -1,0 +1,117 @@
+# Release on a version tag (spec §2): format, clippy and tests on macOS and Ubuntu,
+# then the bundles, install.sh and SHA256SUMS on a GitHub Release.
+# macOS arm64 is published on every tag; Linux x86-64 on prerelease (-rc) tags
+# only until v1.1. Linux arm64 stays pinned but unpublished.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  DOTWARDEN_SESSION_BACKEND: file
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: rustfmt, clippy
+      - name: Tag is a version and matches the crate's
+        run: |
+          printf '%s\n' "$GITHUB_REF_NAME" \
+            | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' \
+            || { echo "$GITHUB_REF_NAME is not a version tag" >&2; exit 1; }
+          test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" = "$GITHUB_REF_NAME"
+      - name: Bundled tools
+        run: scripts/fetch-tools
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Shell scripts
+        if: runner.os == 'Linux'
+        run: shellcheck -s sh -e SC1007 scripts/install.sh scripts/bundle scripts/fetch-tools scripts/gen-share
+
+  bundle:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin-arm64
+          - os: ubuntu-22.04
+            platform: linux-amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+      - uses: dtolnay/rust-toolchain@1.93.1
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+      - name: Build the bundle
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        run: |
+          scripts/fetch-tools --platform "${{ matrix.platform }}"
+          cargo build --locked --release --bin dotwarden
+          scripts/bundle --bin target/release/dotwarden --out dist
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: bundle
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: dist
+          merge-multiple: true
+      - name: install.sh and SHA256SUMS
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # Only a prerelease newer than this release is offered to the
+          # targets it does not publish (with suffix sorting, -rc < release).
+          prerelease=""
+          for tag in $(git -c versionsort.suffix=- tag -l 'v*' --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'); do
+            [ "$tag" = "$GITHUB_REF_NAME" ] && break
+            case "$tag" in *-*) prerelease="$tag"; break ;; esac
+          done
+          sed -e "s/@VERSION@/$version/" -e "s/@PRERELEASE@/${prerelease#v}/" \
+            scripts/install.sh > dist/install.sh
+          cd dist
+          sha256sum -- *.tar.gz install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag $pre \
+            --title "Dotwarden ${GITHUB_REF_NAME#v}" \
+            --notes "Install: curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/install.sh | sh"

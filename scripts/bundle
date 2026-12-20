@@ -1,0 +1,131 @@
+#!/bin/sh
+# Assemble a release bundle for the host target from a built dotwarden (spec §2):
+#
+#   <out>/dotwarden-<version>-<platform>/
+#     bin/dotwarden  bin/dw -> dotwarden
+#     libexec/chezmoi  libexec/git/  libexec/delta
+#     share/man/man1/  share/completions/
+#     share/licenses/{dotwarden,chezmoi,delta,git}/  (dotwarden/THIRD-PARTY: crate licences)
+#     SHA256SUMS      (every other file, sha256sum/shasum -c format)
+#   <out>/dotwarden-<version>-<platform>.tar.gz
+#
+# Usage: scripts/bundle --bin PATH [--libexec DIR] [--out DIR]
+# --bin is the built dotwarden binary; --libexec defaults to <repo>/libexec as
+# written by scripts/fetch-tools (its .cache holds the tools' licences).
+# Crate licences come from `cargo tree` and the local registry (offline).
+# The version comes from `dotwarden --version`, the platform from libexec/.platform.
+# Prints the archive path on the last line.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+bin=""
+libexec="$root/libexec"
+out=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bin) bin=$2; shift 2 ;;
+    --libexec) libexec=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) echo "bundle: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$bin" ] && [ -n "$out" ] || { echo "bundle: --bin and --out are required" >&2; exit 2; }
+[ -x "$bin" ] || { echo "bundle: not an executable: $bin" >&2; exit 1; }
+[ -f "$libexec/.platform" ] || { echo "bundle: $libexec has no .platform: run scripts/fetch-tools" >&2; exit 1; }
+
+platform=$(cat "$libexec/.platform")
+key=$(printf '%s' "$platform" | tr '-' '_')
+version=$("$bin" --version | sed -n 's/^dotwarden //p')
+[ -n "$version" ] || { echo "bundle: cannot read the version from $bin --version" >&2; exit 1; }
+
+# shellcheck disable=SC1091
+. "$root/toolchain/pins.env"
+get() { eval "printf '%s' \"\${$1}\""; }
+
+# The tools must be the pinned versions.
+"$libexec/chezmoi" --version | grep -qF "v$CHEZMOI_VERSION," || { echo "bundle: chezmoi is not $CHEZMOI_VERSION" >&2; exit 1; }
+"$libexec/git/bin/git" --version | grep -qxF "git version $GIT_VERSION" || { echo "bundle: git is not $GIT_VERSION" >&2; exit 1; }
+grep -qF "$GIT_VERSION" "$root/toolchain/licenses/git-SOURCE" \
+  || { echo "bundle: toolchain/licenses/git-SOURCE does not name git $GIT_VERSION" >&2; exit 1; }
+"$libexec/delta" --version | grep -qF "delta $DELTA_VERSION" || { echo "bundle: delta is not $DELTA_VERSION" >&2; exit 1; }
+
+name="dotwarden-$version-$platform"
+mkdir -p "$out"
+out=$(CDPATH= cd -- "$out" && pwd)
+dir="$out/$name"
+rm -rf "$dir" "$dir.tar.gz"
+mkdir -p "$dir/bin" "$dir/libexec" "$dir/share/licenses/dotwarden" \
+  "$dir/share/licenses/chezmoi" "$dir/share/licenses/delta" "$dir/share/licenses/git"
+
+install -m 0755 "$bin" "$dir/bin/dotwarden"
+ln -s dotwarden "$dir/bin/dw"
+install -m 0755 "$libexec/chezmoi" "$libexec/delta" "$dir/libexec/"
+cp -RP "$libexec/git" "$dir/libexec/git"
+
+"$dir/bin/dotwarden" man --dir "$dir/share/man/man1" >/dev/null
+"$dir/bin/dotwarden" completions --dir "$dir/share/completions" >/dev/null
+
+# Licences: Dotwarden's own, the tools' from their pinned archives, git's GPLv2 and source offer.
+cp "$root/LICENSE" "$dir/share/licenses/dotwarden/LICENSE"
+licence_from() { # name member-glob dest
+  archive="$libexec/.cache/$(get "${1}_FILE_${key}")"
+  [ -f "$archive" ] || { echo "bundle: $archive missing: run scripts/fetch-tools" >&2; exit 1; }
+  member=$(tar -tzf "$archive" | grep -E "$2" | head -n 1)
+  [ -n "$member" ] || { echo "bundle: no licence in $archive" >&2; exit 1; }
+  tar -xzOf "$archive" "$member" > "$3"
+}
+# The crates compiled into dotwarden (normal dependencies for the host), each
+# with its licence expression and the licence files of its registry package.
+third_party() { # dest
+  registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+  {
+    echo "Third-party Rust crates compiled into dotwarden"
+    echo "==============================================="
+    cargo tree --manifest-path "$root/Cargo.toml" --frozen --offline -e normal \
+      --prefix none --format '{p}|{l}' \
+      | sed 's/ (\*)$//; s/ (proc-macro)//' | grep -v '^dotwarden ' | LC_ALL=C sort -u \
+      | while IFS='|' read -r crate licence; do
+        crate_name=${crate% v*}
+        crate_ver=${crate##* v}
+        printf '\n%s %s: %s\n' "$crate_name" "$crate_ver" "${licence:-see the package}"
+        found=""
+        for f in "$registry"/*/"$crate_name-$crate_ver"/*; do
+          lower=$(printf '%s' "${f##*/}" | tr '[:upper:]' '[:lower:]')
+          case "$lower" in license*|licence*|copying*|copyright*|notice*|unlicense*) ;; *) continue ;; esac
+          [ -f "$f" ] || continue
+          found=1
+          printf -- '\n--- %s/%s ---\n\n' "$crate_name-$crate_ver" "${f##*/}"
+          cat "$f"
+        done
+        [ -n "$found" ] || printf '(no licence file in the package)\n'
+      done
+    # Most crates name these licences; their full texts once, for crates that
+    # ship only the expression.
+    for text in MIT Apache-2.0; do
+      printf '\n\n=== The %s licence ===\n\n' "$text"
+      cat "$root/toolchain/licenses/$text"
+    done
+  } > "$1"
+}
+
+licence_from CHEZMOI '^(\./)?LICENSE$' "$dir/share/licenses/chezmoi/LICENSE"
+licence_from DELTA '^[^/]+/LICENSE$' "$dir/share/licenses/delta/LICENSE"
+third_party "$dir/share/licenses/dotwarden/THIRD-PARTY"
+cp "$root/toolchain/licenses/git-COPYING" "$dir/share/licenses/git/COPYING"
+cp "$root/toolchain/licenses/git-SOURCE" "$dir/share/licenses/git/SOURCE"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+(
+  cd "$dir"
+  find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort \
+    | while IFS= read -r f; do sha256 "$f"; done > "$out/$name.sums"
+)
+mv "$out/$name.sums" "$dir/SHA256SUMS"
+
+tar -czf "$dir.tar.gz" -C "$out" "$name"
+echo "bundle: $name ($(du -sh "$dir.tar.gz" | cut -f1))" >&2
+echo "$dir.tar.gz"

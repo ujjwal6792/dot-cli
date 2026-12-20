@@ -1,0 +1,14 @@
+Git source code
+===============
+
+libexec/git/ in this bundle is the portable Git built by desktop/dugite-native,
+release tag v2.56.0-2 (Git 2.56.0), unmodified. Git is licensed under the GNU
+General Public License, version 2; see COPYING next to this file. Other
+components inside libexec/git/ carry their own notices (for example
+libexec/git/libexec/git-core/NOTICE).
+
+The complete corresponding source code is available from:
+
+  Git 2.56.0:           https://github.com/git/git/tree/v2.56.0
+                        https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.0.tar.xz
+  dugite-native build:  https://github.com/desktop/dugite-native/tree/v2.56.0-2
