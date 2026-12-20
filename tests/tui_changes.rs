@@ -8,8 +8,10 @@ use std::fs;
 use crossterm::event::{Event as TermEvent, KeyCode, KeyModifiers};
 
 use common::{TestEnv, Tui};
-use dotwarden::tui::app::{Dialog, Load, Panel};
+use dotwarden::tui::actions::Scope;
+use dotwarden::tui::app::{CommitBox, Load, Menu, Panel, StagingScreen};
 use dotwarden::tui::event::Event;
+use dotwarden::tui::input::TextInput;
 
 fn open(t: TestEnv) -> Tui {
     let mut tui = Tui::start(t).sized(110, 30);
@@ -54,7 +56,7 @@ fn git_branches_create_switch_and_delete_have_previews() {
     tui.press('n');
     tui.typed("other");
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
-    assert!(matches!(tui.app.dialog, Some(Dialog::GitConfirm { .. })));
+    assert!(tui.app.scope() == Scope::GitConfirm);
     tui.press('y');
     assert_eq!(tui.app.branches.len(), 2);
     tui.press('j');
@@ -221,7 +223,7 @@ fn commits_cursor_diff_paging_and_revert_confirmation() {
     let screen = tui.screen();
     assert!(screen.contains("two"), "{screen}");
     tui.press('r');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmRevert(_))));
+    assert!(tui.app.scope() == Scope::ConfirmRevert);
     let before = tui.t.git(&tui.t.dirs().repo(), &["rev-parse", "HEAD"]);
     tui.press('n');
     assert_eq!(
@@ -284,7 +286,7 @@ fn x_lists_the_panels_actions_and_enter_runs_the_selected_one() {
         "{screen}"
     );
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
-    assert!(tui.app.menu.is_none());
+    assert!(tui.app.top::<Menu>().is_none());
     assert_eq!(tui.changes(), [".a:staged"], "the first action, stage, ran");
 }
 
@@ -300,7 +302,7 @@ fn a_pasted_message_is_text_in_the_commit_box_and_never_keys() {
     // Nothing is focused for typing: every letter here is a panel key.
     paste(&mut tui, "a\nqPc\n");
     assert!(!tui.app.quit, "q did not quit");
-    assert!(tui.app.dialog.is_none() && tui.app.message.is_none());
+    assert!(!tui.app.scope().is_dialog() && tui.app.message.is_none());
     assert_eq!(tui.changes(), [".a:local"], "a did not stage");
 
     let repo = tui.t.dirs().repo();
@@ -319,7 +321,7 @@ fn a_pasted_message_is_text_in_the_commit_box_and_never_keys() {
         "Subject line\r\n\r\nSecond paragraph: a, q, P, c\n",
     );
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
-    assert!(tui.app.dialog.is_none(), "{}", tui.screen());
+    assert!(!tui.app.scope().is_dialog(), "{}", tui.screen());
     assert_eq!(
         tui.t.git(&repo, &["log", "-1", "--format=%B"]).trim_end(),
         "Subject line\n\nSecond paragraph: a, q, P, c"
@@ -331,11 +333,9 @@ fn a_pasted_message_is_text_in_the_commit_box_and_never_keys() {
     tui.press(']');
     tui.press('n');
     paste(&mut tui, "other\nsecond line");
-    match &tui.app.dialog {
-        Some(Dialog::GitCreate(name)) => {
-            assert_eq!(name, "other", "a one-line input takes line one")
-        }
-        other => panic!("expected the branch name box, got {other:?}"),
+    match tui.app.top::<TextInput>() {
+        Some(name) => assert_eq!(name.text(), "other", "a one-line input takes line one"),
+        None => panic!("expected the branch name box, got {:?}", tui.app.scope()),
     }
 }
 
@@ -346,10 +346,10 @@ fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
     assert!(tui.app.message.as_deref() == Some("nothing is staged"));
     tui.press('a');
     tui.press('c');
-    assert!(matches!(tui.app.dialog, Some(Dialog::Commit(_))));
+    assert!(tui.app.scope() == Scope::Commit);
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     assert!(
-        matches!(tui.app.dialog, Some(Dialog::Commit(_))),
+        tui.app.scope() == Scope::Commit,
         "an empty message does not commit"
     );
     tui.typed("Subject");
@@ -357,7 +357,7 @@ fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
     tui.send(KeyCode::Enter, KeyModifiers::ALT);
     tui.typed("Body line");
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     let repo = tui.t.dirs().repo();
     assert_eq!(
         tui.t.git(&repo, &["log", "-1", "--format=%B"]),
@@ -366,19 +366,44 @@ fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
     assert!(tui.changes().is_empty());
 
     tui.press('A');
-    match &tui.app.dialog {
-        Some(Dialog::Commit(b)) => assert!(b.amend && b.text == "Subject\n\nBody line"),
-        other => panic!("expected the amend box, got {other:?}"),
+    match tui.app.top::<CommitBox>() {
+        Some(b) => assert!(b.amend && b.text() == "Subject\n\nBody line"),
+        None => panic!("expected the amend box, got {:?}", tui.app.scope()),
     }
     tui.send(KeyCode::Esc, KeyModifiers::NONE);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
+}
+
+#[test]
+fn a_long_commit_subject_is_edited_in_the_middle_before_it_commits() {
+    let mut tui = open(edited());
+    tui.press('a');
+    tui.press('c');
+    let subject = "Make the shell prompt show the branch and the time of the last fetch";
+    tui.typed(subject);
+    for _ in 0.."time of the last fetch".len() {
+        tui.send(KeyCode::Left, KeyModifiers::NONE);
+    }
+    tui.send(KeyCode::Backspace, KeyModifiers::NONE);
+    tui.typed(", ");
+    tui.send(KeyCode::Delete, KeyModifiers::NONE);
+    tui.typed("T");
+    assert!(tui.screen().contains("and the, T█ime"), "{}", tui.screen());
+    tui.send(KeyCode::End, KeyModifiers::NONE);
+    tui.typed(" too");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    let repo = tui.t.dirs().repo();
+    assert_eq!(
+        tui.t.git(&repo, &["log", "-1", "--format=%B"]),
+        "Make the shell prompt show the branch and the, Time of the last fetch too"
+    );
 }
 
 #[test]
 fn d_asks_before_discarding_and_a_snapshot_keeps_the_edit() {
     let mut tui = open(edited());
     tui.press('d');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmDiscard(..))));
+    assert!(tui.app.scope() == Scope::ConfirmDiscard);
     assert!(tui.screen().contains("Overwrite ~/.a"));
     tui.press('n');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "two\n");
@@ -446,7 +471,7 @@ fn incoming_files_are_applied_after_a_y_n_prompt_with_a_snapshot() {
         "{screen}"
     );
     tui.press(' ');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmApply { .. })));
+    assert!(tui.app.scope() == Scope::ConfirmApply);
     tui.press('n');
     assert_eq!(tui.changes(), [".a:incoming"]);
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "one\n");
@@ -575,7 +600,7 @@ fn p_f_and_push_work_from_the_keyboard_and_push_asks_first() {
     t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
     let mut tui = open(t);
     tui.press('P');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmPush(_))));
+    assert!(tui.app.scope() == Scope::ConfirmPush);
     tui.press('n');
     assert!(tui.t.git(&remote, &["branch", "--list"]).is_empty());
     tui.press('P');
@@ -621,7 +646,7 @@ fn enter_opens_the_staging_view_and_space_stages_one_line_a_stages_a_hunk() {
     assert!(!src.contains("\nl2\n"), "{src}");
     assert!(src.contains("l11\n") && !src.contains("L2"), "{src}");
     assert!(
-        tui.app.staging.is_some(),
+        tui.app.top::<StagingScreen>().is_some(),
         "the view stays open for the rest"
     );
     // Next hunk, then `a` stages all of it.
@@ -631,7 +656,7 @@ fn enter_opens_the_staging_view_and_space_stages_one_line_a_stages_a_hunk() {
     assert!(src.contains("L11") && !src.contains("\nl11\n"), "{src}");
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), edit);
     tui.send(KeyCode::Esc, KeyModifiers::NONE);
-    assert!(tui.app.staging.is_none());
+    assert!(tui.app.top::<StagingScreen>().is_none());
 }
 
 #[test]
@@ -840,4 +865,69 @@ fn a_diff_asked_again_for_a_new_pane_width_keeps_the_readers_place() {
     tui.settle();
     tui.screen_at(90, 30);
     assert_eq!(tui.app.main_scroll, place);
+}
+
+#[test]
+fn settings_binds_commit_to_a_letter_the_panel_answers_and_the_box_still_types_it() {
+    let mut tui = open(edited());
+    tui.press(',');
+    tui.press('/');
+    tui.typed("keys.commit");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    tui.press('C');
+    assert!(
+        fs::read_to_string(tui.t.home.join(".config/dotwarden/config.toml"))
+            .unwrap()
+            .contains("commit = \"C\""),
+        "{:?}",
+        tui.app.message
+    );
+    tui.send(KeyCode::Esc, KeyModifiers::NONE);
+    tui.press('a');
+    tui.press('C');
+    tui.typed("Cleanup");
+    match tui.app.top::<CommitBox>() {
+        Some(b) => assert_eq!(b.text(), "Cleanup"),
+        None => panic!("C opens the commit box, got {:?}", tui.app.scope()),
+    }
+}
+
+#[test]
+fn a_commit_refused_while_another_command_holds_the_lock_keeps_its_message() {
+    let mut t = edited();
+    t.set("DOTWARDEN_LOCK_WAIT_MS", "200");
+    let mut tui = open(t);
+    tui.press('a');
+    tui.press('c');
+    tui.typed("Keep this message");
+    let held = tui.t.store().lock().unwrap();
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(tui.screen().contains("Busy"), "{}", tui.screen());
+    match tui.app.top::<CommitBox>() {
+        Some(b) => assert_eq!(b.text(), "Keep this message"),
+        None => panic!("the commit box is gone: {:?}", tui.app.scope()),
+    }
+    drop(held);
+}
+
+#[test]
+fn word_keys_edit_a_commit_message_before_it_commits() {
+    let mut tui = open(edited());
+    tui.press('a');
+    tui.press('c');
+    tui.typed("one two three four");
+    let (ctrl, alt) = (KeyModifiers::CONTROL, KeyModifiers::ALT);
+    tui.send(KeyCode::Left, ctrl);
+    tui.send(KeyCode::Backspace, alt);
+    tui.send(KeyCode::Left, ctrl);
+    tui.send(KeyCode::Char('d'), alt);
+    tui.send(KeyCode::Char('f'), alt);
+    tui.typed("!");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    let repo = tui.t.dirs().repo();
+    assert_eq!(
+        tui.t.git(&repo, &["log", "-1", "--format=%s"]),
+        "one  four!"
+    );
 }

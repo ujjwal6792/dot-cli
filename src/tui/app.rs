@@ -1,7 +1,7 @@
 //! TUI state and input handling. Nothing here performs I/O: anything that
 //! touches the disk or runs a tool is a job whose result arrives as an event.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -9,24 +9,43 @@ use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 
+pub(super) mod changes_panel;
+mod conflict_screen;
+pub(super) mod files_panel;
+mod filter;
+pub(super) mod git_panel;
+mod log_screen;
+pub(super) mod machines_panel;
+pub(super) mod pending_panel;
 mod settings_screen;
+mod staging_screen;
+pub(super) mod status_panel;
+mod values_screen;
 
+pub use conflict_screen::ConflictScreen;
+pub use filter::Filter;
+pub use log_screen::LogScreen;
+pub(crate) use log_screen::log_view;
 pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
+pub use staging_screen::{StagingRow, StagingScreen, staging_rows};
+pub use values_screen::{ValueEdit, ValueInput, ValuesScreen};
 
 use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
+use super::input::{Edited, TextInput};
 use super::jobs::{
-    Acted, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
-    KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
-    KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, Shown, ShownHunk, ValuesView,
+    Acted, Done, Failure, Jobs, KEY_ACTION, KEY_FETCH, KEY_HIDE, KEY_LISTING, KEY_PENDING,
+    KEY_PREVIEW, KEY_REGISTRY, KEY_STATUS, KEY_TRACKED, Payload, RegistryView, Shown,
 };
-use crate::assign::{self, Side, TargetRow, Tri};
+use super::layer::help::Help;
+use super::layer::outcome::{Details, Results};
+use super::layer::sync::SyncAsk;
+use super::layer::{Cx, Layer, Look, Stack, Step, confirm};
+use crate::assign;
 use crate::changes::{self, Change, CommitOpts, Place, State};
-use crate::conflicts::Pick;
 use crate::hide::HideRules;
 use crate::pending::{self, Item, List};
-use crate::review::ItemResult;
 use crate::source::{self, Tracked};
 use crate::status::{self, Status};
 use crate::store::Store;
@@ -309,100 +328,6 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// What the Values input box is editing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValueEdit {
-    /// The default of this variable.
-    Default(String),
-    /// "TARGET VALUE" for an override of this variable.
-    Override(String),
-    /// "NAME VALUE" for a new variable.
-    New,
-    /// The default of a secret (typed text is masked).
-    SecretDefault(String),
-    /// "TARGET VALUE" for an override of a secret (the value is masked).
-    SecretOverride(String),
-    /// "NAME VALUE" for a new secret (the value is masked).
-    NewSecret,
-    /// The vault passphrase (masked).
-    Unlock,
-    /// The stand-in text of a placeholder secret, to wire it into this file.
-    WireLiteral { name: String, path: String },
-}
-
-impl ValueEdit {
-    /// What the input box shows for `text`: secret parts as bullets.
-    pub fn shown(&self, text: &str) -> String {
-        let dots = |s: &str| "•".repeat(s.chars().count());
-        match self {
-            ValueEdit::SecretDefault(_) | ValueEdit::Unlock => dots(text),
-            ValueEdit::SecretOverride(_) | ValueEdit::NewSecret => match text.split_once(' ') {
-                Some((a, b)) => format!("{a} {}", dots(b)),
-                None => text.to_string(),
-            },
-            _ => text.to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ValueInput {
-    pub edit: ValueEdit,
-    pub text: String,
-}
-
-/// The Values screen (`V`).
-#[derive(Debug, Default)]
-pub struct ValuesScreen {
-    pub rows: Vec<crate::values::Row>,
-    /// Decrypted secrets, only while unlocked.
-    pub reveal: std::collections::BTreeMap<String, crate::values::Reveal>,
-    pub selected: usize,
-    pub input: Option<ValueInput>,
-    /// The secret whose value `Space` shows; cleared when the selection moves.
-    pub shown: Option<String>,
-}
-
-/// The Conflicts screen (Enter on the Conflicts tab): hunks of one file.
-#[derive(Debug)]
-pub struct ConflictScreen {
-    pub stored: bool,
-    pub path: String,
-    pub data: Load<Box<super::jobs::ConflictData>>,
-    /// The conflicting hunk in view.
-    pub cursor: usize,
-    /// The choice per conflicting hunk.
-    pub picks: Vec<Option<Pick>>,
-    /// The finished text waiting for the y/n before it is written. Never shown.
-    pub confirm: Option<Secret>,
-}
-
-/// The staging screen (Enter on a Local or Staged change): the hunks of one file.
-#[derive(Debug)]
-pub struct StagingScreen {
-    pub path: String,
-    pub side: crate::hunks::Side,
-    pub view: Load<Box<crate::hunks::View>>,
-    /// Index into [`staging_rows`].
-    pub cursor: usize,
-}
-
-/// One row of the staging screen: a hunk header or a line of a hunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StagingRow {
-    Header(usize),
-    Line(usize, usize),
-}
-
-pub fn staging_rows(view: &crate::hunks::View) -> Vec<StagingRow> {
-    let mut rows = Vec::new();
-    for (h, hunk) in view.hunks.iter().enumerate() {
-        rows.push(StagingRow::Header(h));
-        rows.extend((0..hunk.lines.len()).map(|l| StagingRow::Line(h, l)));
-    }
-    rows
-}
-
 /// The editor waiting to be run with the terminal handed over (see `tui::run_loop`).
 pub struct Handoff {
     pub command: std::process::Command,
@@ -442,130 +367,13 @@ impl ScreenMode {
     }
 }
 
-/// What a [`Picker`] picks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PickFor {
-    /// `D`: the variant of this HOME-relative file to remove.
-    VariantRemove(String),
-    /// `-`: the override of this variable to remove, or the variable (`""`).
-    Unset(String),
-    /// `w`: the tracked file to wire this variable into.
-    Wire(String),
-}
-
-/// A list to pick one row from; the path picker (`Wire`) narrows as you type.
-#[derive(Debug, Clone)]
-pub struct Picker {
-    pub what: PickFor,
-    /// (shown text, picked value).
-    pub rows: Vec<(String, String)>,
-    pub filter: String,
-    pub cursor: usize,
-    /// Wire only: the file's stand-in text is typed next (the CLI's `--literal`).
-    pub literal: bool,
-}
-
-impl Picker {
-    pub fn new(what: PickFor, rows: Vec<(String, String)>) -> Self {
-        Self {
-            what,
-            rows,
-            filter: String::new(),
-            cursor: 0,
-            literal: false,
-        }
-    }
-
-    /// The rows the filter keeps.
-    pub fn shown(&self) -> Vec<&(String, String)> {
-        let needle = self.filter.to_lowercase();
-        self.rows
-            .iter()
-            .filter(|r| needle.is_empty() || r.0.to_lowercase().contains(&needle))
-            .collect()
-    }
-}
-
-/// The `@` log: Commands (tab 0) and Activity (tab 1).
-#[derive(Debug)]
-pub struct LogScreen {
-    pub tab: usize,
-    pub activity: Load<Vec<crate::agent::Entry>>,
-    /// Only this actor's activity records; `None` is all.
-    pub actor: Option<String>,
-}
-
-/// Tabs of the `@` log.
-pub const LOG_TABS: [&str; 2] = ["Commands", "Activity"];
-
-/// The assignment editor: one checkbox row per target, with the state over
-/// the selected paths.
-#[derive(Debug, Clone)]
-pub struct AssignEditor {
-    pub paths: Vec<String>,
-    pub rows: Vec<TargetRow>,
-    /// The state each row had when the editor opened (to find what changed).
-    original: Vec<Tri>,
-    pub cursor: usize,
-    /// Picks the one target of a new variant instead of editing assignments.
-    pub variant: bool,
-}
-
-impl AssignEditor {
-    pub fn new(paths: Vec<String>, rows: Vec<TargetRow>) -> Self {
-        let original = rows.iter().map(|r| r.state).collect();
-        Self {
-            paths,
-            rows,
-            original,
-            cursor: 0,
-            variant: false,
-        }
-    }
-
-    fn cycle(&mut self) {
-        if let Some(r) = self.rows.get_mut(self.cursor) {
-            r.state = match r.state {
-                Tri::None | Tri::Mixed => Tri::Include,
-                Tri::Include => Tri::Exclude,
-                Tri::Exclude => Tri::None,
-            };
-        }
-    }
-
-    /// The edits that differ from what the editor opened with.
-    pub fn edits(&self) -> Vec<crate::machines::Edit> {
-        self.rows
-            .iter()
-            .zip(&self.original)
-            .filter(|(r, o)| r.state != **o)
-            .map(|(r, _)| {
-                let side = match r.state {
-                    Tri::Include => Some(Side::Include),
-                    Tri::Exclude => Some(Side::Exclude),
-                    Tri::None | Tri::Mixed => None,
-                };
-                (r.target.clone(), side)
-            })
-            .collect()
-    }
-}
-
-/// The commit message being typed.
-#[derive(Debug, Clone)]
-pub struct CommitBox {
-    pub text: String,
-    pub amend: bool,
-}
-
-/// The review of the pending list: every item, with what approving it would do now.
-#[derive(Debug)]
-pub struct Review {
-    pub items: Vec<Item>,
-    /// Lines made now for the items that need the human's approval (a push:
-    /// the commits it would send), by item id.
-    pub now: BTreeMap<u64, Vec<String>>,
-    pub cursor: usize,
+/// What follows a change to a text input's text.
+#[derive(Debug, Clone, Copy)]
+enum AfterEdit {
+    /// The top layer's own field: [`Layer::edited`].
+    Layer,
+    /// The focused panel's `/` filter.
+    Filter,
 }
 
 /// The steps of the status read that runs now, for the loading dialog.
@@ -593,132 +401,24 @@ impl LoadSteps {
     }
 }
 
-/// A modal dialog over the main screen.
-#[derive(Debug)]
-pub enum Dialog {
-    GitCreate(String),
-    /// `n` on the Remotes tab: the name first, then (`url` is `Some`) the URL.
-    RemoteAdd {
-        name: String,
-        url: Option<String>,
-    },
-    GitConfirm {
-        op: GitOp,
-        preview: String,
-        guard: String,
-    },
-    /// The one review listing every pending item with its check box; Enter
-    /// applies the checked ones.
-    Review(Review),
-    /// Per-item outcome of an apply, partial results included.
-    Result(Vec<ItemResult>),
-    /// The commit message box: Enter commits, Ctrl+J / Alt+Enter add a line.
-    Commit(CommitBox),
-    /// `d` in Changes: y/n before overwriting these HOME paths, with the plan.
-    ConfirmDiscard(Vec<String>, Box<Shown<Vec<Item>>>),
-    /// `a` in Files when every entry is tracked: y/n before untracking them.
-    ConfirmUntrack(Vec<BulkEntry>),
-    /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
-    /// listing the files it writes and which of them replace an existing file
-    /// that dotwarden never wrote here.
-    ConfirmApply {
-        sel: Option<Vec<String>>,
-        files: Vec<String>,
-        replaced: Vec<String>,
-    },
-    /// `P`: y/n before pushing, with the plan.
-    ConfirmPush(Box<Shown<crate::operation::push::Plan>>),
-    /// `S`: the sync plan (spec §6a); y runs it.
-    Sync(Box<crate::sync::Plan>),
-    /// `u` in the sync dialog: the vault passphrase (masked).
-    SyncUnlock {
-        plan: Box<crate::sync::Plan>,
-        text: String,
-    },
-    ConfirmRevert(String),
-    /// The merge that takes the remote's commits in, to confirm.
-    ConfirmMerge(Box<crate::remote::PullPlan>),
-    /// `m`: the assignment editor.
-    Assign(AssignEditor),
-    /// `D` (variant), `-` (override or variable) and `w` (file) pickers.
-    Pick(Picker),
-    /// The full text of a failure or of refusals; j/k scroll, Esc or Enter closes.
-    Details {
-        text: String,
-        scroll: u16,
-    },
-    /// Settings: a value out of a fixed set (a theme, true or false).
-    SettingPick {
-        key: &'static str,
-        choices: Vec<String>,
-        cursor: usize,
-    },
-    /// Settings: a number or text, refused with the CLI's message when invalid.
-    SettingInput {
-        key: &'static str,
-        text: String,
-        error: Option<String>,
-    },
-    /// Settings: the preview of a repository-wide change; y adds it as a
-    /// pending item.
-    SettingConfirm(Box<Item>),
-    /// Settings: the next key pressed becomes the action's key.
-    KeyCapture {
-        scope: Scope,
-        index: usize,
-        error: Option<String>,
-    },
-}
-
-impl Dialog {
-    /// The action table of this dialog.
-    pub fn scope(&self) -> Scope {
-        match self {
-            Dialog::GitCreate(_) => Scope::NewBranch,
-            Dialog::RemoteAdd { url: None, .. } => Scope::RemoteName,
-            Dialog::RemoteAdd { .. } => Scope::RemoteUrl,
-            Dialog::GitConfirm { .. } => Scope::GitConfirm,
-            Dialog::Review(_) => Scope::Review,
-            Dialog::Result(_) => Scope::Result,
-            Dialog::Commit(_) => Scope::Commit,
-            Dialog::ConfirmDiscard(..) => Scope::ConfirmDiscard,
-            Dialog::ConfirmUntrack(_) => Scope::ConfirmUntrack,
-            Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
-            Dialog::ConfirmPush(_) => Scope::ConfirmPush,
-            Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
-            Dialog::Sync(_) => Scope::Sync,
-            Dialog::SyncUnlock { .. } => Scope::SyncUnlock,
-            Dialog::ConfirmRevert(_) => Scope::ConfirmRevert,
-            // A preview with y, as the Git panel's other confirmations.
-            Dialog::ConfirmMerge(_) => Scope::GitConfirm,
-            Dialog::Assign(e) if e.variant => Scope::Variant,
-            Dialog::Assign(_) => Scope::Assign,
-            Dialog::Pick(p) => match p.what {
-                PickFor::VariantRemove(_) => Scope::VariantRemove,
-                PickFor::Unset(_) => Scope::ValueUnset,
-                PickFor::Wire(_) => Scope::WirePath,
-            },
-            Dialog::Details { .. } => Scope::Details,
-            Dialog::SettingPick { .. } => Scope::SettingPick,
-            Dialog::SettingInput { .. } => Scope::SettingInput,
-            Dialog::SettingConfirm(_) => Scope::SettingConfirm,
-            Dialog::KeyCapture { .. } => Scope::KeyCapture,
-        }
-    }
-}
-
-/// The `x` menu: the actions of `scope`, one selected.
-#[derive(Debug)]
-pub struct Menu {
-    pub scope: Scope,
-    pub cursor: usize,
-}
+pub use super::layer::assign::AssignEditor;
+pub use super::layer::commit::CommitBox;
+pub use super::layer::menu::Menu;
+pub use super::layer::pick::{PickFor, Picker};
+pub use super::layer::review::Review;
 
 #[derive(Debug)]
 pub enum Load<T> {
     Loading,
     Ready(T),
     Failed(String),
+}
+
+/// What a refused action came from, holding what was typed: it opens again.
+pub(super) enum Back {
+    Layer(Box<dyn Layer>),
+    /// The Values screen's input box.
+    Value(ValueInput),
 }
 
 pub struct App {
@@ -737,17 +437,11 @@ pub struct App {
     /// First row shown of the main view (diffs, previews, status); reset when the
     /// selection or the focus changes and bounded when drawn.
     pub main_scroll: u16,
-    /// Rows the main view shows, for page scrolling (set when drawn).
-    pub main_page: u16,
-    /// Columns the main view shows (set when drawn); diffs are laid out for it.
-    pub main_width: u16,
     /// The width the current diff was asked for, and whether one was asked.
     diff_width: u16,
     diff_asked: bool,
-    /// Typing a `/` filter in the focused panel (Files or Changes).
-    pub filtering: bool,
     /// The `/` filter of the Changes panel (Files keeps its own).
-    pub changes_filter: String,
+    pub changes_filter: TextInput,
     commit_limit: usize,
     /// The file whose history the Commits tab shows (`H`); `None` is all history.
     pub commit_path: Option<String>,
@@ -758,11 +452,8 @@ pub struct App {
     /// What the status read is doing; the loading dialog shows it.
     pub load_steps: Arc<Mutex<LoadSteps>>,
     pub focus: Panel,
-    pub show_help: bool,
-    /// First line of help shown; bounded when drawn.
-    pub help_scroll: u16,
-    /// The `x` menu of the focused panel's actions, open while `Some`.
-    pub menu: Option<Menu>,
+    /// Help, the `x` menu and the dialogs over the panels, bottom first.
+    pub layers: Stack,
     pub quit: bool,
     pub files: FilesState,
     pub status: Load<Status>,
@@ -780,9 +471,6 @@ pub struct App {
     pub range_anchor: Option<usize>,
     /// One-line feedback shown in the footer until the next key press.
     pub message: Option<String>,
-    pub dialog: Option<Dialog>,
-    /// The onboarding screen, shown instead of the panels while there is no repository.
-    pub onboarding: Option<Box<super::onboarding::Onboarding>>,
     /// Paths in the current folder that a toggle refused in this session; `a`
     /// does not wait for them. Cleared whenever the listing reloads.
     refused_paths: Arc<Mutex<BTreeSet<std::path::PathBuf>>>,
@@ -797,26 +485,23 @@ pub struct App {
     /// The machine registry and the assignments; `None` until first loaded.
     pub registry: Option<Arc<RegistryView>>,
     pub machines_selected: usize,
-    /// The Values screen, open while `Some`.
-    pub values: Option<ValuesScreen>,
-    /// The Settings screen, open while `Some`.
-    pub settings: Option<SettingsScreen>,
     /// `+` / `_`: how much of the screen the main view takes.
     pub screen_mode: ScreenMode,
-    /// The Conflicts screen, open while `Some`.
-    pub conflict: Option<ConflictScreen>,
-    /// The `@` log, open while `Some`.
-    pub log: Option<LogScreen>,
     /// The bundled tool commands of this session, masked (the log's Commands tab).
     pub commands: Arc<Mutex<super::commands::CommandLog>>,
-    pub staging: Option<StagingScreen>,
     handoff: Option<Handoff>,
     /// The preview of the machine last opened with Enter in the Machines panel.
     pub machine_preview: Option<(String, Load<String>)>,
     /// Change marker of the `hide` file last loaded (`None` until the first load).
     hide_stamp: Option<crate::hide::HideStamp>,
-    actions: VecDeque<ActionReq>,
+    /// Each with what opens again if it fails.
+    actions: VecDeque<(ActionReq, Option<Back>)>,
     action_running: bool,
+    /// What the running action came from, opened again if it fails.
+    held: Option<Back>,
+    /// The layer a Git preview came from: opened again if the preview is
+    /// refused, else held by its confirmation.
+    git_back: Option<Box<dyn Layer>>,
     last_fetch: Option<std::time::Instant>,
     /// A status job is running; its result replaces the one shown, which
     /// stays on screen meanwhile (lazygit keeps the old rows too).
@@ -849,12 +534,9 @@ impl App {
             commit_files: Vec::new(),
             commit_file_selected: 0,
             main_scroll: 0,
-            main_page: 0,
-            main_width: 0,
             diff_width: 0,
             diff_asked: false,
-            filtering: false,
-            changes_filter: String::new(),
+            changes_filter: TextInput::new(""),
             commit_limit: 50,
             commit_path: None,
             store,
@@ -865,9 +547,7 @@ impl App {
             // Changes, always: what changed, to stage, pull or push. The browser
             // (`t`) is for the rarer task of tracking something new.
             focus: Panel::Changes,
-            show_help: false,
-            help_scroll: 0,
-            menu: None,
+            layers: Stack::default(),
             quit: false,
             files: FilesState::new(root),
             status: Load::Loading,
@@ -880,20 +560,13 @@ impl App {
             pending_selected: 0,
             range_anchor: None,
             message: None,
-            dialog: None,
-            onboarding: None,
             changes_selected: 0,
             closed: BTreeSet::new(),
             select_on_status: None,
             diff: Load::Ready(ratatui::text::Text::default()),
             registry: None,
-            values: None,
-            settings: None,
             screen_mode: ScreenMode::Normal,
-            conflict: None,
-            log: None,
             commands: Arc::new(Mutex::new(super::commands::CommandLog::new())),
-            staging: None,
             handoff: None,
             machines_selected: 0,
             machine_preview: None,
@@ -901,6 +574,8 @@ impl App {
             actions: VecDeque::new(),
             refused_paths: Arc::default(),
             action_running: false,
+            held: None,
+            git_back: None,
             last_fetch: None,
             status_running: false,
             status_again: false,
@@ -1035,7 +710,7 @@ impl App {
 
     /// Kick off the initial loads. Returns immediately.
     pub fn start(&mut self) {
-        if self.onboarding.is_some() {
+        if self.onboarding() {
             return;
         }
         self.refresh_status();
@@ -1140,8 +815,14 @@ impl App {
         });
     }
 
-    fn request_action(&mut self, req: ActionReq) {
-        self.actions.push_back(req);
+    pub(super) fn request_action(&mut self, req: ActionReq) {
+        self.actions.push_back((req, None));
+        self.pump_actions();
+    }
+
+    /// Run `req`; if it fails, `back` opens again.
+    pub(super) fn try_action(&mut self, req: ActionReq, back: Back) {
+        self.actions.push_back((req, Some(back)));
         self.pump_actions();
     }
 
@@ -1150,9 +831,10 @@ impl App {
         if self.action_running {
             return;
         }
-        let Some(req) = self.actions.pop_front() else {
+        let Some((req, back)) = self.actions.pop_front() else {
             return;
         };
+        self.held = back;
         self.action_running = true;
         self.message = Some("working…".into());
         let store = Arc::clone(&self.store);
@@ -1271,14 +953,14 @@ impl App {
                 MouseEventKind::ScrollUp => self.scroll_main(-3),
                 _ => {}
             },
-            Event::Input(TermEvent::FocusGained) if self.onboarding.is_none() => {
+            Event::Input(TermEvent::FocusGained) if !self.onboarding() => {
                 self.refresh_status();
                 self.refresh_tracking();
             }
             Event::Input(_) => {}
             Event::Job(done) => self.handle_job(done),
             Event::Redraw => {}
-            Event::Tick if self.onboarding.is_some() => {}
+            Event::Tick if self.onboarding() => {}
             Event::Tick => {
                 self.reload_prefs();
                 let every = self.prefs.fetch_interval_minutes() * 60;
@@ -1296,6 +978,7 @@ impl App {
                 self.refresh_hide();
             }
         }
+        self.keep_files_in_view();
     }
 
     fn handle_job(&mut self, done: Done) {
@@ -1311,20 +994,20 @@ impl App {
                 }
                 Err(e) => self.message = Some(e),
             },
-            Payload::GitPreview { op, preview } => match preview {
-                Ok((preview, guard)) => {
-                    self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
+            Payload::GitPreview { op, preview } => {
+                let back = self.git_back.take();
+                match preview {
+                    Ok((preview, guard)) => self.open(confirm::git(op, &preview, guard).from(back)),
+                    Err(e) => {
+                        if let Some(back) = back {
+                            self.layers.open(back);
+                        }
+                        self.message = Some(e)
+                    }
                 }
-                Err(e) => self.message = Some(e),
-            },
+            }
             Payload::ApplyPreview { sel, files } => match files {
-                Ok((files, replaced)) => {
-                    self.dialog = Some(Dialog::ConfirmApply {
-                        sel,
-                        files,
-                        replaced,
-                    })
-                }
+                Ok((files, replaced)) => self.open(confirm::apply(sel, &files, &replaced)),
                 Err(e) => self.message = Some(e),
             },
             Payload::Commits(r) => match r {
@@ -1429,7 +1112,7 @@ impl App {
             Payload::SettingPlan(r) => self.setting_planned(r),
             Payload::Values(r) => match r {
                 Ok(view) => {
-                    if let Some(v) = &mut self.values {
+                    if let Some(v) = self.layers.find_mut::<ValuesScreen>() {
                         v.selected = v.selected.min(view.rows.len().saturating_sub(1));
                         v.rows = view.rows;
                         v.reveal = view.reveal;
@@ -1439,24 +1122,32 @@ impl App {
                 Err(e) => self.message = Some(e),
             },
             Payload::Conflict { path, data } => {
-                if let Some(c) = self.conflict.as_mut().filter(|c| c.path == path) {
+                if let Some(c) = self
+                    .layers
+                    .find_mut::<ConflictScreen>()
+                    .filter(|c| c.path == path)
+                {
                     match data {
                         Ok(d) => {
                             c.picks = vec![None; d.shown.len()];
                             c.data = Load::Ready(d);
                         }
                         Err(e) => {
-                            self.conflict = None;
+                            self.layers.close::<ConflictScreen>();
                             self.message = Some(e);
                         }
                     }
                 }
             }
             Payload::Staging { path, view } => {
-                if let Some(sc) = self.staging.as_mut().filter(|c| c.path == path) {
+                if let Some(sc) = self
+                    .layers
+                    .find_mut::<StagingScreen>()
+                    .filter(|c| c.path == path)
+                {
                     match view {
                         Ok(v) if v.hunks.is_empty() => {
-                            self.staging = None;
+                            self.layers.close::<StagingScreen>();
                             self.message = Some("nothing left to stage by hunk".into());
                         }
                         Ok(v) => {
@@ -1465,7 +1156,7 @@ impl App {
                             sc.view = Load::Ready(v);
                         }
                         Err(e) => {
-                            self.staging = None;
+                            self.layers.close::<StagingScreen>();
                             self.message = Some(e);
                         }
                     }
@@ -1494,9 +1185,9 @@ impl App {
                     ));
                 }
             }
-            Payload::ReviewPreview(r) => self.dialog = Some(Dialog::Review(r)),
+            Payload::ReviewPreview(r) => self.open(r),
             Payload::Log(r) => {
-                if let Some(l) = &mut self.log {
+                if let Some(l) = self.layers.find_mut::<LogScreen>() {
                     l.activity = match r {
                         Ok(entries) => Load::Ready(entries),
                         Err(e) => Load::Failed(e),
@@ -1515,6 +1206,7 @@ impl App {
                     Ok(acted) => touched = self.acted(*acted),
                     Err(Failure { kind, message }) => self.failed(kind, message),
                 }
+                self.held = None;
                 self.reload(touched);
                 self.pump_actions();
             }
@@ -1544,7 +1236,7 @@ impl App {
     /// again.
     fn acted(&mut self, acted: Acted) -> crate::operation::Touched {
         use crate::operation::{Touched, What, apply, items, pull, push, resolve, sync};
-        let (said, dialog) = match acted {
+        let (said, dialog): (Said, Option<Box<dyn Layer>>) = match acted {
             Acted::Items(o) => said_items(o),
             Acted::Discarded(o) => {
                 let kind = o.exit_kind();
@@ -1556,7 +1248,8 @@ impl App {
                     _ => None,
                 };
                 let (said, dialog) = said_items(o);
-                (said, results.map(Dialog::Result).or(dialog))
+                let results = results.map(|r| Box::new(Results(r)) as Box<dyn Layer>);
+                (said, results.or(dialog))
             }
             Acted::Dropped(o) => {
                 let What::Ran(gone) = &o.what else {
@@ -1582,7 +1275,7 @@ impl App {
             },
             Acted::ConfirmUntrack(entries) => (
                 Said::plain(format!("Untrack {} entries?", entries.len())),
-                Some(Dialog::ConfirmUntrack(entries)),
+                Some(Box::new(confirm::untrack(entries))),
             ),
             Acted::Pull(o) => {
                 let What::Ran(done) = o.what else {
@@ -1594,7 +1287,7 @@ impl App {
                         // The confirmation shows the merge.
                         lines.truncate(1);
                         let said = Said::new(lines, o.advice, o.touched, None);
-                        (said, Some(Dialog::ConfirmMerge(Box::new(plan))))
+                        (said, Some(Box::new(confirm::merge(Box::new(plan)))))
                     }
                     done => {
                         if matches!(&done, pull::Done::Pulled(p) if !p.conflicts.is_empty()) {
@@ -1612,7 +1305,7 @@ impl App {
                     ..Touched::NONE
                 };
                 let said = Said::new(vec![String::new()], Vec::new(), touched, None);
-                (said, Some(Dialog::ConfirmMerge(plan)))
+                (said, Some(Box::new(confirm::merge(plan))))
             }
             Acted::SyncPlan(o) => {
                 let What::Ran(planned) = o.what else {
@@ -1628,17 +1321,23 @@ impl App {
                         None,
                     ),
                     sync::Planned::Plan(plan) => (
-                        Said::plain("Sync plan ready: y runs it".into()),
-                        Some(Dialog::Sync(plan)),
+                        Said::plain(format!(
+                            "Sync plan ready: {} runs it",
+                            self.keymap.key_of(Scope::Sync, Act::Yes)
+                        )),
+                        Some(Box::new(SyncAsk(plan))),
                     ),
                 }
             }
             Acted::SyncUnlocked { plan, refused } => (
                 Said::plain(match refused {
                     Some(why) => format!("Vault not unlocked: {why}"),
-                    None => "Vault unlocked: the plan is made again; y runs it".into(),
+                    None => format!(
+                        "Vault unlocked: the plan is made again; {} runs it",
+                        self.keymap.key_of(Scope::Sync, Act::Yes)
+                    ),
                 }),
-                Some(Dialog::Sync(plan)),
+                Some(Box::new(SyncAsk(plan))),
             ),
             Acted::Sync(o) => {
                 let What::Ran(done) = o.what else {
@@ -1650,7 +1349,7 @@ impl App {
                         Said::plain(
                             "HOME changed since the plan was shown: review the new plan".into(),
                         ),
-                        Some(Dialog::Sync(now)),
+                        Some(Box::new(SyncAsk(now))),
                     ),
                     sync::Done::Synced(d) => match &d.stop {
                         Some(stop) => {
@@ -1702,13 +1401,17 @@ impl App {
                 let kind = o.exit_kind();
                 (Said::of(apply::lines(a), o, kind), None)
             }
-            Acted::PushPlan(shown) => (Said::opened(), Some(Dialog::ConfirmPush(shown))),
-            Acted::DiscardPlan(paths, shown) => {
-                (Said::opened(), Some(Dialog::ConfirmDiscard(paths, shown)))
-            }
+            Acted::PushPlan(shown) => (Said::opened(), Some(Box::new(confirm::push(shown)))),
+            Acted::DiscardPlan(paths, shown) => (
+                Said::opened(),
+                Some(Box::new(confirm::discard(&paths, *shown))),
+            ),
             Acted::Amend(text) => (
                 Said::plain(String::new()),
-                Some(Dialog::Commit(CommitBox { text, amend: true })),
+                Some(Box::new(CommitBox {
+                    text: TextInput::lines(text),
+                    amend: true,
+                })),
             ),
             Acted::Said(message) => (Said::plain(message), None),
         };
@@ -1717,7 +1420,7 @@ impl App {
         }
         let touched = self.say(said);
         if let Some(d) = dialog {
-            self.dialog = Some(d);
+            self.layers.open(d);
         }
         touched
     }
@@ -1768,7 +1471,7 @@ impl App {
             self.show_details(detail);
         }
         if let Some(d) = dialog {
-            self.dialog = Some(d);
+            self.layers.open(d);
         }
         touched
     }
@@ -1776,6 +1479,11 @@ impl App {
     /// Why an action failed: busy on the message line, the rest in the
     /// details.
     fn failed(&mut self, kind: crate::error::Kind, message: String) {
+        match self.held.take() {
+            Some(Back::Layer(back)) => self.layers.open(back),
+            Some(Back::Value(input)) => self.keep_input(input),
+            None => {}
+        }
         if kind == crate::error::Kind::Busy {
             self.message = Some(
                 "Busy: another dotwarden command holds the lock; nothing was changed, try again"
@@ -1810,406 +1518,7 @@ impl App {
         let more = if short.len() < first.len() { "…" } else { "" };
         self.message = Some(format!("{short}{more} (details open)"));
         let text = format!("{text}\n\nlog: {}", super::log::path(&state));
-        self.dialog = Some(Dialog::Details { text, scroll: 0 });
-    }
-
-    fn set_pending(&mut self, list: List) {
-        let ids: BTreeSet<u64> = list.items.iter().filter_map(|i| i.id).collect();
-        self.unchecked.retain(|i| ids.contains(i));
-        self.seen.retain(|i| ids.contains(i));
-        for i in &list.items {
-            if let Some(id) = i.id
-                && self.seen.insert(id)
-                && i.request.needs_approval()
-            {
-                self.unchecked.insert(id);
-            }
-        }
-        self.pending = list;
-        if self.focus == Panel::Pending && !self.shows_pending() {
-            self.focus = Panel::Changes;
-        }
-        self.pending_selected = self
-            .pending_selected
-            .min(self.pending.items.len().saturating_sub(1));
-    }
-
-    pub fn selected_item(&self) -> Option<&Item> {
-        self.pending.items.get(self.pending_selected)
-    }
-
-    /// Pending items that are checked, in id order.
-    pub fn checked_items(&self) -> Vec<Item> {
-        self.pending
-            .items
-            .iter()
-            .filter(|i| i.id.is_some_and(|id| !self.unchecked.contains(&id)))
-            .cloned()
-            .collect()
-    }
-
-    /// Rows `start..=end` of the visible Files list covered by the `v` range.
-    pub fn range_rows(&self) -> Option<(usize, usize)> {
-        let a = self.range_anchor?;
-        let b = self.files.selected;
-        Some((a.min(b), a.max(b)))
-    }
-
-    pub fn pending_marks(&self) -> BTreeMap<String, &'static str> {
-        pending::marks(&self.pending)
-    }
-
-    /// An action of the open dialog; false when the dialog has no such action.
-    fn dialog_act(&mut self, act: Act) -> bool {
-        let Some(dialog) = self.dialog.take() else {
-            return false;
-        };
-        let mut handled = true;
-        match dialog {
-            Dialog::Review(mut r) => {
-                match act {
-                    Act::Cancel => return true,
-                    Act::Down => r.cursor = (r.cursor + 1).min(r.items.len().saturating_sub(1)),
-                    Act::Up => r.cursor = r.cursor.saturating_sub(1),
-                    Act::Check => {
-                        if let Some(id) = r.items.get(r.cursor).and_then(|i| i.id)
-                            && !self.unchecked.remove(&id)
-                        {
-                            self.unchecked.insert(id);
-                        }
-                    }
-                    Act::Apply => {
-                        let ids: Vec<u64> = r
-                            .items
-                            .iter()
-                            .filter_map(|i| i.id)
-                            .filter(|id| !self.unchecked.contains(id))
-                            .collect();
-                        if ids.is_empty() {
-                            self.message = Some("no pending items checked".into());
-                        } else {
-                            self.request_action(ActionReq::Apply(ids));
-                            return true;
-                        }
-                    }
-                    _ => handled = false,
-                }
-                self.dialog = Some(Dialog::Review(r));
-            }
-            Dialog::Commit(mut b) => {
-                match act {
-                    Act::Cancel => return true,
-                    Act::NewLine => b.text.push('\n'),
-                    Act::Submit if b.text.trim().is_empty() => {
-                        self.message = Some("the commit message is empty".into())
-                    }
-                    Act::Submit => {
-                        self.request_action(ActionReq::Commit {
-                            message: b.text.trim().to_string(),
-                            amend: b.amend,
-                        });
-                        return true;
-                    }
-                    Act::DeleteChar => {
-                        b.text.pop();
-                    }
-                    _ => handled = false,
-                }
-                self.dialog = Some(Dialog::Commit(b));
-            }
-            Dialog::ConfirmDiscard(paths, shown) => match act {
-                Act::Yes => self.request_action(ActionReq::Discard(Box::new(shown.plan))),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmDiscard(paths, shown))
-                }
-            },
-            Dialog::ConfirmUntrack(entries) => match act {
-                Act::Yes => self.request_action(ActionReq::Toggle(
-                    entries.into_iter().map(|e| e.path).collect(),
-                )),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmUntrack(entries))
-                }
-            },
-            Dialog::ConfirmApply {
-                sel,
-                files,
-                replaced,
-            } => match act {
-                Act::Yes => self.request_action(ActionReq::ApplyIncoming(sel)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmApply {
-                        sel,
-                        files,
-                        replaced,
-                    })
-                }
-            },
-            Dialog::Sync(plan) => match act {
-                Act::Yes => self.request_action(ActionReq::Sync(plan)),
-                Act::Unlock if !plan.vault_locked.is_empty() => {
-                    self.dialog = Some(Dialog::SyncUnlock {
-                        plan,
-                        text: String::new(),
-                    })
-                }
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::Sync(plan))
-                }
-            },
-            Dialog::SyncUnlock { plan, mut text } => match act {
-                Act::Cancel => self.dialog = Some(Dialog::Sync(plan)),
-                Act::Submit => self.request_action(ActionReq::SyncUnlock(plan, Secret(text))),
-                Act::DeleteChar => {
-                    text.pop();
-                    self.dialog = Some(Dialog::SyncUnlock { plan, text });
-                }
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::SyncUnlock { plan, text })
-                }
-            },
-            Dialog::ConfirmPush(shown) => match act {
-                Act::Yes => self.request_action(ActionReq::Push(shown)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmPush(shown))
-                }
-            },
-            Dialog::GitCreate(mut name) => match act {
-                Act::Cancel => {}
-                Act::Submit => self.git_preview(GitOp::Create(name)),
-                Act::DeleteChar => {
-                    name.pop();
-                    self.dialog = Some(Dialog::GitCreate(name));
-                }
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::GitCreate(name))
-                }
-            },
-            Dialog::RemoteAdd {
-                mut name,
-                url: None,
-            } => match act {
-                Act::Cancel => {}
-                Act::Submit if name.is_empty() => {
-                    self.message = Some("type a name for the remote".into());
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None });
-                }
-                Act::Submit => {
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(String::new()),
-                    })
-                }
-                Act::DeleteChar => {
-                    name.pop();
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None });
-                }
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None })
-                }
-            },
-            Dialog::RemoteAdd {
-                name,
-                url: Some(mut url),
-            } => match act {
-                Act::Cancel => {}
-                Act::Submit if url.trim().is_empty() => {
-                    self.message = Some(format!("type the URL of {name}"));
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(url),
-                    });
-                }
-                Act::Submit => self.git_preview(GitOp::RemoteAdd(name, url.trim().to_string())),
-                Act::DeleteChar => {
-                    url.pop();
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(url),
-                    });
-                }
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(url),
-                    })
-                }
-            },
-            Dialog::GitConfirm { op, preview, guard } => match act {
-                Act::Yes => self.request_action(ActionReq::Git(op, guard)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
-                }
-            },
-            Dialog::ConfirmMerge(plan) => match act {
-                Act::Yes => self.request_action(ActionReq::MergePull(plan)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmMerge(plan))
-                }
-            },
-            Dialog::ConfirmRevert(hash) => match act {
-                Act::Yes => self.request_action(ActionReq::Revert(hash)),
-                Act::Cancel => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::ConfirmRevert(hash))
-                }
-            },
-            Dialog::Assign(mut e) if e.variant => {
-                let last = e.rows.len().saturating_sub(1);
-                match act {
-                    Act::Cancel => return true,
-                    Act::Down => e.cursor = (e.cursor + 1).min(last),
-                    Act::Up => e.cursor = e.cursor.saturating_sub(1),
-                    Act::Submit => {
-                        if let Some(r) = e.rows.get(e.cursor) {
-                            self.request_action(ActionReq::Variant(
-                                e.paths[0].clone(),
-                                r.target.clone(),
-                            ));
-                            return true;
-                        }
-                    }
-                    _ => handled = false,
-                }
-                self.dialog = Some(Dialog::Assign(e));
-            }
-            Dialog::Assign(mut e) => {
-                let last = e.rows.len().saturating_sub(1);
-                match act {
-                    Act::Cancel => return true,
-                    Act::Down => e.cursor = (e.cursor + 1).min(last),
-                    Act::Up => e.cursor = e.cursor.saturating_sub(1),
-                    Act::Cycle => e.cycle(),
-                    Act::Include | Act::Exclude | Act::Unset => {
-                        if let Some(r) = e.rows.get_mut(e.cursor) {
-                            r.state = match act {
-                                Act::Include => Tri::Include,
-                                Act::Exclude => Tri::Exclude,
-                                _ => Tri::None,
-                            };
-                        }
-                    }
-                    Act::Submit => {
-                        let edits = e.edits();
-                        if edits.is_empty() {
-                            self.message = Some("no changes to the assignment".into());
-                        } else {
-                            self.request_action(ActionReq::Assign(e.paths, edits));
-                            return true;
-                        }
-                    }
-                    _ => handled = false,
-                }
-                self.dialog = Some(Dialog::Assign(e));
-            }
-            Dialog::Pick(mut p) => {
-                let last = p.shown().len().saturating_sub(1);
-                match act {
-                    Act::Cancel => return true,
-                    Act::Down => p.cursor = (p.cursor + 1).min(last),
-                    Act::Up => p.cursor = p.cursor.saturating_sub(1),
-                    Act::DeleteChar => {
-                        p.filter.pop();
-                        p.cursor = 0;
-                    }
-                    Act::Literal => p.literal = !p.literal,
-                    Act::Submit => {
-                        if let (true, PickFor::Wire(name), Some(row), Some(v)) = (
-                            p.literal,
-                            &p.what,
-                            p.shown().get(p.cursor).map(|r| r.1.clone()),
-                            &mut self.values,
-                        ) {
-                            v.input = Some(ValueInput {
-                                edit: ValueEdit::WireLiteral {
-                                    name: name.clone(),
-                                    path: row,
-                                },
-                                text: String::new(),
-                            });
-                            return true;
-                        }
-                        if let Some(value) = p.shown().get(p.cursor).map(|r| r.1.clone()) {
-                            self.request_action(match p.what {
-                                PickFor::VariantRemove(path) => {
-                                    ActionReq::VariantRemove(path, value)
-                                }
-                                PickFor::Unset(name) => ActionReq::Unset {
-                                    name,
-                                    target: (!value.is_empty()).then_some(value),
-                                },
-                                PickFor::Wire(name) => ActionReq::Wire {
-                                    path: value,
-                                    name,
-                                    literal: None,
-                                },
-                            });
-                            return true;
-                        }
-                    }
-                    _ => handled = false,
-                }
-                self.dialog = Some(Dialog::Pick(p));
-            }
-            Dialog::Details { text, scroll } => {
-                let last = text.lines().count().saturating_sub(1) as u16;
-                let scroll = match act {
-                    Act::Close => return true,
-                    Act::Down => (scroll + 1).min(last),
-                    Act::Up => scroll.saturating_sub(1),
-                    Act::PageDown => (scroll + 10).min(last),
-                    Act::PageUp => scroll.saturating_sub(10),
-                    _ => {
-                        handled = false;
-                        scroll
-                    }
-                };
-                self.dialog = Some(Dialog::Details { text, scroll });
-            }
-            d @ (Dialog::SettingPick { .. }
-            | Dialog::SettingInput { .. }
-            | Dialog::SettingConfirm(_)
-            | Dialog::KeyCapture { .. }) => return self.setting_dialog_act(d, act),
-            Dialog::Result(results) => match act {
-                Act::Close => {}
-                _ => {
-                    handled = false;
-                    self.dialog = Some(Dialog::Result(results))
-                }
-            },
-        }
-        handled
-    }
-
-    /// A character typed into the open text field, if any.
-    fn type_char(&mut self, key: KeyEvent) {
-        let KeyCode::Char(c) = key.code else { return };
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return;
-        }
-        self.insert_char(c)
+        self.open(Details { text, scroll: 0 });
     }
 
     /// Pasted text goes into the open text field and is never a key: the commit
@@ -2217,512 +1526,44 @@ impl App {
     /// with no field open nothing happens.
     fn paste(&mut self, text: &str) {
         self.message = None;
-        if let Some(o) = self.onboarding.as_mut() {
-            let first = text.lines().next().unwrap_or("");
-            return first.chars().for_each(|c| o.type_char(c));
-        }
-        if let Some(Dialog::Commit(b)) = &mut self.dialog {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            b.text
-                .extend(text.chars().filter(|c| *c == '\n' || !c.is_control()));
-            return;
-        }
-        let first = text.lines().next().unwrap_or("");
-        first
-            .chars()
-            .filter(|c| !c.is_control())
-            .for_each(|c| self.insert_char(c));
+        self.edit_input(|i| i.paste(text));
     }
 
-    /// One character into the open text field, if any.
-    fn insert_char(&mut self, c: char) {
-        if self.dialog.is_none() && self.settings_type(c) {
-            return;
-        }
-        if self.filtering && self.dialog.is_none() {
-            let mut text = self.filter_text();
-            text.push(c);
-            return self.set_filter(text);
-        }
-        match (&mut self.dialog, &mut self.values) {
-            (Some(Dialog::SettingInput { text, error, .. }), _) => {
-                text.push(c);
-                *error = None;
-            }
-            (Some(Dialog::Commit(b)), _) => b.text.push(c),
-            (Some(Dialog::SyncUnlock { text, .. }), _) => text.push(c),
-            (Some(Dialog::GitCreate(name)), _) => name.push(c),
-            (Some(Dialog::RemoteAdd { name, url: None }), _) if !c.is_whitespace() => name.push(c),
-            (Some(Dialog::RemoteAdd { url: Some(url), .. }), _) => url.push(c),
-            (Some(Dialog::Pick(p)), _) if matches!(p.what, PickFor::Wire(_)) => {
-                p.filter.push(c);
-                p.cursor = 0;
-            }
-            (None, Some(ValuesScreen { input: Some(i), .. }))
-                if self.conflict.is_none() && self.staging.is_none() && !self.show_help =>
-            {
-                i.text.push(c)
-            }
-            _ => {}
-        }
-    }
-
-    /// The `/` filter of the focused panel.
-    pub fn filter_text(&self) -> String {
-        match self.focus {
-            Panel::Files => self.files.filter.clone(),
-            _ => self.changes_filter.clone(),
-        }
-    }
-
-    /// Narrow the focused panel's list; the selection goes back to the first row.
-    fn set_filter(&mut self, text: String) {
-        if self.focus == Panel::Files {
-            self.files.set_filter(text);
-            self.range_anchor = None;
-            self.request_preview();
-        } else {
-            self.changes_filter = text;
-            self.changes_selected = 0;
-            self.request_diff();
-        }
-    }
-
-    /// `/`: start typing a filter (Files and Changes only).
-    fn start_filter(&mut self) {
-        if matches!(self.focus, Panel::Files | Panel::Changes) {
-            self.filtering = true;
-        }
-    }
-
-    /// Typing in the `/` filter: Enter keeps it, Esc clears it, arrows move.
-    fn filter_act(&mut self, act: Act) -> bool {
-        match act {
-            Act::Submit => self.filtering = false,
-            Act::Cancel => {
-                self.filtering = false;
-                self.set_filter(String::new());
-            }
-            Act::DeleteChar => {
-                let mut text = self.filter_text();
-                text.pop();
-                self.set_filter(text);
-            }
-            Act::Down | Act::Up => {
-                let scope = self.base_scope();
-                self.act(scope, act);
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    pub fn machine_count(&self) -> usize {
-        self.registry.as_ref().map_or(0, |r| r.machines.len())
-    }
-
-    /// `m`: open the assignment editor for these HOME-relative paths. Each must
-    /// be tracked, or a folder holding tracked files.
-    fn open_assign_editor(&mut self, paths: Vec<String>) {
-        let Some(reg) = self.registry.clone() else {
-            self.message = Some("the machine registry is still loading".into());
-            return;
-        };
-        if paths.is_empty() {
-            return;
-        }
-        if let Some(bad) = paths.iter().find(|p| {
-            !(self.tracked.is_tracked(p)
-                || self.tracked.folders.contains(*p)
-                || self.tracked.under(p).next().is_some())
-        }) {
-            self.message = Some(format!("~/{bad} is not tracked: track it first (Space)"));
-            return;
-        }
-        let machines: Vec<_> = reg.machines.iter().map(|l| l.machine.clone()).collect();
-        let rows = assign::editor_rows(&machines, &reg.assignments, &paths);
-        self.dialog = Some(Dialog::Assign(AssignEditor::new(paths, rows)));
-    }
-
-    /// `t`: pick the target of a new variant of this tracked file; targets that
-    /// already have a variant are not offered.
-    fn open_variant_picker(&mut self, path: String) {
-        let Some(reg) = self.registry.clone() else {
-            self.message = Some("the machine registry is still loading".into());
-            return;
-        };
-        if !self.tracked.is_tracked(&path) {
-            self.message = Some(format!("~/{path} is not a tracked file"));
-            return;
-        }
-        let taken: Vec<String> = match &self.status {
-            Load::Ready(s) => s
-                .variants
-                .iter()
-                .filter(|v| v.path == path)
-                .flat_map(|v| v.targets.clone())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let machines: Vec<_> = reg
-            .machines
-            .iter()
-            .filter(|l| !l.machine.retired)
-            .map(|l| l.machine.clone())
-            .collect();
-        let mut rows =
-            assign::editor_rows(&machines, &Default::default(), std::slice::from_ref(&path));
-        rows.retain(|r| !taken.contains(&r.target));
-        let mut editor = AssignEditor::new(vec![path], rows);
-        editor.variant = true;
-        self.dialog = Some(Dialog::Assign(editor));
-    }
-
-    fn machines_act(&mut self, act: Act) -> bool {
-        let n = self.machine_count();
-        match act {
-            Act::Down => {
-                self.machines_selected = (self.machines_selected + 1).min(n.saturating_sub(1));
-            }
-            Act::Up => {
-                self.machines_selected = self.machines_selected.saturating_sub(1);
-            }
-            Act::Preview => {
-                let Some(name) = self
-                    .registry
-                    .as_ref()
-                    .and_then(|r| r.machines.get(self.machines_selected))
-                    .map(|l| l.machine.name.clone())
-                else {
-                    return true;
-                };
-                self.machine_preview = Some((name.clone(), Load::Loading));
-                let store = Arc::clone(&self.store);
-                self.jobs.spawn(KEY_MACHINE, move |_| {
-                    let text = crate::machines::preview_as(&store, &name, false)
-                        .map(|p| {
-                            let mut s =
-                                format!("{} would receive {} file(s):\n\n", name, p.files.len());
-                            for l in p.lines() {
-                                s.push_str(&format!("{l}\n"));
-                            }
-                            s
-                        })
-                        .map_err(|e| format!("{e:#}"));
-                    Payload::MachinePreview { name, text }
-                });
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// The changes the `/` filter lets through, flat.
-    pub fn change_rows(&self) -> Vec<&Change> {
-        let Load::Ready(s) = &self.status else {
-            return Vec::new();
-        };
-        let needle = self.changes_filter.to_lowercase();
-        s.changes
-            .all()
-            .filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
-            .collect()
-    }
-
-    /// The rows of the Changes panel: folders and files as a tree (see
-    /// [`super::tree`]). Staging a file keeps its row, so the cursor stays.
-    pub fn change_tree(&self) -> Vec<super::tree::Row> {
-        super::tree::build(
-            &self.change_rows(),
-            &self.repository_names(),
-            &self.closed,
-            !self.changes_filter.is_empty(),
-        )
-    }
-
-    /// How every repository file among the changes is named on screen, decided
-    /// from all of them so a filter does not rename a row.
-    pub fn repository_names(&self) -> super::tree::Names {
-        match &self.status {
-            Load::Ready(s) => super::tree::Names::of(s.changes.all()),
-            _ => super::tree::Names::default(),
-        }
-    }
-
-    pub fn selected_row(&self) -> Option<super::tree::Row> {
-        self.change_tree().into_iter().nth(self.changes_selected)
-    }
-
-    /// `Import from …` while staged changes come from applied import items.
-    fn import_prefill(&self) -> String {
-        let Load::Ready(s) = &self.status else {
-            return String::new();
-        };
-        let staged: Vec<String> = s
-            .changes
-            .list
-            .iter()
-            .filter(|c| c.state == State::Staged)
-            .map(|c| crate::home_paths::tilde(&c.path))
-            .collect();
-        crate::import::prefix(&self.store, staged.iter().map(String::as_str)).unwrap_or_default()
-    }
-
-    /// Local (new included), staged, incoming and conflicting changes.
-    pub fn change_counts(&self) -> [usize; 4] {
-        let mut n = [0; 4];
-        if let Load::Ready(s) = &self.status {
-            for c in s.changes.all() {
-                n[count_of(c.state)] += 1;
-            }
-        }
-        n
-    }
-
-    /// Put the cursor on the first file whose most urgent change is in `state`,
-    /// with every folder open.
-    /// Whether there was one.
-    fn select_first(&mut self, state: State) -> bool {
-        self.closed.clear();
-        let at = self.change_tree().iter().position(
-            |r| matches!(r, super::tree::Row::File { changes, .. } if changes[0].state == state),
-        );
-        if let Some(i) = at {
-            self.changes_selected = i;
-        }
-        at.is_some()
-    }
-
-    /// Whether `c` is a file of a restore under review, which waits there as
-    /// Incoming or a Conflict.
-    fn under_restore(&self, c: &Change) -> bool {
-        let Load::Ready(s) = &self.status else {
+    /// Edit the text input keys go to, if one is open; what depends on its
+    /// text follows. False when no input is open.
+    fn edit_input(&mut self, f: impl FnOnce(&mut TextInput) -> Edited) -> bool {
+        let Some((input, then)) = self.input_mut() else {
             return false;
         };
-        c.place == Place::Home
-            && matches!(c.state, State::Incoming | State::Conflict)
-            && s.changes.under_restore(&c.path)
-    }
-
-    /// The change that decides the selected file row's keys; `None` on a folder.
-    pub fn selected_change(&self) -> Option<Change> {
-        match self.selected_row()? {
-            super::tree::Row::File { mut changes, .. } => Some(changes.remove(0)),
-            super::tree::Row::Dir { .. } => None,
-        }
-    }
-
-    fn request_diff(&mut self) {
-        self.ask_diff(false);
-    }
-
-    /// Ask for the selected change's diff. `refit`: the same diff laid out again
-    /// for a new pane width, so the reader's place and the old diff stay.
-    fn ask_diff(&mut self, refit: bool) {
-        if !refit {
-            self.main_scroll = 0;
-        }
-        let Some(c) = self.selected_change() else {
-            self.diff = Load::Ready(ratatui::text::Text::default());
-            return;
-        };
-        let store = Arc::clone(&self.store);
-        let width = self.diff_asked_at();
-        let restore = self.under_restore(&c);
-        self.jobs.spawn(KEY_DIFF, move |cancel| {
-            Payload::Diff(
-                render_diff(&store, &c, restore, width, cancel).map_err(|e| format!("{e:#}")),
-            )
-        });
-    }
-
-    /// Note that a diff is being asked for now, and the width of the pane it is
-    /// laid out for (`None` before the first draw).
-    fn diff_asked_at(&mut self) -> Option<u16> {
-        self.diff_asked = true;
-        self.diff_width = self.main_width;
-        (self.main_width > 0).then_some(self.main_width)
-    }
-
-    /// Ask again for the diff when the pane it is shown in changed width (the
-    /// terminal was resized, or the screen mode changed); called after a draw.
-    pub fn fit_diff(&mut self) {
-        if !self.diff_asked || self.main_width == 0 || self.main_width == self.diff_width {
-            return;
-        }
-        match self.focus {
-            Panel::Changes => self.ask_diff(true),
-            Panel::Git => self.ask_commit_diff(true),
-            _ => {}
-        }
-        self.diff_width = self.main_width;
-    }
-
-    /// Keys on a folder row: Enter opens or closes it, Space stages everything
-    /// in it, or unstages it when nothing is left to stage (lazygit).
-    fn folder_act(&mut self, act: Act, path: String, open: bool) -> bool {
-        match act {
-            Act::Toggle => {
-                if open {
-                    self.closed.insert(path);
-                } else {
-                    self.closed.remove(&path);
-                }
-            }
-            Act::Stage if path.starts_with(super::tree::REPOSITORY) => {
-                self.message = Some("changes outside HOME are staged together: press a".into())
-            }
-            Act::Stage => {
-                let below = format!("{path}/");
-                let rows: Vec<&Change> = self
-                    .change_rows()
-                    .into_iter()
-                    .filter(|c| c.path == path || c.path.starts_with(&below))
-                    .collect();
-                let local = rows
-                    .iter()
-                    .any(|c| matches!(c.state, State::Local | State::New));
-                let staged = rows.iter().any(|c| c.state == State::Staged);
-                if local {
-                    self.request_action(ActionReq::Stage(Some(vec![path])));
-                } else if staged {
-                    self.request_action(ActionReq::Unstage(Some(vec![path])));
-                } else {
-                    self.message = Some("nothing to stage in this folder".into());
-                }
-            }
-            _ => return false,
+        if f(input).text() {
+            self.edited(then);
         }
         true
     }
 
-    fn changes_act(&mut self, act: Act) -> bool {
-        let rows = self.change_tree().len();
-        let before = self.changes_selected;
-        let selected = self.selected_change();
-        if let Some(super::tree::Row::Dir { path, open, .. }) = self.selected_row()
-            && self.folder_act(act, path, open)
-        {
-            return true;
+    /// The text input of the top layer, and what follows a change to it.
+    fn input_mut(&mut self) -> Option<(&mut TextInput, AfterEdit)> {
+        let scope = self.scope();
+        if let Some(input) = self.layers.top_mut().and_then(|l| l.input()) {
+            return Some((input, AfterEdit::Layer));
         }
-        match act {
-            Act::Down => {
-                self.changes_selected = (self.changes_selected + 1).min(rows.saturating_sub(1));
-            }
-            Act::Up => {
-                self.changes_selected = self.changes_selected.saturating_sub(1);
-            }
-            Act::History => {
-                if let Some(c) = selected {
-                    self.open_history(c.path);
-                }
-                return true;
-            }
-            Act::CollapseAll => {
-                self.closed = super::tree::all_dirs(&self.change_rows(), &self.repository_names());
-                self.changes_selected = 0;
-            }
-            Act::ExpandAll => self.closed.clear(),
-            Act::Filter => {
-                self.start_filter();
-                return true;
-            }
-            Act::ClearFilter => {
-                self.set_filter(String::new());
-                return true;
-            }
-            Act::Apply => {
-                if let Some(c) = selected {
-                    self.apply_preview(Some(vec![c.path]));
+        let files = self.focus == Panel::Files;
+        Some(match scope {
+            Scope::Filter if files => (&mut self.files.filter, AfterEdit::Filter),
+            Scope::Filter => (&mut self.changes_filter, AfterEdit::Filter),
+            _ => return None,
+        })
+    }
+
+    fn edited(&mut self, then: AfterEdit) {
+        match then {
+            AfterEdit::Layer => {
+                if let Some(l) = self.layers.top_mut() {
+                    l.edited();
                 }
             }
-            Act::ApplyAll => {
-                if rows > 0 {
-                    self.apply_preview(None)
-                }
-            }
-            Act::Resolve => {
-                if let Some(c) = selected {
-                    if self.under_restore(&c) {
-                        self.message = Some("Historical restore collides or is stale: clear with `dw restore --clear PATH`, preserve edits and re-plan".into());
-                    } else {
-                        self.open_conflict(c.path);
-                    }
-                }
-            }
-            Act::Lines => match selected {
-                Some(c) if c.place == Place::Repository => {
-                    self.message = Some(
-                        "a change outside HOME is staged and unstaged whole, not by line".into(),
-                    )
-                }
-                Some(c) => self.open_staging(c.path, c.state == State::Staged),
-                None => {}
-            },
-            Act::Stage => {
-                if let Some(c) = selected {
-                    self.request_action(ActionReq::Stage(Some(vec![c.path])))
-                }
-            }
-            Act::Unstage => match selected {
-                Some(c) if c.place == Place::Repository => {
-                    self.message =
-                        Some("changes outside HOME are unstaged together: press a".into())
-                }
-                Some(c) => self.request_action(ActionReq::Unstage(Some(vec![c.path]))),
-                None => {}
-            },
-            // lazygit's `a`: stage everything, or unstage everything when
-            // nothing is left to stage, so a second press takes it back.
-            Act::StageAll => {
-                let [local, staged, ..] = self.change_counts();
-                if local > 0 {
-                    self.request_action(ActionReq::Stage(None))
-                } else if staged > 0 {
-                    self.request_action(ActionReq::Unstage(None))
-                } else {
-                    self.message = Some("nothing to stage".into())
-                }
-            }
-            Act::Commit => {
-                if self.change_counts()[1] == 0 {
-                    self.message = Some("nothing is staged".into());
-                } else {
-                    self.dialog = Some(Dialog::Commit(CommitBox {
-                        text: self.import_prefill(),
-                        amend: false,
-                    }));
-                }
-            }
-            Act::Amend => self.request_action(ActionReq::LoadAmend),
-            Act::Variant => match selected {
-                Some(c) if c.place == Place::Home => self.open_variant_picker(c.path),
-                _ => {}
-            },
-            Act::RemoveVariant | Act::EditFile | Act::OpenFile | Act::CopyPath => {
-                self.file_act(act)
-            }
-            Act::Assign => match selected {
-                Some(c) if c.place == Place::Home => self.open_assign_editor(vec![c.path]),
-                Some(_) => self.message = Some("a change outside HOME has no assignment".into()),
-                None => {}
-            },
-            Act::Discard => match selected {
-                Some(c) if c.state == State::Local => {
-                    self.request_action(ActionReq::PlanDiscard(vec![c.path]))
-                }
-                Some(c) if c.state == State::New => {
-                    self.message = Some("a new file has no committed version to restore".into())
-                }
-                Some(_) => self.message = Some("only local changes can be discarded".into()),
-                None => {}
-            },
-            _ => return false,
+            AfterEdit::Filter => self.refilter(),
         }
-        if self.changes_selected != before {
-            self.request_diff();
-        }
-        true
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -2739,75 +1580,42 @@ impl App {
         }
     }
 
-    fn handle_key_inner(&mut self, key: KeyEvent) {
+    /// Whether something took the key.
+    fn handle_key_inner(&mut self, key: KeyEvent) -> bool {
         self.message = None;
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return self.quit = true;
-        }
-        if self.onboarding.is_some() {
-            return self.onboarding_key(key);
+            self.quit = true;
+            return true;
         }
         match self.keymap.resolve(self.scope(), &key) {
-            Some((scope, act)) => {
-                self.act(scope, act);
+            Some((scope, act)) => self.act(scope, act),
+            None if self.scope() == Scope::KeyCapture => {
+                self.capture_key(key);
+                true
             }
-            None if self.scope() == Scope::KeyCapture => self.capture_key(key),
-            None => self.type_char(key),
+            None => self.edit_input(|i| i.key(&key)),
         }
     }
 
     /// The action table that takes keys now: the open dialog, the menu, help,
     /// a full screen, or the focused panel (per tab).
     pub fn scope(&self) -> Scope {
-        if let Some(o) = &self.onboarding {
-            return o.scope();
+        match self.layers.top() {
+            Some(l) => l.scope(),
+            None => self.base_scope(),
         }
-        if let Some(d) = &self.dialog {
-            return d.scope();
-        }
-        if self.menu.is_some() {
-            return Scope::Menu;
-        }
-        if self.show_help {
-            return Scope::Help;
-        }
-        if self.filtering {
-            return Scope::Filter;
-        }
-        self.base_scope()
+    }
+
+    /// The state of the layer keys go to, when it is a `T`: with [`App::scope`],
+    /// how tests read the top layer.
+    pub fn top<T: std::any::Any>(&self) -> Option<&T> {
+        self.layers.top()?.state().downcast_ref()
     }
 
     /// The scope under help and the menu: a full screen or the focused panel.
     pub fn base_scope(&self) -> Scope {
-        if let Some(c) = &self.conflict {
-            return if c.confirm.is_some() {
-                Scope::ConflictConfirm
-            } else {
-                Scope::Conflict
-            };
-        }
-        if let Some(sc) = &self.staging {
-            return match sc.side {
-                crate::hunks::Side::Stage => Scope::Staging,
-                crate::hunks::Side::Unstage => Scope::Unstaging,
-            };
-        }
-        if self.log.is_some() {
-            return Scope::Log;
-        }
-        if let Some(s) = &self.settings {
-            return if s.filtering {
-                Scope::SettingsFilter
-            } else {
-                Scope::Settings
-            };
-        }
-        if let Some(v) = &self.values {
-            return if v.input.is_some() {
-                Scope::ValueInput
-            } else {
-                Scope::Values
-            };
+        if let Some(screen) = self.layers.screen() {
+            return screen.scope();
         }
         match self.focus {
             Panel::Status => Scope::Status,
@@ -2838,8 +1646,22 @@ impl App {
     /// Run an action of `scope` (from a key or the `x` menu). Panels and
     /// screens fall back to the global actions. False when nothing handles it.
     pub fn act(&mut self, scope: Scope, act: Act) -> bool {
-        let done = match scope {
-            Scope::Global | Scope::Status => false,
+        if act == Act::DeleteChar && scope.is_text_input() && !scope.is_onboarding() {
+            return self.edit_input(TextInput::delete_back);
+        }
+        let done = match self.layers.top().map(|l| l.driver()) {
+            _ if scope == Scope::Global => false,
+            Some(Some(drive)) => drive(self, act),
+            Some(None) => self.layer_act(act),
+            None => self.panel_act(scope, act),
+        };
+        done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
+            && self.global_act(act))
+    }
+
+    /// The focused panel acts: no layer is open.
+    fn panel_act(&mut self, scope: Scope, act: Act) -> bool {
+        match scope {
             Scope::Files => self.files_act(act),
             Scope::ChangesLocal
             | Scope::ChangesDir
@@ -2852,43 +1674,18 @@ impl App {
             Scope::Branches | Scope::Remotes | Scope::Stash => self.git_list_act(act),
             Scope::Machines => self.machines_act(act),
             Scope::Pending => self.pending_act(act),
-            Scope::Settings => self.settings_act(act),
-            Scope::SettingsFilter => self.settings_filter_act(act),
-            Scope::Values => self.values_act(act),
-            Scope::ValueInput => self.value_input_act(act),
-            Scope::Conflict | Scope::ConflictConfirm => self.conflict_act(act),
-            Scope::Staging | Scope::Unstaging => self.staging_act(act),
-            Scope::Help => self.help_act(act),
-            Scope::Menu => self.menu_act(act),
-            Scope::Filter => self.filter_act(act),
-            Scope::Log => self.log_act(act),
-            Scope::OnboardMenu
-            | Scope::OnboardInput
-            | Scope::OnboardGh
-            | Scope::OnboardAsk
-            | Scope::OnboardConfirm
-            | Scope::OnboardPick
-            | Scope::OnboardDone
-            | Scope::OnboardDoneFirst
-            | Scope::OnboardRetry
-            | Scope::OnboardWorking => self.onboarding_act(scope, act),
-            _ => self.dialog_act(act),
-        };
-        done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
-            && self.global_act(act))
+            _ => false,
+        }
     }
 
     fn global_act(&mut self, act: Act) -> bool {
         match act {
             Act::Quit => self.quit = true,
-            Act::Help => {
-                self.show_help = true;
-                self.help_scroll = 0;
-            }
+            Act::Help => self.open(Help::default()),
             Act::Menu => {
                 let scope = self.base_scope();
                 if scope.is_panel() {
-                    self.menu = Some(Menu { scope, cursor: 0 });
+                    self.open(Menu { scope, cursor: 0 });
                 }
             }
             Act::NextPanel | Act::Right => self.shift_focus(1),
@@ -2901,7 +1698,7 @@ impl App {
             Act::Focus(_) => self.message = Some("No pending items".into()),
             Act::Review => self.open_review(),
             Act::Values => {
-                self.values = Some(ValuesScreen::default());
+                self.open(ValuesScreen::default());
                 self.reload_values();
             }
             Act::Settings => self.open_settings(),
@@ -2909,7 +1706,7 @@ impl App {
             Act::NextMode => self.screen_mode = self.screen_mode.shifted(1),
             Act::PrevMode => self.screen_mode = self.screen_mode.shifted(-1),
             Act::Log => {
-                self.log = Some(LogScreen {
+                self.open(LogScreen {
                     tab: 0,
                     activity: Load::Loading,
                     actor: None,
@@ -2942,348 +1739,118 @@ impl App {
         true
     }
 
-    fn help_act(&mut self, act: Act) -> bool {
-        match act {
-            Act::Close => self.show_help = false,
-            Act::Down => self.help_scroll = self.help_scroll.saturating_add(1),
-            Act::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
-            Act::PageDown => self.help_scroll = self.help_scroll.saturating_add(10),
-            Act::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
-            _ => return false,
+    /// An action of the top layer; false when it has no such action.
+    fn layer_act(&mut self, act: Act) -> bool {
+        let (under, screen) = (self.base_scope(), self.screen());
+        let Some(top) = self.layers.top_mut() else {
+            return false;
+        };
+        let mut cx = Cx {
+            keymap: &self.keymap,
+            unchecked: &mut self.unchecked,
+            screen,
+            under,
+        };
+        match top.act(act, &mut cx) {
+            Step::Stay => {}
+            Step::Pass => return false,
+            Step::Close => {
+                self.layers.pop();
+            }
+            Step::Run(req) => {
+                self.layers.pop();
+                self.request_action(req);
+            }
+            Step::Try(req, back) => {
+                self.layers.pop();
+                self.try_action(req, Back::Layer(back));
+            }
+            Step::Then(scope, act) => {
+                self.layers.pop();
+                self.act(scope, act);
+            }
+            Step::Say(m) => self.message = Some(m),
+            Step::Open(layer) => {
+                self.layers.pop();
+                self.layers.open(layer);
+            }
+            Step::Do(then) => {
+                self.layers.pop();
+                then(self);
+            }
         }
         true
     }
 
-    fn menu_act(&mut self, act: Act) -> bool {
-        let Some(m) = &mut self.menu else {
-            return false;
-        };
-        let n = self.keymap.menu(m.scope).len();
-        match act {
-            Act::Close => self.menu = None,
-            Act::Down => m.cursor = (m.cursor + 1).min(n.saturating_sub(1)),
-            Act::Up => m.cursor = m.cursor.saturating_sub(1),
-            Act::Run => {
-                let (scope, cursor) = (m.scope, m.cursor);
-                self.menu = None;
-                if let Some(act) = self.keymap.menu(scope).get(cursor).map(|a| a.act) {
-                    self.act(scope, act);
-                }
-            }
-            _ => return false,
+    /// The onboarding screen is open: there is no repository yet.
+    pub fn onboarding(&self) -> bool {
+        self.layers
+            .find::<super::onboarding::Onboarding>()
+            .is_some()
+    }
+
+    /// The `/` filter of the focused panel takes keys.
+    pub fn filtering(&self) -> bool {
+        self.layers.top_as::<Filter>().is_some()
+    }
+
+    /// What dialogs and overlays read of the app while they draw.
+    pub fn look(&self) -> Look<'_> {
+        Look {
+            keymap: &self.keymap,
+            unchecked: &self.unchecked,
+            under: self.base_scope(),
         }
-        true
+    }
+
+    /// Put a layer on top; a dialog replaces the dialog on top.
+    pub(super) fn open(&mut self, layer: impl Layer) {
+        self.layers.open(Box::new(layer));
     }
 
     pub fn take_handoff(&mut self) -> Option<Handoff> {
         self.handoff.take()
     }
 
-    fn refresh_commits(&mut self) {
-        let meta_store = Arc::clone(&self.store);
-        self.jobs.spawn("git-meta", move |_| {
-            Payload::GitMeta(
-                (|| -> anyhow::Result<_> {
-                    if !meta_store.is_initialised() {
-                        return Ok(Default::default());
-                    }
-                    Ok((
-                        crate::branches::list(&meta_store)?,
-                        crate::stashes::list(&meta_store)?,
-                        crate::remote::list(&meta_store)?,
-                    ))
-                })()
-                .map_err(|e| format!("{e:#}")),
-            )
-        });
-        let store = Arc::clone(&self.store);
-        let count = self.commit_limit;
-        let path = self.commit_path.clone();
-        self.jobs.spawn("commits", move |_| {
-            if !store.is_initialised() {
-                return Payload::Commits(Ok(Vec::new()));
-            }
-            Payload::Commits(
-                crate::history::log(&store, path.as_deref(), 0, count)
-                    .map_err(|e| format!("{e:#}")),
-            )
-        });
-    }
-
-    /// `H`: show the history of this file (HOME-relative or absolute) on the Commits tab.
-    fn open_history(&mut self, path: String) {
-        self.commit_path = Some(path);
-        self.commits.clear();
-        self.commit_selected = 0;
-        self.commit_limit = 50;
-        self.git_tab = 0;
-        self.diff = Load::Ready(Default::default());
-        self.focus = Panel::Git;
-        self.refresh_commits();
-    }
-
-    fn commit_diff(&mut self) {
-        self.ask_commit_diff(false);
-    }
-
-    /// See [`App::ask_diff`].
-    fn ask_commit_diff(&mut self, refit: bool) {
-        if self.git_tab != 0 {
-            return;
-        }
-        let Some(c) = self.commits.get(self.commit_selected) else {
-            return;
-        };
-        let hash = c.hash.clone();
-        let path = self.commit_path.clone();
-        let file = (self.commit_level > 0)
-            .then(|| self.commit_files.get(self.commit_file_selected))
-            .flatten()
-            .map(|f| f.1.clone());
-        let store = Arc::clone(&self.store);
-        if !refit {
-            self.diff = Load::Loading;
-            self.main_scroll = 0;
-        }
-        let width = self.diff_asked_at();
-        self.jobs.spawn(KEY_DIFF, move |cancel| {
-            use ansi_to_tui::IntoText;
-            let shown = match &file {
-                Some(f) => crate::history::diff_file(&store, &hash, f),
-                None => crate::history::diff(&store, &hash, path.as_deref()),
-            };
-            let result = shown.and_then(|plain| {
-                let plain = readable_paths(&store, &hash, plain);
-                let shown =
-                    crate::diffview::styled(&store, &plain, width, Some(cancel)).unwrap_or(plain);
-                Ok(shown.into_text()?)
-            });
-            Payload::Diff(result.map_err(|e| format!("{e:#}")))
-        });
-    }
-
-    /// Enter on a commit: list its files and focus the list.
-    fn open_commit_files(&mut self) {
-        let Some(c) = self.commits.get(self.commit_selected) else {
-            return;
-        };
-        let hash = c.hash.clone();
-        self.commit_level = 1;
-        self.commit_files.clear();
-        self.commit_file_selected = 0;
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn("commit-files", move |_| {
-            let files = crate::history::commit_files(&store, &hash)
-                .map(|files| {
-                    files
-                        .into_iter()
-                        .map(|(shown, p)| (readable_name(shown, &p), p))
-                        .collect()
-                })
-                .map_err(|e| format!("{e:#}"));
-            Payload::CommitFiles(hash, files)
-        });
-        self.commit_diff();
-    }
-
     /// A page of the main view, less one row of overlap.
     fn page(&self) -> isize {
-        self.main_page.saturating_sub(1).max(1) as isize
+        self.main_page().saturating_sub(1).max(1) as isize
     }
 
     fn half_page(&self) -> isize {
         (self.page() / 2).max(1)
     }
 
-    /// Scroll the main view; drawing bounds the position to its content.
+    /// Scroll the main view (or the log), within its content.
     pub fn scroll_main(&mut self, delta: isize) {
+        let last = super::ui::scroll_max(self, &self.areas());
         self.main_scroll = self
             .main_scroll
-            .saturating_add_signed(delta.clamp(-i16::MAX as isize, i16::MAX as isize) as i16);
+            .min(last)
+            .saturating_add_signed(delta.clamp(-i16::MAX as isize, i16::MAX as isize) as i16)
+            .min(last);
     }
 
-    /// The diff of a commit file has focus.
-    fn commit_diff_act(&mut self, act: Act) -> bool {
-        match act {
-            Act::Down => self.scroll_main(1),
-            Act::Up => self.scroll_main(-1),
-            Act::PageDown => self.scroll_main(self.page()),
-            Act::PageUp => self.scroll_main(-self.page()),
-            Act::First => self.main_scroll = 0,
-            Act::Last => self.scroll_main(isize::MAX),
-            Act::Back => self.commit_level = 1,
-            _ => return false,
-        }
-        true
+    /// The whole terminal, as last resized.
+    fn screen(&self) -> ratatui::layout::Rect {
+        ratatui::layout::Rect::new(0, 0, self.size.0, self.size.1)
     }
 
-    /// The files of a commit have focus.
-    fn commit_files_act(&mut self, act: Act) -> bool {
-        let last = self.commit_files.len().saturating_sub(1);
-        match act {
-            Act::Down => {
-                self.commit_file_selected = (self.commit_file_selected + 1).min(last);
-                self.commit_diff();
-            }
-            Act::Up => {
-                self.commit_file_selected = self.commit_file_selected.saturating_sub(1);
-                self.commit_diff();
-            }
-            Act::Diff => self.commit_level = 2,
-            Act::Back => {
-                self.commit_level = 0;
-                self.commit_diff();
-            }
-            _ => return false,
-        }
-        true
+    /// Where things are on the terminal now, as drawing lays them out.
+    pub fn areas(&self) -> super::ui::Areas {
+        super::ui::layout(self, self.screen())
     }
 
-    /// `[` / `]` on the Git panel.
-    fn git_tab_step(&mut self, act: Act) -> bool {
-        let n = GIT_TABS.len();
-        self.git_tab = match act {
-            Act::NextTab => (self.git_tab + 1) % n,
-            Act::PrevTab => (self.git_tab + n - 1) % n,
-            _ => return false,
-        };
-        self.git_selected = 0;
-        self.commit_diff();
-        true
+    /// Rows the scrolled view (the log or the main view) shows: a page.
+    pub fn main_page(&self) -> u16 {
+        self.areas().scrolled(self).height
     }
 
-    /// Branches, Remotes and Stash tabs.
-    fn git_list_act(&mut self, act: Act) -> bool {
-        if self.git_tab_step(act) {
-            return true;
-        }
-        let n = match self.git_tab {
-            1 => self.branches.len(),
-            2 => self.remotes.len(),
-            _ => self.stashes.len(),
-        };
-        let branch = self.branches.get(self.git_selected).map(|b| b.name.clone());
-        let remote = self.remotes.get(self.git_selected).map(|r| r.name.clone());
-        let stash = self.stashes.get(self.git_selected).map(|s| s.id.clone());
-        match act {
-            Act::Down => self.git_selected = (self.git_selected + 1).min(n.saturating_sub(1)),
-            Act::Up => self.git_selected = self.git_selected.saturating_sub(1),
-            Act::NewBranch => self.dialog = Some(Dialog::GitCreate(String::new())),
-            Act::Switch => {
-                if let Some(b) = branch {
-                    self.git_preview(GitOp::Switch(b));
-                }
-            }
-            Act::Delete | Act::ForceDelete => {
-                if let Some(b) = branch {
-                    self.git_preview(GitOp::Delete(b, act == Act::ForceDelete));
-                }
-            }
-            Act::AddRemote => {
-                // The first remote is almost always `origin`.
-                let name = if self.remotes.is_empty() {
-                    "origin"
-                } else {
-                    ""
-                };
-                self.dialog = Some(Dialog::RemoteAdd {
-                    name: name.into(),
-                    url: None,
-                })
-            }
-            Act::RemoveRemote => {
-                if let Some(r) = remote {
-                    self.git_preview(GitOp::RemoteRemove(r));
-                }
-            }
-            Act::StashPush => self.git_preview(GitOp::StashPush),
-            Act::StashPop => {
-                if let Some(s) = stash {
-                    self.git_preview(GitOp::StashPop(s));
-                }
-            }
-            Act::StashDrop => {
-                if let Some(s) = stash {
-                    self.git_preview(GitOp::StashDrop(s));
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// The Commits tab.
-    fn commits_act(&mut self, act: Act) -> bool {
-        if self.git_tab_step(act) {
-            return true;
-        }
-        match act {
-            Act::Restore => {
-                if let Some(c) = self.commits.get(self.commit_selected) {
-                    self.git_preview(GitOp::Restore(c.hash.clone()));
-                }
-            }
-            Act::AllHistory => {
-                if self.commit_path.is_some() {
-                    self.commit_path = None;
-                    self.commit_selected = 0;
-                    self.commit_limit = 50;
-                    self.refresh_commits();
-                }
-            }
-            Act::Down => {
-                self.commit_selected =
-                    (self.commit_selected + 1).min(self.commits.len().saturating_sub(1));
-                if self.commit_selected + 1 == self.commits.len()
-                    && self.commits.len() == self.commit_limit
-                {
-                    self.commit_limit += 50;
-                    self.refresh_commits();
-                }
-                self.commit_diff();
-            }
-            Act::Up => {
-                self.commit_selected = self.commit_selected.saturating_sub(1);
-                self.commit_diff();
-            }
-            Act::CommitFiles => self.open_commit_files(),
-            Act::Revert => {
-                if let Some(c) = self.commits.get(self.commit_selected) {
-                    self.dialog = Some(Dialog::ConfirmRevert(c.hash.clone()));
-                }
-            }
-            Act::Merge => self.request_action(ActionReq::MergePlan),
-            Act::Continue => self.request_action(ActionReq::ContinuePull),
-            Act::Abort => self.request_action(ActionReq::AbortPull),
-            _ => return false,
-        }
-        true
-    }
-
-    fn apply_preview(&mut self, sel: Option<Vec<String>>) {
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn("apply-preview", move |_| {
-            let files = changes::apply_incoming(&store, sel.as_deref(), true)
-                .map(|a| (a.applied, a.replaced_existing))
-                .map_err(|e| format!("{e:#}"));
-            Payload::ApplyPreview { sel, files }
-        });
-    }
-
-    fn git_preview(&mut self, op: GitOp) {
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn("git-preview", move |_| {
-            let preview = (|| -> anyhow::Result<_> {
-                let guard = crate::git_state::preview_guard(&store)?;
-                let text = preview_git(&store, &op)?;
-                if crate::git_state::preview_guard(&store)? != guard {
-                    anyhow::bail!("state changed during preview; try again");
-                }
-                Ok((text, guard))
-            })()
-            .map_err(|e| format!("{e:#}"));
-            Payload::GitPreview { op, preview }
-        });
+    /// Columns of the main view, which diffs are laid out for.
+    fn main_width(&self) -> u16 {
+        ratatui::widgets::Block::bordered()
+            .inner(self.areas().main)
+            .width
     }
 
     /// `G`: hand the terminal to lazygit opened on the repository.
@@ -3335,7 +1902,9 @@ impl App {
             self.request_preview();
             return;
         };
-        let Some(c) = &mut self.conflict else { return };
+        let Some(c) = self.layers.find_mut::<ConflictScreen>() else {
+            return;
+        };
         match status {
             Err(e) => self.message = Some(format!("could not start the editor: {e}")),
             Ok(s) if !s.success() => {
@@ -3348,410 +1917,13 @@ impl App {
         }
     }
 
-    fn open_staging(&mut self, path: String, staged: bool) {
-        self.staging = Some(StagingScreen {
-            path,
-            side: if staged {
-                crate::hunks::Side::Unstage
-            } else {
-                crate::hunks::Side::Stage
-            },
-            view: Load::Loading,
-            cursor: 0,
-        });
-        self.reload_staging();
-    }
-
-    /// Re-read the hunks of the open staging screen (after every action).
-    fn reload_staging(&mut self) {
-        let Some(sc) = &self.staging else { return };
-        let (path, side) = (sc.path.clone(), sc.side);
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn(KEY_STAGING, move |_| {
-            let view = crate::hunks::open(&store, &path, side)
-                .map(Box::new)
-                .map_err(|e| format!("{e:#}"));
-            Payload::Staging { path, view }
-        });
-    }
-
-    fn staging_act(&mut self, act: Act) -> bool {
-        if !matches!(
-            act,
-            Act::Close
-                | Act::Down
-                | Act::Up
-                | Act::NextHunk
-                | Act::PrevHunk
-                | Act::LineAct
-                | Act::HunkAct
-        ) {
-            return false;
-        }
-        if act == Act::Close {
-            self.staging = None;
-            return true;
-        }
-        let Some(sc) = &mut self.staging else {
-            return false;
-        };
-        let Load::Ready(view) = &sc.view else {
-            return true;
-        };
-        let rows = staging_rows(view);
-        let at = rows.get(sc.cursor).copied();
-        let hunk_of = |r: StagingRow| match r {
-            StagingRow::Header(h) | StagingRow::Line(h, _) => h,
-        };
-        match act {
-            Act::Down => sc.cursor = (sc.cursor + 1).min(rows.len().saturating_sub(1)),
-            Act::Up => sc.cursor = sc.cursor.saturating_sub(1),
-            Act::NextHunk => {
-                let h = at.map_or(0, hunk_of);
-                if let Some(i) = rows.iter().position(|r| *r == StagingRow::Header(h + 1)) {
-                    sc.cursor = i;
-                }
-            }
-            Act::PrevHunk => {
-                let h = at.map_or(0, hunk_of);
-                let to = match at {
-                    Some(StagingRow::Line(..)) => h,
-                    _ => h.saturating_sub(1),
-                };
-                if let Some(i) = rows.iter().position(|r| *r == StagingRow::Header(to)) {
-                    sc.cursor = i;
-                }
-            }
-            _ => {
-                if let Some(why) = &view.readonly {
-                    self.message = Some(format!("read-only: {why}"));
-                    return true;
-                }
-                let mut sel = crate::hunks::Selection::default();
-                match at {
-                    Some(StagingRow::Line(h, _)) if act == Act::HunkAct => {
-                        sel.hunks.push(view.hunks[h].number)
-                    }
-                    Some(StagingRow::Line(h, l)) => match view.hunks[h].lines[l].id {
-                        Some(id) => sel.lines.push(id),
-                        None => {
-                            self.message =
-                                Some("that line is context; move to a + or - line".into());
-                            return true;
-                        }
-                    },
-                    Some(StagingRow::Header(h)) => sel.hunks.push(view.hunks[h].number),
-                    None => return true,
-                }
-                let req = ActionReq::Hunks {
-                    path: sc.path.clone(),
-                    side: sc.side,
-                    sel,
-                    expect: view.fingerprint.clone(),
-                };
-                self.request_action(req);
-            }
-        }
-        true
-    }
-
-    fn open_conflict(&mut self, path: String) {
-        self.conflict = Some(ConflictScreen {
-            stored: self
-                .selected_change()
-                .is_some_and(|c| c.place == Place::Repository && c.state == State::Conflict),
-            path: path.clone(),
-            data: Load::Loading,
-            cursor: 0,
-            picks: Vec::new(),
-            confirm: None,
-        });
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn(KEY_CONFLICT, move |_| {
-            let data = crate::conflicts::load(&store, &path)
-                .map(|loaded| {
-                    let shown = crate::conflicts::hunks(&loaded.chunks)
-                        .into_iter()
-                        .map(|h| ShownHunk {
-                            line: h.line,
-                            base: crate::conflicts::masked(&store, &h.base.concat()),
-                            local: crate::conflicts::masked(&store, &h.local.concat()),
-                            incoming: crate::conflicts::masked(&store, &h.incoming.concat()),
-                        })
-                        .collect();
-                    Box::new(super::jobs::ConflictData { loaded, shown })
-                })
-                .map_err(|e| format!("{e:#}"));
-            Payload::Conflict { path, data }
-        });
-    }
-
-    fn conflict_act(&mut self, act: Act) -> bool {
-        let Some(c) = &mut self.conflict else {
-            return false;
-        };
-        if c.confirm.is_some() {
-            match act {
-                Act::Yes => {
-                    let text = c.confirm.take().expect("checked");
-                    let path = c.path.clone();
-                    self.conflict = None;
-                    self.request_action(ActionReq::Resolve(path, text));
-                }
-                Act::Cancel => c.confirm = None,
-                _ => return false,
-            }
-            return true;
-        }
-        if act == Act::Close {
-            self.conflict = None;
-            return true;
-        }
-        if !matches!(
-            act,
-            Act::Down
-                | Act::Up
-                | Act::PickLocal
-                | Act::PickIncoming
-                | Act::PickBoth
-                | Act::Editor
-                | Act::Write
-        ) {
-            return false;
-        }
-        let Load::Ready(data) = &c.data else {
-            return true;
-        };
-        let n = data.shown.len();
-        match act {
-            Act::Down => c.cursor = (c.cursor + 1).min(n.saturating_sub(1)),
-            Act::Up => c.cursor = c.cursor.saturating_sub(1),
-            Act::PickLocal | Act::PickIncoming | Act::PickBoth if n > 0 => {
-                c.picks[c.cursor] = Some(match act {
-                    Act::PickLocal => Pick::Local,
-                    Act::PickIncoming => Pick::Incoming,
-                    _ => Pick::Both,
-                });
-                if let Some(next) = (0..n)
-                    .map(|k| (c.cursor + 1 + k) % n)
-                    .find(|k| c.picks[*k].is_none())
-                {
-                    c.cursor = next;
-                }
-            }
-            Act::Editor => {
-                match crate::conflicts::EditSession::new(&self.store, &data.loaded, &c.picks) {
-                    Ok(session) => {
-                        let command = session.command(&self.store);
-                        self.handoff = Some(Handoff {
-                            command,
-                            session: Some(session),
-                            lazygit: false,
-                        });
-                    }
-                    Err(e) => self.message = Some(format!("{e:#}")),
-                }
-            }
-            Act::Write => match crate::conflicts::result(&data.loaded.chunks, &c.picks) {
-                Some(text) => c.confirm = Some(Secret(text)),
-                None => self.message = Some("choose l / i / b for every hunk first".into()),
-            },
-            _ => {}
-        }
-        true
-    }
-
-    /// Re-read the variables for the open Values screen.
-    fn reload_values(&mut self) {
-        if self.values.is_none() {
-            return;
-        }
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn(KEY_VALUES, move |_| {
-            Payload::Values(
-                crate::values::list(&store)
-                    .map(|rows| {
-                        Box::new(ValuesView {
-                            rows,
-                            reveal: crate::values::reveal(&store),
-                        })
-                    })
-                    .map_err(|e| format!("{e:#}")),
-            )
-        });
-    }
-
-    fn value_input_act(&mut self, act: Act) -> bool {
-        let Some(v) = &mut self.values else {
-            return false;
-        };
-        if let Some(input) = &mut v.input {
-            match act {
-                Act::Cancel => v.input = None,
-                Act::DeleteChar => {
-                    input.text.pop();
-                }
-                Act::Submit => {
-                    let input = v.input.take().expect("checked");
-                    let text = input.text.trim().to_string();
-                    let secret_req = match &input.edit {
-                        ValueEdit::Unlock => {
-                            // The passphrase is not trimmed.
-                            self.request_action(ActionReq::Unlock(Secret(input.text)));
-                            return true;
-                        }
-                        ValueEdit::WireLiteral { name, path } => {
-                            self.request_action(ActionReq::Wire {
-                                path: path.clone(),
-                                name: name.clone(),
-                                literal: Some(text),
-                            });
-                            return true;
-                        }
-                        ValueEdit::SecretDefault(n) => Some((n.clone(), None, text.clone())),
-                        ValueEdit::SecretOverride(n) => text.split_once(' ').map(|(t, val)| {
-                            (n.clone(), Some(t.to_string()), val.trim().to_string())
-                        }),
-                        ValueEdit::NewSecret => text
-                            .split_once(' ')
-                            .map(|(n, val)| (n.to_string(), None, val.trim().to_string())),
-                        _ => None,
-                    };
-                    if matches!(
-                        input.edit,
-                        ValueEdit::SecretDefault(_)
-                            | ValueEdit::SecretOverride(_)
-                            | ValueEdit::NewSecret
-                    ) {
-                        match secret_req {
-                            Some((name, target, value)) => {
-                                self.request_action(ActionReq::SecretSet {
-                                    name,
-                                    target,
-                                    value: Secret(value),
-                                })
-                            }
-                            None => self.message = Some("type: TARGET VALUE or NAME VALUE".into()),
-                        }
-                        return true;
-                    }
-                    let req = match &input.edit {
-                        ValueEdit::Default(name) => Some((name.clone(), None, text)),
-                        ValueEdit::Override(name) => text
-                            .split_once(' ')
-                            .map(|(t, val)| (name.clone(), Some(t.to_string()), val.trim().into())),
-                        ValueEdit::New => text
-                            .split_once(' ')
-                            .map(|(n, val)| (n.to_string(), None, val.trim().into())),
-                        _ => None,
-                    };
-                    match req {
-                        Some((name, target, value)) => {
-                            self.request_action(ActionReq::Value {
-                                name,
-                                target,
-                                value,
-                            });
-                        }
-                        None => {
-                            self.message = Some(match input.edit {
-                                ValueEdit::New => "type: NAME VALUE".to_string(),
-                                _ => "type: TARGET VALUE (for example machine:mac 14)".to_string(),
-                            });
-                        }
-                    }
-                }
-                _ => return false,
-            }
-            return true;
-        }
-        false
-    }
-
-    fn values_act(&mut self, act: Act) -> bool {
-        let Some(v) = &mut self.values else {
-            return false;
-        };
-        let last = v.rows.len().saturating_sub(1);
-        match act {
-            Act::Close => self.values = None,
-            Act::Down => {
-                v.shown = None;
-                v.selected = (v.selected + 1).min(last);
-            }
-            Act::Up => {
-                v.shown = None;
-                v.selected = v.selected.saturating_sub(1);
-            }
-            Act::Show => {
-                let name = v.rows.get(v.selected).map(|r| r.name.clone());
-                v.shown = match name {
-                    Some(n) if v.shown.as_ref() != Some(&n) && v.reveal.contains_key(&n) => Some(n),
-                    _ => None,
-                };
-            }
-            Act::NewVariable => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::New,
-                    text: String::new(),
-                })
-            }
-            Act::NewSecret => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::NewSecret,
-                    text: String::new(),
-                })
-            }
-            Act::Unlock => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::Unlock,
-                    text: String::new(),
-                })
-            }
-            Act::Lock => self.request_action(ActionReq::Lock),
-            Act::Wire => self.open_wire(),
-            Act::UnsetValue => self.open_unset(),
-            Act::Edit | Act::Override => {
-                if let Some(row) = v.rows.get(v.selected) {
-                    let over = act == Act::Override;
-                    let secret = row.kind == "secret";
-                    v.input = Some(ValueInput {
-                        edit: match (secret, over) {
-                            (true, true) => ValueEdit::SecretOverride(row.name.clone()),
-                            (true, false) => ValueEdit::SecretDefault(row.name.clone()),
-                            (false, true) => ValueEdit::Override(row.name.clone()),
-                            (false, false) => ValueEdit::Default(row.name.clone()),
-                        },
-                        text: if over || secret {
-                            String::new()
-                        } else {
-                            row.default.clone()
-                        },
-                    });
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// Read the activity records and take the new commands, off the event loop.
-    fn reload_log(&mut self) {
-        let store = Arc::clone(&self.store);
-        let commands = Arc::clone(&self.commands);
-        self.jobs.spawn(KEY_LOG, move |_| {
-            commands.lock().expect("command log").sync(&store);
-            Payload::Log(crate::agent::read(&store.dirs, 1000, None).map_err(|e| format!("{e:#}")))
-        });
-    }
-
     /// The actors of the activity records, in order of first appearance.
     pub fn log_actors(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if let Some(LogScreen {
             activity: Load::Ready(entries),
             ..
-        }) = &self.log
+        }) = self.layers.find::<LogScreen>()
         {
             for e in entries {
                 if !out.contains(&e.actor) {
@@ -3760,359 +1932,6 @@ impl App {
             }
         }
         out
-    }
-
-    fn log_act(&mut self, act: Act) -> bool {
-        let actors = self.log_actors();
-        let Some(l) = &mut self.log else {
-            return false;
-        };
-        match act {
-            Act::Close => self.log = None,
-            Act::NextTab | Act::PrevTab => l.tab = 1 - l.tab.min(1),
-            Act::Actor if l.tab == 0 => {
-                self.message = Some("the actor filter is on the Activity tab (])".into())
-            }
-            Act::Actor => {
-                let at = l
-                    .actor
-                    .as_ref()
-                    .and_then(|a| actors.iter().position(|x| x == a));
-                l.actor = match at {
-                    None => actors.first().cloned(),
-                    Some(i) => actors.get(i + 1).cloned(),
-                };
-            }
-            _ => return false,
-        }
-        self.main_scroll = u16::MAX;
-        true
-    }
-
-    /// The HOME-relative path `e`, `o`, `y` and `D` act on: the selected
-    /// Files entry or change; `None` (with a message) for a repository file.
-    fn selected_file(&mut self) -> Option<String> {
-        if self.focus == Panel::Files {
-            let e = self.files.selected_entry()?;
-            return Some(self.files.rel_of(e));
-        }
-        match self.selected_change() {
-            Some(c) if c.place == Place::Repository => {
-                self.message = Some("this is a repository file, not one in HOME".into());
-                None
-            }
-            Some(c) => Some(c.path),
-            None => None,
-        }
-    }
-
-    /// `e`, `o`, `y` and `D` in Files and Changes.
-    fn file_act(&mut self, act: Act) {
-        let Some(rel) = self.selected_file() else {
-            return;
-        };
-        let abs = self.store.dirs.home.join(&rel);
-        match act {
-            Act::EditFile if abs.is_dir() => {
-                self.message = Some(format!("~/{rel} is a folder"));
-            }
-            Act::EditFile => {
-                self.handoff = Some(Handoff {
-                    command: super::ext::editor(&self.store, &abs),
-                    session: None,
-                    lazygit: false,
-                })
-            }
-            Act::OpenFile => self.request_action(ActionReq::OpenFile(abs)),
-            Act::CopyPath => self.request_action(ActionReq::CopyPath(format!("~/{rel}"))),
-            _ => self.open_variant_remover(rel),
-        }
-    }
-
-    /// `D`: pick which variant of this file to remove.
-    fn open_variant_remover(&mut self, path: String) {
-        let targets: Vec<String> = match &self.status {
-            Load::Ready(s) => s
-                .variants
-                .iter()
-                .filter(|v| v.path == path)
-                .flat_map(|v| v.targets.clone())
-                .collect(),
-            _ => Vec::new(),
-        };
-        if targets.is_empty() {
-            self.message = Some(format!("~/{path} has no variants · t adds one"));
-            return;
-        }
-        let rows = targets.into_iter().map(|t| (t.clone(), t)).collect();
-        self.dialog = Some(Dialog::Pick(Picker::new(
-            PickFor::VariantRemove(path),
-            rows,
-        )));
-    }
-
-    /// `-` in Values: pick the override to remove, or the variable itself
-    /// when no file uses it (the only choice then needs no picker).
-    fn open_unset(&mut self) {
-        let Some(row) = self.values.as_ref().and_then(|v| v.rows.get(v.selected)) else {
-            return;
-        };
-        if row.kind == "secret" {
-            self.message = Some(format!("{} is a secret, not a variable", row.name));
-            return;
-        }
-        let name = row.name.clone();
-        let mut rows: Vec<(String, String)> = row
-            .overrides
-            .iter()
-            .map(|o| (format!("override for {}", o.target), o.target.clone()))
-            .collect();
-        if row.files.is_empty() {
-            rows.push((format!("variable {name} and its overrides"), String::new()));
-        }
-        match rows.len() {
-            0 => {
-                let used = row
-                    .files
-                    .iter()
-                    .map(|f| format!("~/{f}"))
-                    .collect::<Vec<_>>();
-                self.message = Some(format!(
-                    "{name} has no overrides and {} uses it",
-                    used.join(", ")
-                ));
-            }
-            1 if rows[0].1.is_empty() => {
-                self.request_action(ActionReq::Unset { name, target: None })
-            }
-            _ => self.dialog = Some(Dialog::Pick(Picker::new(PickFor::Unset(name), rows))),
-        }
-    }
-
-    /// `w` in Values: pick the tracked file to wire the variable into.
-    fn open_wire(&mut self) {
-        let Some(row) = self.values.as_ref().and_then(|v| v.rows.get(v.selected)) else {
-            return;
-        };
-        let name = row.name.clone();
-        let rows: Vec<(String, String)> = self
-            .tracked
-            .files
-            .keys()
-            .map(|p| (format!("~/{p}"), p.clone()))
-            .collect();
-        if rows.is_empty() {
-            self.message = Some("no tracked files to wire into".into());
-            return;
-        }
-        self.dialog = Some(Dialog::Pick(Picker::new(PickFor::Wire(name), rows)));
-    }
-
-    fn pending_act(&mut self, act: Act) -> bool {
-        let n = self.pending.items.len();
-        match act {
-            Act::Down => {
-                self.pending_selected = (self.pending_selected + 1).min(n.saturating_sub(1));
-            }
-            Act::Up => {
-                self.pending_selected = self.pending_selected.saturating_sub(1);
-            }
-            Act::Check => {
-                if let Some(id) = self.selected_item().and_then(|i| i.id)
-                    && !self.unchecked.remove(&id)
-                {
-                    self.unchecked.insert(id);
-                }
-            }
-            Act::Drop => {
-                if let Some(id) = self.selected_item().and_then(|i| i.id) {
-                    self.request_action(ActionReq::Drop(id));
-                }
-            }
-            Act::Review if self.checked_items().is_empty() => {
-                self.message = Some("no pending items selected".into());
-            }
-            Act::Review => self.open_review(),
-            _ => return false,
-        }
-        true
-    }
-
-    /// Open the review of the whole pending list; what a push would send is
-    /// made now, off the event loop.
-    fn open_review(&mut self) {
-        if self.pending.items.is_empty() {
-            return self.message = Some("No pending items".into());
-        }
-        let items = self.pending.items.clone();
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn("review-preview", move |_| {
-            let mut now = BTreeMap::new();
-            for i in &items {
-                let Some(id) = i.id else { continue };
-                // What it does now, as its approval asks it, without file headers.
-                if let Ok(Some(a)) = i.request.kind().asked(&store) {
-                    let mut lines = vec![a.question.trim_end_matches('?').to_string()];
-                    lines.extend(
-                        a.lines
-                            .iter()
-                            .map(|l| l.trim_start().to_string())
-                            .filter(|l| {
-                                !(l.starts_with("diff --git")
-                                    || l.starts_with("--- ")
-                                    || l.starts_with("+++ ")
-                                    || l.starts_with("new file mode")
-                                    || l.starts_with("deleted file mode"))
-                            }),
-                    );
-                    now.insert(id, lines);
-                }
-            }
-            Payload::ReviewPreview(Review {
-                items,
-                now,
-                cursor: 0,
-            })
-        });
-    }
-
-    /// Space in the browser: flip tracking of the selected entry, or of the `v` range.
-    fn toggle_selection(&mut self) {
-        let visible = self.files.visible();
-        let (lo, hi) = self
-            .range_rows()
-            .unwrap_or((self.files.selected, self.files.selected));
-        let paths: Vec<_> = (lo..=hi)
-            .filter_map(|i| visible.get(i))
-            .map(|e| self.files.cwd.join(&e.name))
-            .collect();
-        self.range_anchor = None;
-        if !paths.is_empty() {
-            self.request_action(ActionReq::Toggle(paths));
-        }
-    }
-
-    /// `a` (track the rest, or deselect all when nothing is left to track) and
-    /// `A` (drop every pending item) in Files. Both are queued as one action and
-    /// decided when it runs; see [`ActionReq::Bulk`].
-    fn bulk_selection(&mut self, drop_only: bool) {
-        let entries = self
-            .files
-            .visible()
-            .iter()
-            .map(|e| BulkEntry {
-                path: self.files.cwd.join(&e.name),
-                rel: self.files.rel_of(e),
-                is_dir: e.is_dir,
-            })
-            .zip(self.files.visible().iter().map(|e| e.hidden))
-            .filter(|(_, hidden)| !hidden || drop_only)
-            .map(|(b, _)| b)
-            .collect();
-        self.range_anchor = None;
-        self.request_action(ActionReq::Bulk {
-            entries,
-            drop_only,
-            refused: Arc::clone(&self.refused_paths),
-        });
-    }
-
-    fn files_act(&mut self, act: Act) -> bool {
-        let before = self.files.selected_path();
-        match act {
-            Act::Track => self.toggle_selection(),
-            Act::TrackAll => self.bulk_selection(false),
-            Act::DropAll => self.bulk_selection(true),
-            Act::History => {
-                if let Some(p) = before {
-                    self.open_history(p.to_string_lossy().into_owned());
-                }
-            }
-            Act::Hide => {
-                if let Some(e) = self.files.selected_entry() {
-                    let (path, is_dir) = (self.files.cwd.join(&e.name), e.is_dir);
-                    self.request_action(ActionReq::Hide(path, is_dir));
-                }
-            }
-            Act::Variant => {
-                if let Some(e) = self.files.selected_entry() {
-                    let rel = self.files.rel_of(e);
-                    self.open_variant_picker(rel);
-                }
-            }
-            Act::RemoveVariant | Act::EditFile | Act::OpenFile | Act::CopyPath => {
-                self.file_act(act)
-            }
-            Act::Encrypt => {
-                if let Some(e) = self.files.selected_entry() {
-                    let rel = self.files.rel_of(e);
-                    self.request_action(ActionReq::Encrypt(rel));
-                }
-            }
-            Act::Assign => {
-                let visible = self.files.visible();
-                let (lo, hi) = self
-                    .range_rows()
-                    .unwrap_or((self.files.selected, self.files.selected));
-                let paths: Vec<String> = (lo..=hi)
-                    .filter_map(|i| visible.get(i))
-                    .map(|e| self.files.rel_of(e))
-                    .collect();
-                self.range_anchor = None;
-                self.open_assign_editor(paths);
-            }
-            Act::Range => {
-                self.range_anchor = match self.range_anchor {
-                    Some(_) => None,
-                    None => Some(self.files.selected),
-                };
-            }
-            Act::CancelRange => {
-                if self.range_anchor.take().is_none() {
-                    if self.files.filter.is_empty() {
-                        self.close_browser();
-                    } else {
-                        self.set_filter(String::new());
-                    }
-                }
-            }
-            Act::CloseBrowser => self.close_browser(),
-            Act::Filter => self.start_filter(),
-            Act::ShowHidden => {
-                self.files.toggle_hidden();
-                self.request_preview();
-            }
-            Act::Open => {
-                if self.files.enter() {
-                    self.range_anchor = None;
-                    self.files.set_filter(String::new());
-                    self.reload_listing(None);
-                }
-            }
-            Act::Leave => {
-                let left = self.files.cwd.file_name().map(std::ffi::OsString::from);
-                if self.files.leave() {
-                    self.range_anchor = None;
-                    self.files.set_filter(String::new());
-                    self.reload_listing(left);
-                }
-            }
-            Act::Down | Act::Up | Act::PageDown | Act::PageUp | Act::First | Act::Last => {
-                match act {
-                    Act::Down => self.files.move_by(1),
-                    Act::Up => self.files.move_by(-1),
-                    Act::PageDown => self.files.move_by(10),
-                    Act::PageUp => self.files.move_by(-10),
-                    Act::First => self.files.select_first(),
-                    _ => self.files.select_last(),
-                }
-                if self.files.selected_path() != before {
-                    self.request_preview();
-                }
-            }
-            _ => return false,
-        }
-        true
     }
 }
 
@@ -4268,7 +2087,7 @@ impl Said {
 /// What items did: when not every item applied, the results open.
 fn said_items(
     o: crate::operation::Outcome<crate::operation::items::Done>,
-) -> (Said, Option<Dialog>) {
+) -> (Said, Option<Box<dyn Layer>>) {
     use crate::operation::{What, items};
     let lines = items::lines(&o);
     let kind = o.exit_kind();
@@ -4279,7 +2098,7 @@ fn said_items(
                 .any(|r| r.status != crate::review::Outcome::Applied) =>
         {
             let said = Said::new(lines, o.advice, o.touched, None);
-            (said, Some(Dialog::Result(results)))
+            (said, Some(Box::new(Results(results))))
         }
         _ => (Said::new(lines, o.advice, o.touched, kind), None),
     }
@@ -4812,10 +2631,12 @@ impl ActionReq {
 
 #[cfg(test)]
 mod tests {
+    use super::super::layer::git::{NewBranch, NewRemote};
     use super::*;
     use crate::paths::Dirs;
     use crate::toolchain::Toolchain;
     use crossterm::event::KeyEventState;
+    use std::collections::BTreeMap;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -4882,11 +2703,11 @@ mod tests {
     fn help_overlay_swallows_keys_until_closed() {
         let (mut a, _rx, _h) = app();
         a.handle_key(key(KeyCode::Char('?')));
-        assert!(a.show_help);
+        assert_eq!(a.scope(), Scope::Help);
         a.handle_key(key(KeyCode::Char('3')));
         assert_eq!(a.focus, Panel::Changes, "it opens on Changes");
         a.handle_key(key(KeyCode::Esc));
-        assert!(!a.show_help);
+        assert_ne!(a.scope(), Scope::Help);
         a.handle_key(key(KeyCode::Char('q')));
         assert!(a.quit);
     }
@@ -4997,7 +2818,7 @@ mod tests {
             ]
         );
         // A filter does not rename a row.
-        a.changes_filter = "a/x".into();
+        a.changes_filter = TextInput::new("a/x");
         let names: Vec<String> = a
             .change_tree()
             .into_iter()
@@ -5011,6 +2832,9 @@ mod tests {
 
     /// Put the app where `scope`'s table takes the keys.
     fn put_in(a: &mut App, scope: Scope) {
+        fn layer(l: impl Layer) -> Option<Box<dyn Layer>> {
+            Some(Box::new(l))
+        }
         let tab = |a: &mut App, panel, git_tab, level, state| {
             a.focus = panel;
             a.git_tab = git_tab;
@@ -5087,17 +2911,15 @@ mod tests {
                 None
             }
             Scope::Values | Scope::ValueInput => {
-                a.values = Some(ValuesScreen::default());
+                a.open(ValuesScreen::default());
                 if scope == Scope::ValueInput {
-                    a.values.as_mut().unwrap().input = Some(ValueInput {
-                        edit: ValueEdit::New,
-                        text: String::new(),
-                    });
+                    a.layers.find_mut::<ValuesScreen>().unwrap().input =
+                        Some(ValueInput::new(ValueEdit::New, TextInput::new("")));
                 }
                 None
             }
             Scope::Conflict | Scope::ConflictConfirm => {
-                a.conflict = Some(ConflictScreen {
+                a.open(ConflictScreen {
                     stored: false,
                     path: ".zshrc".into(),
                     data: Load::Loading,
@@ -5108,7 +2930,7 @@ mod tests {
                 None
             }
             Scope::Staging | Scope::Unstaging => {
-                a.staging = Some(StagingScreen {
+                a.open(StagingScreen {
                     path: ".zshrc".into(),
                     side: if scope == Scope::Staging {
                         crate::hunks::Side::Stage
@@ -5121,12 +2943,12 @@ mod tests {
                 None
             }
             Scope::Help => {
-                a.show_help = true;
+                a.open(Help::default());
                 None
             }
             Scope::Menu => {
                 a.focus = Panel::Files;
-                a.menu = Some(Menu {
+                a.open(Menu {
                     scope: Scope::Files,
                     cursor: 0,
                 });
@@ -5134,75 +2956,84 @@ mod tests {
             }
             Scope::Filter => {
                 a.focus = Panel::Files;
-                a.filtering = true;
-                None
+                layer(Filter)
             }
-            Scope::Review => Some(Dialog::Review(Review {
-                items: Vec::new(),
-                now: BTreeMap::new(),
-                cursor: 0,
-            })),
-            Scope::Result => Some(Dialog::Result(Vec::new())),
-            Scope::Details => Some(Dialog::Details {
+            Scope::Review => layer(Review::new(Vec::new(), BTreeMap::new())),
+            Scope::Result => layer(Results(Vec::new())),
+            Scope::Details => layer(Details {
                 text: "failed".into(),
                 scroll: 0,
             }),
-            Scope::Commit => Some(Dialog::Commit(CommitBox {
-                text: String::new(),
+            Scope::Commit => layer(CommitBox {
+                text: TextInput::lines(""),
                 amend: false,
-            })),
-            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(
-                vec![".zshrc".into()],
-                Box::new(Shown {
-                    plan: Vec::new(),
+            }),
+            Scope::ConfirmDiscard => {
+                a.open(confirm::discard(
+                    &[".zshrc".into()],
+                    Shown {
+                        plan: Vec::new(),
+                        lines: Vec::new(),
+                    },
+                ));
+                None
+            }
+            Scope::ConfirmUntrack => {
+                a.open(confirm::untrack(vec![BulkEntry {
+                    path: "/home/.zshrc".into(),
+                    rel: ".zshrc".into(),
+                    is_dir: false,
+                }]));
+                None
+            }
+            Scope::ConfirmApply => {
+                a.open(confirm::apply(None, &[], &[]));
+                None
+            }
+            Scope::ConfirmPush => {
+                a.open(confirm::push(Box::new(Shown {
+                    plan: crate::operation::push::Plan::UpToDate {
+                        remotes: vec!["origin".into()],
+                        branch: "main".into(),
+                    },
                     lines: Vec::new(),
-                }),
-            )),
-            Scope::ConfirmUntrack => Some(Dialog::ConfirmUntrack(vec![BulkEntry {
-                path: "/home/.zshrc".into(),
-                rel: ".zshrc".into(),
-                is_dir: false,
-            }])),
-            Scope::ConfirmApply => Some(Dialog::ConfirmApply {
-                sel: None,
-                files: Vec::new(),
-                replaced: Vec::new(),
-            }),
-            Scope::ConfirmPush => Some(Dialog::ConfirmPush(Box::new(Shown {
-                plan: crate::operation::push::Plan::UpToDate {
-                    remotes: vec!["origin".into()],
-                    branch: "main".into(),
-                },
-                lines: Vec::new(),
-            }))),
-            Scope::ConfirmRevert => Some(Dialog::ConfirmRevert("abc123".into())),
-            Scope::GitConfirm => Some(Dialog::GitConfirm {
-                op: GitOp::StashPush,
-                preview: "Stash 1 path".into(),
-                guard: String::new(),
-            }),
-            Scope::Sync => Some(Dialog::Sync(plan(false))),
-            Scope::SyncLocked => Some(Dialog::Sync(plan(true))),
-            Scope::SyncUnlock => Some(Dialog::SyncUnlock {
+                })));
+                None
+            }
+            Scope::ConfirmRevert => {
+                a.open(confirm::revert("abc123".into()));
+                None
+            }
+            Scope::GitConfirm => {
+                a.open(confirm::git(
+                    GitOp::StashPush,
+                    "Stash 1 path",
+                    String::new(),
+                ));
+                None
+            }
+            Scope::Sync => layer(SyncAsk(plan(false))),
+            Scope::SyncLocked => layer(SyncAsk(plan(true))),
+            Scope::SyncUnlock => layer(crate::tui::layer::sync::SyncUnlock {
                 plan: plan(true),
-                text: String::new(),
+                text: TextInput::new(""),
             }),
-            Scope::NewBranch => Some(Dialog::GitCreate(String::new())),
-            Scope::RemoteName => Some(Dialog::RemoteAdd {
-                name: "origin".into(),
+            Scope::NewBranch => layer(NewBranch::default()),
+            Scope::RemoteName => layer(NewRemote {
+                name: TextInput::word("origin"),
                 url: None,
             }),
-            Scope::RemoteUrl => Some(Dialog::RemoteAdd {
-                name: "origin".into(),
-                url: Some(String::new()),
+            Scope::RemoteUrl => layer(NewRemote {
+                name: TextInput::word("origin"),
+                url: Some(TextInput::new("")),
             }),
             Scope::Assign | Scope::Variant => {
                 let mut e = AssignEditor::new(vec![".zshrc".into()], Vec::new());
                 e.variant = scope == Scope::Variant;
-                Some(Dialog::Assign(e))
+                layer(e)
             }
             Scope::Log => {
-                a.log = Some(LogScreen {
+                a.open(LogScreen {
                     tab: 1,
                     activity: Load::Ready(Vec::new()),
                     actor: None,
@@ -5215,42 +3046,44 @@ mod tests {
                     Scope::ValueUnset => PickFor::Unset("FONT".into()),
                     _ => PickFor::Wire("FONT".into()),
                 };
-                Some(Dialog::Pick(Picker::new(what, Vec::new())))
+                layer(Picker::new(what, Vec::new()))
             }
             Scope::Settings | Scope::SettingsFilter => {
-                a.settings = Some(SettingsScreen {
+                a.open(SettingsScreen {
                     filtering: scope == Scope::SettingsFilter,
                     ..SettingsScreen::default()
                 });
                 None
             }
-            Scope::SettingPick => Some(Dialog::SettingPick {
+            Scope::SettingPick => layer(crate::tui::layer::setting::SettingPick {
                 key: "theme",
                 choices: vec!["dark".into(), "light".into()],
                 cursor: 0,
             }),
-            Scope::SettingInput => Some(Dialog::SettingInput {
+            Scope::SettingInput => layer(crate::tui::layer::setting::SettingInput {
                 key: "fetch_interval_minutes",
-                text: "5".into(),
+                text: TextInput::new("5"),
                 error: None,
             }),
-            Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {
-                id: None,
-                request: crate::pending::Request::SettingSet(crate::kinds::SettingSet {
-                    key: "default_branch=main".into(),
-                    name: "default_branch".into(),
-                    value: Some("main".into()),
-                }),
-                requester: "human".into(),
-                created: String::new(),
-                summary: "Set default_branch to main (repository-wide)".into(),
-                preview: crate::pending::Preview::default(),
-                guard: Default::default(),
-                import: None,
-            }))),
-            Scope::KeyCapture => Some(Dialog::KeyCapture {
-                scope: Scope::Files,
-                index: 0,
+            Scope::SettingConfirm => {
+                a.open(confirm::setting(Box::new(Item {
+                    id: None,
+                    request: crate::pending::Request::SettingSet(crate::kinds::SettingSet {
+                        key: "default_branch=main".into(),
+                        name: "default_branch".into(),
+                        value: Some("main".into()),
+                    }),
+                    requester: "human".into(),
+                    created: String::new(),
+                    summary: "Set default_branch to main (repository-wide)".into(),
+                    preview: crate::pending::Preview::default(),
+                    guard: Default::default(),
+                    import: None,
+                })));
+                None
+            }
+            Scope::KeyCapture => layer(crate::tui::layer::setting::KeyCapture {
+                name: "track",
                 error: None,
             }),
             Scope::OnboardMenu
@@ -5263,17 +3096,20 @@ mod tests {
             | Scope::OnboardDoneFirst
             | Scope::OnboardRetry
             | Scope::OnboardWorking => {
-                a.onboarding = Some(Box::new(crate::tui::onboarding::Onboarding::sample(scope)));
+                a.open(crate::tui::onboarding::Onboarding::sample(scope));
                 None
             }
         };
-        a.dialog = dialog;
+        if let Some(d) = dialog {
+            a.layers.open(d);
+        }
         if scope != Scope::Global {
             assert_eq!(a.scope(), scope);
         }
     }
 
     fn screen(a: &mut App, w: u16, h: u16) -> Vec<String> {
+        a.handle_event(Event::Input(TermEvent::Resize(w, h)));
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         term.draw(|f| crate::tui::ui::draw(f, a)).unwrap();
         let buf = term.backend().buffer().clone();
@@ -5301,6 +3137,134 @@ mod tests {
                     "{scope:?}: {} ({:?}) is listed but not handled",
                     action.name,
                     action.act
+                );
+            }
+        }
+    }
+
+    /// Every key a footer or `?` offers where it is shown, pressed there, is
+    /// taken: the footer's entries and tail, and the keys of help's first group.
+    #[test]
+    fn every_key_a_footer_or_help_offers_is_handled_there() {
+        let keymap = actions::Keymap::builtin();
+        // A label is pressed as a key of the row that offers it, and must
+        // reach that row, not only some handler.
+        let reaches = |scope: Scope, owner: Scope, row: &actions::Action, label: &str| {
+            let k = row
+                .keys
+                .iter()
+                .find(|k| k.label() == label)
+                .unwrap_or_else(|| panic!("{scope:?}: {label:?} is no key of {}", row.name));
+            let ev = KeyEvent::new(k.code, k.mods);
+            let (mut a, _rx, _h) = app();
+            put_in(&mut a, scope);
+            // Global rows are pressed in Status, whose own row of the same
+            // action may answer first.
+            let got = a.keymap.resolve(a.scope(), &ev);
+            assert!(
+                matches!(got, Some((s, act)) if act == row.act && (s == owner || s == a.scope())),
+                "{scope:?}: {label} is offered by {} but reaches {got:?}",
+                row.name
+            );
+            assert!(
+                a.handle_key_inner(ev),
+                "{scope:?}: {label} is offered but nothing takes it"
+            );
+        };
+        for scope in Scope::ALL {
+            let footer = keymap.footer(scope, 10_000);
+            for entry in footer.trim_start().split(" · ") {
+                let Some((k, name)) = entry.split_once(' ') else {
+                    continue;
+                };
+                let labels: Vec<&str> = if k == "/" {
+                    vec![k]
+                } else {
+                    k.split('/').collect()
+                };
+                let (owner, row) = [scope, Scope::Global]
+                    .into_iter()
+                    .flat_map(|s| keymap.table(s).iter().map(move |r| (s, r)))
+                    .find(|(_, r)| {
+                        r.name == name
+                            && labels
+                                .iter()
+                                .all(|l| r.keys.iter().any(|k| k.label() == *l))
+                    })
+                    .unwrap_or_else(|| panic!("{scope:?}: no row offers {entry:?}"));
+                for label in labels {
+                    reaches(scope, owner, row, label);
+                }
+            }
+            for row in keymap.table(scope).iter() {
+                for k in row.keys.iter() {
+                    reaches(scope, scope, row, &k.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_of_typing_in_a_text_field_edits_the_field_in_every_text_field() {
+        let keymap = actions::Keymap::builtin();
+        let (group, rows) = keymap.help(Scope::Commit).pop().unwrap();
+        assert_eq!(group, "Typing in a text field");
+        // "Ctrl-←/→  Alt-b/f": a modifier carries to the keys after it.
+        let mut keys = Vec::new();
+        for (label, _) in &rows {
+            for part in label.split("  ") {
+                let mut mods = KeyModifiers::NONE;
+                for name in part.split('/') {
+                    let name = if let Some(n) = name.strip_prefix("Ctrl-") {
+                        mods = KeyModifiers::CONTROL;
+                        n
+                    } else if let Some(n) = name.strip_prefix("Alt-") {
+                        mods = KeyModifiers::ALT;
+                        n
+                    } else {
+                        name
+                    };
+                    let code = match name {
+                        "←" => KeyCode::Left,
+                        "→" => KeyCode::Right,
+                        "Home" => KeyCode::Home,
+                        "End" => KeyCode::End,
+                        "Delete" => KeyCode::Delete,
+                        "Backspace" => KeyCode::Backspace,
+                        // A terminal sends Ctrl and a letter as the small letter.
+                        c if c.chars().count() == 1 => {
+                            KeyCode::Char(c.chars().next().unwrap().to_ascii_lowercase())
+                        }
+                        other => panic!("{other:?} in {label:?}"),
+                    };
+                    keys.push((label.clone(), KeyEvent::new(code, mods)));
+                }
+            }
+        }
+        assert_eq!(keys.len(), 14, "{keys:?}");
+        for scope in Scope::ALL.into_iter().filter(|s| s.is_text_input()) {
+            for (label, ev) in &keys {
+                let (mut a, _rx, _h) = app();
+                put_in(&mut a, scope);
+                // Some fields open holding text (a remote's name).
+                let (i, _) = a.input_mut().unwrap();
+                i.key(&KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+                while i.delete_back().text() {}
+                for c in "ab-cd-ef".chars() {
+                    a.handle_key_inner(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                }
+                for _ in 0..4 {
+                    a.handle_key_inner(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+                }
+                let shown = |a: &mut App| a.input_mut().map(|(i, _)| i.shown());
+                let before = shown(&mut a);
+                assert_eq!(before.as_deref(), Some("ab-c█d-ef"), "{scope:?}");
+                assert_eq!(a.keymap.resolve(a.scope(), ev), None, "{scope:?}: {label}");
+                assert!(a.handle_key_inner(*ev), "{scope:?}: {label}");
+                assert_ne!(
+                    shown(&mut a),
+                    before,
+                    "{scope:?}: {ev:?} of {label:?} edits nothing"
                 );
             }
         }
@@ -5361,16 +3325,28 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_the_wire_picker_puts_the_cursor_back_on_the_first_match() {
+        let (mut a, _rx, _h) = app();
+        let rows = [".bashrc", ".zshrc", ".zprofile"].map(|p| (p.to_string(), p.to_string()));
+        a.open(Picker::new(PickFor::Wire("FONT".into()), rows.to_vec()));
+        a.handle_key(key(KeyCode::Down));
+        a.handle_key(key(KeyCode::Down));
+        a.handle_key(key(KeyCode::Char('z')));
+        let p = a.top::<Picker>().unwrap();
+        assert_eq!(p.shown()[p.cursor].1, ".zshrc");
+    }
+
+    #[test]
     fn the_result_dialog_closes_only_on_enter_or_esc() {
         let (mut a, _rx, _h) = app();
-        a.dialog = Some(Dialog::Result(Vec::new()));
+        a.open(Results(Vec::new()));
         for c in ['q', 'x'] {
             a.handle_key(key(KeyCode::Char(c)));
-            assert!(matches!(a.dialog, Some(Dialog::Result(_))), "{c} closed it");
+            assert_eq!(a.scope(), Scope::Result, "{c} closed it");
         }
         assert!(!a.quit, "a q typed too early does not quit");
         a.handle_key(key(KeyCode::Enter));
-        assert!(a.dialog.is_none());
+        assert!(a.layers.is_empty());
     }
 
     /// R4: a dialog's border title names the action, never its keys; the keys
@@ -5380,7 +3356,13 @@ mod tests {
         for scope in Scope::ALL {
             let (mut a, _rx, _h) = app();
             put_in(&mut a, scope);
-            let Some(d) = &a.dialog else { continue };
+            let Some(d) = a
+                .layers
+                .top()
+                .filter(|l| l.kind() == crate::tui::layer::Kind::Dialog)
+            else {
+                continue;
+            };
             let keys = actions::footer(d.scope(), 74);
             let rows = screen(&mut a, 80, 24);
             // Top borders of the dialog: from the last `┌` on, with no `│` after it
@@ -5406,6 +3388,48 @@ mod tests {
                 rows.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn review_rows_are_walked_in_the_order_they_are_drawn() {
+        let item = |id, request| Item {
+            id: Some(id),
+            request,
+            requester: "human".into(),
+            created: String::new(),
+            summary: String::new(),
+            preview: crate::pending::Preview::default(),
+            guard: Default::default(),
+            import: None,
+        };
+        let remote = || {
+            crate::pending::Request::RemoteAdd(crate::kinds::RemoteAdd {
+                name: "o".into(),
+                url: "u".into(),
+            })
+        };
+        let setting = || {
+            crate::pending::Request::SettingSet(crate::kinds::SettingSet {
+                key: "k".into(),
+                name: "k".into(),
+                value: None,
+            })
+        };
+        let mut r = Review::new(
+            vec![
+                item(1, remote()),
+                item(2, setting()),
+                item(3, remote()),
+                item(4, setting()),
+            ],
+            BTreeMap::new(),
+        );
+        let mut walked = vec![r.items[r.cursor].id];
+        for _ in 0..4 {
+            r.step(Act::Down);
+            walked.push(r.items[r.cursor].id);
+        }
+        assert_eq!(walked, [2, 4, 1, 3, 3].map(Some));
     }
 
     #[test]

@@ -7,8 +7,11 @@ pub mod commands;
 pub mod event;
 pub mod ext;
 pub mod files;
+pub mod input;
 pub mod jobs;
 pub mod keymap;
+pub mod layer;
+pub mod list;
 pub mod log;
 pub mod onboarding;
 pub mod theme;
@@ -36,6 +39,11 @@ pub fn run_loop<B: Backend>(
     rx: &Receiver<Event>,
 ) -> Result<()> {
     app.start();
+    let size = terminal.size().map_err(|e| anyhow!("{e}"))?;
+    app.handle_event(Event::Input(crossterm::event::Event::Resize(
+        size.width,
+        size.height,
+    )));
     loop {
         terminal
             .draw(|f| ui::draw(f, app))

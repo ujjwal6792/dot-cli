@@ -8,7 +8,7 @@ use std::fs;
 use crossterm::event::KeyCode;
 
 use common::{TestEnv, Tui};
-use dotwarden::tui::app::{Dialog, Panel};
+use dotwarden::tui::app::{AssignEditor, Panel};
 
 fn open(t: TestEnv) -> Tui {
     let mut tui = Tui::start(t);
@@ -60,7 +60,7 @@ fn the_editor_is_tri_state_on_a_mixed_selection_and_leaves_mixed_targets_alone()
     tui.press('v');
     tui.select(".b");
     tui.press('m');
-    assert!(matches!(tui.app.dialog, Some(Dialog::Assign(_))));
+    assert!(tui.app.top::<AssignEditor>().is_some());
     let screen = tui.screen();
     assert!(
         screen.contains("Platforms") && screen.contains("Machines"),
@@ -73,7 +73,7 @@ fn the_editor_is_tri_state_on_a_mixed_selection_and_leaves_mixed_targets_alone()
 
     // Enter without a change adds nothing.
     tui.press_key(KeyCode::Enter);
-    assert!(matches!(tui.app.dialog, Some(Dialog::Assign(_))));
+    assert!(tui.app.top::<AssignEditor>().is_some());
     assert!(pending_free(&tui.t));
 
     // Cursor 0 is darwin (mixed, left alone); linux gets Include for both files.
@@ -81,7 +81,7 @@ fn the_editor_is_tri_state_on_a_mixed_selection_and_leaves_mixed_targets_alone()
     tui.press(' ');
     assert!(tui.screen().contains("[+] incl"));
     tui.press_key(KeyCode::Enter);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     assert!(pending_free(&tui.t), "applied, not pending");
     assert_eq!(
         assignments(&tui.t, &[".a", ".b"]),
@@ -116,7 +116,7 @@ fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
     let mut tui = open(t);
     tui.select(".loose");
     tui.press('m');
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     assert!(
         tui.app
             .message
@@ -129,7 +129,7 @@ fn exclude_from_the_editor_in_changes_and_untracked_paths_are_refused() {
     // Rows are by name: .a (staged), .b (changed), then dotwarden's own data.
     tui.press('j');
     tui.press('m');
-    let Some(Dialog::Assign(e)) = &tui.app.dialog else {
+    let Some(e) = tui.app.top::<AssignEditor>() else {
         panic!("the editor opens for the selected change");
     };
     assert_eq!(e.paths, [".b"]);
@@ -203,7 +203,7 @@ fn the_editor_scrolls_to_keep_the_cursor_visible_with_many_machines() {
         first.contains("Platforms") && !first.contains("srv"),
         "{first}"
     );
-    let Some(Dialog::Assign(e)) = &tui.app.dialog else {
+    let Some(e) = tui.app.top::<AssignEditor>() else {
         panic!("editor open")
     };
     let last = e.rows.len() - 1;
@@ -239,7 +239,7 @@ fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_variant() {
 
     tui.select(".a");
     tui.press('T');
-    let Some(Dialog::Assign(e)) = &tui.app.dialog else {
+    let Some(e) = tui.app.top::<AssignEditor>() else {
         panic!("the picker is open")
     };
     let at = e
@@ -256,7 +256,7 @@ fn variant_files_show_a_badge_list_their_versions_and_t_adds_a_variant() {
     assert!(variants.contains("machine:alpha"), "{variants}");
     tui.select(".b");
     tui.press('T');
-    let Some(Dialog::Assign(e)) = &tui.app.dialog else {
+    let Some(e) = tui.app.top::<AssignEditor>() else {
         panic!("the picker is open")
     };
     assert!(

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use common::{TestEnv, Tui};
+use dotwarden::tui::app::ConflictScreen;
 
 fn open(t: TestEnv) -> Tui {
     let mut tui = Tui::start(t).sized(110, 30);
@@ -144,7 +145,7 @@ fn repository_merge_hunks_write_only_stored_form_and_continue() {
         "conflicts come first"
     );
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
-    assert!(tui.app.conflict.as_ref().unwrap().stored);
+    assert!(tui.app.top::<ConflictScreen>().unwrap().stored);
     assert!(tui.screen().contains("I2"));
     tui.press('i');
     tui.press('w');
@@ -208,7 +209,7 @@ fn hunks_are_picked_with_l_and_i_while_other_changes_merge_automatically() {
         "l1\nL2\nl3\nl4\nL5\nl6\nI7\nl8\nI9\nl10\n"
     );
     assert_eq!(tui.changes(), [".a:staged"]);
-    assert!(tui.app.conflict.is_none());
+    assert!(tui.app.top::<ConflictScreen>().is_none());
 }
 
 #[test]
@@ -223,7 +224,7 @@ fn esc_leaves_the_conflict_untouched() {
     tui.send(KeyCode::Enter, KeyModifiers::NONE);
     tui.press('i');
     tui.send(KeyCode::Esc, KeyModifiers::NONE);
-    assert!(tui.app.conflict.is_none());
+    assert!(tui.app.top::<ConflictScreen>().is_none());
     assert_eq!(tui.changes(), [".a:conflict"]);
     assert!(read(&tui.t, ".a").contains("L2"));
 }

@@ -255,7 +255,7 @@ fn nothing_to_import_exits_1() {
 #[test]
 fn the_tui_commit_box_starts_with_the_import_line() {
     use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState};
-    use dotwarden::tui::app::{App, Dialog};
+    use dotwarden::tui::app::{App, CommitBox};
     use dotwarden::tui::event::Event;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -290,9 +290,9 @@ fn the_tui_commit_box_starts_with_the_import_line() {
     };
     press(&mut app, '2');
     press(&mut app, 'c');
-    match &app.dialog {
-        Some(Dialog::Commit(b)) => assert_eq!(b.text, "Import from ~/list.txt"),
-        other => panic!("no commit box: {other:?}"),
+    match app.top::<CommitBox>() {
+        Some(b) => assert_eq!(b.text(), "Import from ~/list.txt"),
+        None => panic!("no commit box: {:?}", app.scope()),
     }
 }
 

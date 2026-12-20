@@ -1506,6 +1506,7 @@ fn state_cleanup_leaves_entries_of_paths_that_were_tracked_again_meanwhile() {
         status: dotwarden::review::Outcome::Applied,
         message: None,
         staged: vec![],
+        stages_nothing: false,
         forgotten: vec![".again".into()],
     };
     let warnings = dotwarden::review::cleanup_state(&store, &[fake]);

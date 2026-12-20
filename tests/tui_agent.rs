@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crossterm::event::KeyCode;
 
 use common::{TestEnv, Tui};
+use dotwarden::tui::app::ConflictScreen;
 
 /// Open the TUI as the agent `fable` on a machine set up by a human.
 fn open(mut t: TestEnv) -> Tui {
@@ -170,7 +171,11 @@ fn taking_the_incoming_side_waits_for_a_human_and_it_stays_a_conflict() {
         tui.press(']');
     }
     tui.press_key(KeyCode::Enter);
-    assert!(tui.app.conflict.is_some(), "{}", tui.screen());
+    assert!(
+        tui.app.top::<ConflictScreen>().is_some(),
+        "{}",
+        tui.screen()
+    );
     tui.press('i');
     tui.press('w');
     tui.press('y');

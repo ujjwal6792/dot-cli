@@ -681,6 +681,7 @@ mod tests {
             status,
             message: message.map(str::to_string),
             staged: Vec::new(),
+            stages_nothing: true,
             forgotten: Vec::new(),
         };
         let ran = |done| Outcome {

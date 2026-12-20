@@ -320,9 +320,14 @@ impl Tui {
             .unwrap_or_else(|| panic!("{name} is not listed"));
     }
 
+    /// Drawn on a terminal of `w`×`h`, which the TUI is told first as a
+    /// terminal would.
     pub fn buffer_at(&mut self, w: u16, h: u16) -> Buffer {
+        if self.app.size != (w, h) {
+            self.app.handle_event(Event::Input(TermEvent::Resize(w, h)));
+        }
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
+        term.draw(|f| ui::draw(f, &self.app)).unwrap();
         term.backend().buffer().clone()
     }
 

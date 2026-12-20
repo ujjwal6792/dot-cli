@@ -299,7 +299,7 @@ fn status_reports_backup_state_and_warns_past_the_preference() {
 
 #[test]
 fn tui_s_shows_the_plan_and_y_syncs() {
-    use dotwarden::tui::app::{App, Dialog};
+    use dotwarden::tui::app::App;
     use dotwarden::tui::event::Event;
     let (a, remote) = machine_a();
     write(&a, ".zshrc", "from the tui\n");
@@ -331,7 +331,7 @@ fn tui_s_shows_the_plan_and_y_syncs() {
     settle(&mut app);
     press(&mut app, 'S');
     settle(&mut app);
-    let Some(Dialog::Sync(plan)) = &app.dialog else {
+    let Some(plan) = app.top::<dotwarden::sync::Plan>() else {
         panic!("no sync dialog: {:?}", app.message);
     };
     assert_eq!(plan.stage, ["~/.zshrc"]);
@@ -341,14 +341,14 @@ fn tui_s_shows_the_plan_and_y_syncs() {
     write(&a, ".vimrc", "v2\n");
     press(&mut app, 'y');
     settle(&mut app);
-    let Some(Dialog::Sync(plan)) = &app.dialog else {
+    let Some(plan) = app.top::<dotwarden::sync::Plan>() else {
         panic!("no new plan: {:?}", app.message);
     };
     assert_eq!(plan.stage, ["~/.vimrc", "~/.zshrc"]);
     assert_eq!(head(&a), before, "nothing ran");
     press(&mut app, 'y');
     settle(&mut app);
-    assert!(app.dialog.is_none(), "{:?}", app.dialog);
+    assert!(!app.scope().is_dialog(), "{:?}", app.scope());
     assert_eq!(head(&a), a.git(&remote, &["rev-parse", "main"]), "pushed");
     assert!(
         a.git(&repo(&a), &["log", "-1", "--format=%s"])
@@ -493,7 +493,7 @@ fn an_agent_sync_with_vault_files_and_a_pending_push_exits_4_and_names_both() {
 
 #[test]
 fn tui_sync_dialog_u_unlocks_and_makes_the_plan_again() {
-    use dotwarden::tui::app::{App, Dialog};
+    use dotwarden::tui::app::App;
     use dotwarden::tui::event::Event;
     let (a, _remote) = locked_vault_with_an_edit();
     let store = Arc::new(a.store());
@@ -523,7 +523,7 @@ fn tui_sync_dialog_u_unlocks_and_makes_the_plan_again() {
     settle(&mut app);
     press(&mut app, KeyCode::Char('S'));
     settle(&mut app);
-    let Some(Dialog::Sync(plan)) = &app.dialog else {
+    let Some(plan) = app.top::<dotwarden::sync::Plan>() else {
         panic!("no sync dialog: {:?}", app.message);
     };
     assert_eq!(plan.vault_locked, ["~/.ssh/id_test"]);
@@ -531,7 +531,7 @@ fn tui_sync_dialog_u_unlocks_and_makes_the_plan_again() {
     PASS.chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
     press(&mut app, KeyCode::Enter);
     settle(&mut app);
-    let Some(Dialog::Sync(plan)) = &app.dialog else {
+    let Some(plan) = app.top::<dotwarden::sync::Plan>() else {
         panic!("no new plan: {:?}", app.message);
     };
     assert!(plan.vault_locked.is_empty(), "{:?}", plan.vault_locked);

@@ -170,7 +170,7 @@ fn dialogs() -> Vec<(&'static str, &'static str, Vec<KeyCode>)> {
         (
             KEY_CAPTURE,
             "New key for track",
-            settings_keys("files: track", &[]),
+            settings_keys("keys.track", &[]),
         ),
     ]
 }
@@ -227,10 +227,7 @@ fn esc_in_a_dialog_changes_nothing() {
     let mut tui = opened(world());
     for (name, _, keys) in dialogs() {
         let before = open(&mut tui, name, keys);
-        assert!(
-            tui.app.dialog.is_some() || tui.app.values.as_ref().is_some_and(|v| v.input.is_some()),
-            "{name} is open"
-        );
+        assert!(tui.app.scope().is_dialog(), "{name} is open");
         esc(&mut tui);
         esc(&mut tui);
         tui.press('1');
@@ -305,7 +302,7 @@ fn the_apply_dialog_follows_the_same_shape_and_esc_writes_nothing() {
         .expect(&text);
     assert!(rows[last + 1].contains('└'), "{text}");
     esc(&mut tui);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     assert_eq!(
         fs::read_to_string(tui.t.home.join(".c")).unwrap(),
         "mine\n",

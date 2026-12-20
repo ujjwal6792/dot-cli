@@ -44,6 +44,15 @@ impl Kind for Discard {
         }
     }
 
+    fn stages_nothing(&self) -> bool {
+        true
+    }
+
+    /// A file per three lines: its path and the start of its diff.
+    fn review_lines(&self, detail: usize) -> usize {
+        if detail == 0 { 1 } else { detail * 3 }
+    }
+
     fn alone(&self) -> bool {
         true
     }

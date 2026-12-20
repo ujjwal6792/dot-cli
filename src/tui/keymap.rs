@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::actions::{Key, Keymap, Scope, table};
+use super::input::TextInput;
 use crate::prefs::{Prefs, Problem};
 
 /// A key as written in preferences: one character (`c`, `S`, `?`), a name
@@ -134,6 +135,8 @@ struct Remap {
     keys: Vec<Key>,
     /// The preference as written: `keys.files.track` or `keys.track`.
     pref: String,
+    /// Written as a flat `[keys]` name.
+    flat: bool,
 }
 
 fn labels(keys: &[Key]) -> String {
@@ -202,6 +205,7 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
                         index,
                         keys,
                         pref,
+                        flat: false,
                     }),
                     Err(why) => problems.push(Problem::new(pref, why, keeps(scope, index))),
                 }
@@ -230,37 +234,43 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
     }
     // A scoped remap wins over a flat one for the same action.
     let mut wanted = Vec::new();
+    // Where a name has several rows in one scope, only the first takes it.
     for (name, keys) in flat {
         for scope in Scope::ALL {
-            for (index, a) in table(scope).iter().enumerate() {
+            if let Some(index) = table(scope).iter().position(|a| a.name == name) {
                 let taken = scoped.iter().any(|r| r.scope == scope && r.index == index);
-                if a.name == name && !taken {
+                if !taken {
                     wanted.push(Remap {
                         scope,
                         index,
                         keys: keys.clone(),
                         pref: format!("keys.{name}"),
+                        flat: true,
                     });
                 }
             }
         }
     }
     wanted.extend(scoped);
-    // Text fields type the characters no action takes.
+    // Text fields type the characters no action takes, and edit with fixed
+    // keys. A flat name leaves such a row on its default; a scoped entry
+    // naming one is refused.
     wanted.retain(|r| {
-        let typed = r
-            .keys
-            .iter()
-            .find(|k| matches!(k.code, KeyCode::Char(_)) && k.mods.is_empty());
-        match typed {
-            Some(k) if r.scope.is_text_input() => {
+        let field = r.keys.iter().find_map(|k| {
+            if matches!(k.code, KeyCode::Char(_)) && k.mods.is_empty() {
+                Some((k, "is typed into"))
+            } else if TextInput::edits(k.code, k.mods) {
+                Some((k, "is an editing key of"))
+            } else {
+                None
+            }
+        });
+        match field {
+            Some(_) if r.scope.is_text_input() && r.flat => false,
+            Some((k, does)) if r.scope.is_text_input() => {
                 problems.push(Problem::new(
                     &r.pref,
-                    format!(
-                        "{} is typed into the text field of {}",
-                        k.label(),
-                        r.scope.title()
-                    ),
+                    format!("{} {does} the text field of {}", k.label(), r.scope.title()),
                     keeps(r.scope, r.index),
                 ));
                 false
@@ -283,7 +293,9 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
     }
 }
 
-/// The first remap whose key another action of the same scope also has.
+/// The first remap whose key, in a scope where it is live, also reaches an
+/// action of another name. One name reaching a key through a panel row and
+/// Global, or through two rows of its own, is no clash.
 fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
     for scope in Scope::ALL {
         let mut owners: BTreeMap<String, Vec<(Scope, usize)>> = BTreeMap::new();
@@ -298,7 +310,11 @@ fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
                 }
             }
         }
-        for list in owners.values().filter(|l| l.len() > 1) {
+        let name = |&(s, i): &(Scope, usize)| map.table(s)[i].name;
+        for list in owners
+            .values()
+            .filter(|l| l.iter().any(|o| name(o) != name(&l[0])))
+        {
             let Some(at) = wanted
                 .iter()
                 .position(|r| list.contains(&(r.scope, r.index)))
@@ -311,11 +327,11 @@ fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
                 .iter()
                 .find(|k| {
                     list.iter()
-                        .filter(|(s, i)| (*s, *i) != (r.scope, r.index))
+                        .filter(|o| name(o) != name(&(r.scope, r.index)))
                         .any(|(s, i)| map.table(*s)[*i].keys.contains(k))
                 })
                 .copied()?;
-            let (os, oi) = *list.iter().find(|(s, i)| (*s, *i) != (r.scope, r.index))?;
+            let (os, oi) = *list.iter().find(|o| name(o) != name(&(r.scope, r.index)))?;
             let own = &table(r.scope)[r.index];
             return Some((
                 at,
@@ -339,6 +355,7 @@ fn first_clash(map: &Keymap, wanted: &[Remap]) -> Option<(usize, Problem)> {
 mod tests {
     use super::*;
     use crate::tui::actions::Act;
+    use crossterm::event::KeyEvent;
 
     fn ev(c: char) -> crossterm::event::KeyEvent {
         crossterm::event::KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -398,6 +415,31 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_name_takes_a_key_on_every_row_it_reaches_but_not_another_names_key() {
+        let (map, problems) = effective(&Prefs::parse("[keys]\npush = \"f12\"\n"));
+        assert!(problems.is_empty(), "{problems:?}");
+        for s in Scope::ALL {
+            for a in map.table(s).iter().filter(|a| a.name == "push") {
+                assert_eq!(
+                    a.keys.iter().map(|k| k.label()).collect::<Vec<_>>(),
+                    ["F(12)"],
+                    "{s:?}"
+                );
+            }
+        }
+        let (map, problems) = effective(&Prefs::parse("[keys]\npush = \"f12\"\npull = \"f12\"\n"));
+        assert!(!problems.is_empty());
+        for p in &problems {
+            assert_eq!(p.key, "keys.pull");
+            assert!(p.problem.starts_with("F(12) is push's key in "), "{p}");
+        }
+        assert_eq!(
+            map.resolve(Scope::Status, &ev('p')),
+            Some((Scope::Status, Act::Pull))
+        );
+    }
+
+    #[test]
     fn a_panel_remap_may_not_take_a_global_key() {
         let prefs = Prefs::parse("[keys.files]\ntrack = \"S\"\n");
         let (map, problems) = effective(&prefs);
@@ -406,6 +448,85 @@ mod tests {
             Some((Scope::Global, Act::Sync))
         );
         assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    /// The effective keymap for every `[keys]` name, flat and scoped, against
+    /// `tests/golden/keymap.text`: what each name reaches must not move while
+    /// the action table is rewritten (T36). `DOTWARDEN_BLESS=1` writes it.
+    #[test]
+    fn every_key_name_reaches_what_the_golden_file_says() {
+        use crate::tui::actions::{Show, all_keys};
+        let builtin = Keymap::builtin();
+        let rows_of = |map: &Keymap| -> Vec<String> {
+            let mut out = Vec::new();
+            for s in Scope::ALL {
+                for (i, a) in map.table(s).iter().enumerate() {
+                    if a.keys != builtin.table(s)[i].keys {
+                        out.push(format!("{}.{}", s.id(), a.name));
+                    }
+                }
+            }
+            out
+        };
+        let mut out = String::from("# Built in: scope · name · keys · shown · help\n");
+        let mut names = std::collections::BTreeSet::new();
+        for s in Scope::ALL {
+            for a in builtin.table(s) {
+                let show = match a.show {
+                    Show::Footer => "footer",
+                    Show::Menu => "menu",
+                    Show::Help => "help",
+                };
+                out.push_str(&format!(
+                    "{} · {} · {} · {show} · {}\n",
+                    s.id(),
+                    a.name,
+                    all_keys(a),
+                    a.help
+                ));
+                names.insert(a.name);
+            }
+        }
+        for (keys, help) in crate::tui::input::EDIT_KEYS {
+            out.push_str(&format!("text · fixed · {keys} · help · {help}\n"));
+        }
+        out.push_str(&format!(
+            "\n# [keys] NAME = \"f12\": the rows it rebinds ({} names)\n",
+            names.len()
+        ));
+        for name in &names {
+            let (map, problems) =
+                effective(&Prefs::parse(&format!("[keys]\n\"{name}\" = \"f12\"\n")));
+            out.push_str(&format!("{name} → {}\n", rows_of(&map).join(", ")));
+            for p in problems {
+                out.push_str(&format!("  ! {p}\n"));
+            }
+        }
+        out.push_str(
+            "\n# [keys.SCOPE] NAME = \"f12\": every row that rebinds more or less than itself\n",
+        );
+        for s in Scope::ALL {
+            for a in builtin.table(s) {
+                let toml = format!("[keys.{}]\n\"{}\" = \"f12\"\n", s.id(), a.name);
+                let (map, problems) = effective(&Prefs::parse(&toml));
+                let reached = rows_of(&map);
+                if reached != [format!("{}.{}", s.id(), a.name)] || !problems.is_empty() {
+                    out.push_str(&format!("{}.{} → {}\n", s.id(), a.name, reached.join(", ")));
+                    for p in problems {
+                        out.push_str(&format!("  ! {p}\n"));
+                    }
+                }
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/keymap.text");
+        if std::env::var_os("DOTWARDEN_BLESS").is_some() {
+            std::fs::write(path, &out).unwrap();
+        }
+        let want = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            want == out,
+            "the effective keymap moved; diff {path} against a blessed run"
+        );
     }
 
     #[test]
@@ -417,5 +538,18 @@ mod tests {
         let keys: Vec<&str> = problems.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys.len(), 3, "{problems:?}");
         assert!(keys.contains(&"keys.nope") && keys.contains(&"keys.nowhere"));
+    }
+
+    #[test]
+    fn a_text_field_keeps_its_editing_keys() {
+        let (map, problems) = effective(&Prefs::parse(
+            "[keys.commit]
+cancel = \"ctrl-w\"
+",
+        ));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].problem.contains("editing key"), "{problems:?}");
+        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(map.resolve(Scope::Commit, &ctrl_w), None);
     }
 }

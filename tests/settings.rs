@@ -229,3 +229,20 @@ fn the_repository_identity_is_the_commit_author() {
     let author = t.git(&t.dirs().repo(), &["log", "-1", "--format=%an <%ae>"]);
     assert_eq!(author, "Repo Person <test@example.com>");
 }
+
+#[test]
+fn a_binding_startup_would_drop_another_entry_for_is_refused_and_nothing_is_written() {
+    let t = TestEnv::new();
+    write_prefs(&t, "[keys]\ncommit = \"f5\"\n");
+    let out = t.dw(&["settings", "set", "keys.push", "f5"]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(prefs_file(&t)).unwrap(),
+        "[keys]\ncommit = \"f5\"\n"
+    );
+}
