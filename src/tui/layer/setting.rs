@@ -134,11 +134,11 @@ impl Layer for SettingInput {
     }
 }
 
-/// The next key pressed becomes the binding of row `index` of `scope`.
+/// The next key pressed becomes the binding of `[keys]` name `name`, on every
+/// row it reaches.
 #[derive(Debug)]
 pub struct KeyCapture {
-    pub scope: Scope,
-    pub index: usize,
+    pub name: &'static str,
     pub error: Option<String>,
 }
 
@@ -155,21 +155,23 @@ impl Layer for KeyCapture {
     }
 
     fn draw(&self, f: &mut Frame, area: Rect, look: &Look) {
-        let (scope, index, error) = (&self.scope, &self.index, &self.error);
+        let (name, error) = (self.name, &self.error);
         let keymap = look.keymap;
         let (title, lines): (String, Vec<Line>) = {
-            let action = &keymap.table(*scope)[*index];
-            let now = action
-                .keys
-                .iter()
-                .map(|k| k.label())
-                .collect::<Vec<_>>()
-                .join(" / ");
+            let mut now: Vec<String> = Vec::new();
+            for s in Scope::ALL {
+                for a in keymap.table(s).iter().filter(|a| a.name == name) {
+                    let keys = a.keys.iter().map(|k| k.label()).collect::<Vec<_>>();
+                    let keys = keys.join(" / ");
+                    if !now.contains(&keys) {
+                        now.push(keys);
+                    }
+                }
+            }
+            let now = now.join(", ");
             let mut l = vec![
                 Line::from(format!(
-                    "Press the new key for {} in {}.",
-                    action.name,
-                    scope.title()
+                    "Press the new key for {name}, on every row it reaches."
                 )),
                 Line::from(format!("Now: {now}; the new key replaces it.")),
                 Line::styled(
@@ -184,7 +186,7 @@ impl Layer for KeyCapture {
                 ));
             }
             l.push(Line::from(""));
-            (format!(" New key for {} ", action.name), l)
+            (format!(" New key for {name} "), l)
         };
         dialog_box(f, area, &title, lines, Scope::KeyCapture, keymap, 0);
     }

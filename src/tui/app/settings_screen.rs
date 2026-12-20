@@ -59,13 +59,9 @@ impl Group {
     }
 }
 
-/// How a key row is named: its scope and its action.
+/// How a key row is named: its flat `[keys]` name.
 pub fn key_label(k: &KeyRow) -> String {
-    format!("{}: {}", k.scope.title(), k.name)
-}
-
-fn labels(keys: &[Key]) -> String {
-    keys.iter().map(Key::label).collect::<Vec<_>>().join(" / ")
+    k.name.to_string()
 }
 
 impl SettingsScreen {
@@ -107,7 +103,7 @@ impl App {
     /// `,`: open the Settings screen.
     pub(super) fn open_settings(&mut self) {
         self.open(SettingsScreen {
-            keys: settings::key_rows(&self.keymap),
+            keys: settings::key_rows(&self.keymap, &self.prefs_file()),
             ..SettingsScreen::default()
         });
         self.reload_settings();
@@ -128,7 +124,7 @@ impl App {
     }
 
     pub(super) fn settings_loaded(&mut self, view: SettingsView) {
-        let keys = settings::key_rows(&self.keymap);
+        let keys = settings::key_rows(&self.keymap, &self.prefs_file());
         if let Some(s) = self.layers.find_mut::<SettingsScreen>() {
             s.entries = view.entries;
             s.problems = view.problems;
@@ -210,8 +206,7 @@ impl App {
             Some(SettingRow::Key(i)) => {
                 let k = &s.keys[i];
                 self.open(KeyCapture {
-                    scope: k.scope,
-                    index: k.index,
+                    name: k.name,
                     error: None,
                 });
             }
@@ -280,7 +275,7 @@ impl App {
             }
             Some(SettingRow::Key(i)) => {
                 let k = s.keys[i].clone();
-                if k.keys == k.default {
+                if !k.changed() {
                     self.message = Some(format!("{} already has its default key", key_label(&k)));
                     return;
                 }
@@ -288,15 +283,14 @@ impl App {
                     Ok(_) => {
                         self.reload_prefs();
                         self.reload_settings();
-                        let now = &self.keymap.table(k.scope)[k.index].keys;
-                        self.message = Some(if now[..] == k.default[..] {
-                            format!("{} is back to {}", key_label(&k), labels(&k.default))
-                        } else {
-                            format!(
-                                "{} is still set by [keys] {} in the preferences file",
+                        let now = self.key_row(k.name);
+                        self.message = Some(match now.as_ref().filter(|n| n.changed()) {
+                            None => format!("{} is back to its built-in keys", key_label(&k)),
+                            Some(n) => format!(
+                                "{} is still set by {} in the preferences file",
                                 key_label(&k),
-                                k.name
-                            )
+                                scoped_entries(n)
+                            ),
                         });
                     }
                     Err(e) => self.message = Some(format!("{e:#}")),
@@ -309,16 +303,10 @@ impl App {
     /// The key pressed while the capture dialog is open: it becomes the binding,
     /// or the dialog says why not and nothing is written.
     pub(super) fn capture_key(&mut self, ev: KeyEvent) {
-        let Some(KeyCapture { scope, index, .. }) = self.layers.top_as::<KeyCapture>() else {
+        let Some(KeyCapture { name, .. }) = self.layers.top_as::<KeyCapture>() else {
             return;
         };
-        let (scope, index) = (*scope, *index);
-        let Some(row) = self
-            .layers
-            .find::<SettingsScreen>()
-            .and_then(|s| s.keys.iter().find(|k| k.scope == scope && k.index == index))
-            .cloned()
-        else {
+        let Some(row) = self.key_row(name) else {
             return;
         };
         if matches!(ev.code, KeyCode::Null | KeyCode::Modifier(_)) {
@@ -333,19 +321,36 @@ impl App {
                 self.layers.close_dialog();
                 self.reload_prefs();
                 self.reload_settings();
-                self.message = Some(format!("{} is now {}", key_label(&row), key.label()));
+                let mut said = format!("{} is now {}", key_label(&row), key.label());
+                if let Some(n) = self.key_row(row.name).filter(|n| !n.scoped.is_empty()) {
+                    said.push_str(&format!("; {} still wins", scoped_entries(&n)));
+                }
+                self.message = Some(said);
             }
             Err(e) => {
                 let text = format!("{e:#}");
+                let text = text.strip_prefix(&format!("{} ", row.key)).unwrap_or(&text);
                 let text = text
-                    .strip_prefix(&format!("{} ", row.key))
-                    .unwrap_or(&text)
+                    .strip_suffix("; nothing was changed")
+                    .unwrap_or(text)
                     .to_string();
                 if let Some(KeyCapture { error, .. }) = self.layers.top_as_mut::<KeyCapture>() {
                     *error = Some(text);
                 }
             }
         }
+    }
+
+    /// The Settings row of `[keys]` name `name` as the keymap and file are now.
+    fn key_row(&self, name: &str) -> Option<KeyRow> {
+        settings::key_rows(&self.keymap, &self.prefs_file())
+            .into_iter()
+            .find(|k| k.name == name)
+    }
+
+    /// The preferences file as written now, for which keys it scopes.
+    fn prefs_file(&self) -> crate::prefs::Prefs {
+        crate::prefs::Prefs::load_path(&self.store.dirs.preferences())
     }
 
     /// An action of a Settings dialog. The dialog is open (taken from
@@ -473,7 +478,7 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
             }
             SettingRow::Key(i) => {
                 let k = &s.keys[i];
-                (key_label(k), key_text(&k.keys), k.keys != k.default)
+                (key_label(k), key_text(k.keys()), k.changed())
             }
         };
         let text = format!(
@@ -550,12 +555,15 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
             let k = &s.keys[i];
             (
                 format!(" {} ", k.key),
-                vec![
-                    Line::from(k.help.to_string()),
-                    Line::from(format!("Default: {}", key_text(&k.default))),
-                    Line::from(format!("Now: {}", key_text(&k.keys))),
-                    Line::from(also_reaches(&s.keys, k)),
-                ],
+                [Line::from(k.help.to_string()), Line::from(reaches(k))]
+                    .into_iter()
+                    .chain((!k.scoped.is_empty()).then(|| {
+                        Line::styled(
+                            format!("{} still wins over [keys]", scoped_entries(k)),
+                            Style::default().fg(pal().error),
+                        )
+                    }))
+                    .collect(),
             )
         }
         None => (" Settings ".to_string(), Vec::new()),
@@ -571,24 +579,28 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// What else the flat `[keys]` name of a row reaches: the rows of other
-/// scopes with the same name.
-fn also_reaches(rows: &[KeyRow], k: &KeyRow) -> String {
-    let others: Vec<String> = rows
+/// The rows a `[keys]` name reaches, with their keys now: an edit sets them all.
+fn reaches(k: &KeyRow) -> String {
+    let rows: Vec<String> = k
+        .reaches
         .iter()
-        .filter(|o| o.name == k.name && o.scope != k.scope)
-        .map(|o| format!("{} ({})", o.scope.title(), key_text(&o.keys)))
+        .map(|r| format!("{} ({})", r.scope.title(), key_text(&r.keys)))
         .collect();
-    if others.is_empty() {
-        format!("[keys] {} reaches only this row", k.name)
-    } else {
-        format!(
-            "[keys] {} also reaches {} more: {}",
-            k.name,
-            others.len(),
-            others.join(", ")
-        )
-    }
+    format!(
+        "[keys] {} reaches {}: {}",
+        k.name,
+        rows.len(),
+        rows.join(", ")
+    )
+}
+
+/// The hand-written `[keys.<scope>]` entries of a name: `[keys.files] track`.
+fn scoped_entries(k: &KeyRow) -> String {
+    k.scoped
+        .iter()
+        .map(|s| format!("[keys.{}] {}", s.id(), k.name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Keys as help writes them: `j / ↓`.

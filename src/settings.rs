@@ -302,42 +302,82 @@ pub fn unset_keys(store: &Store, key: &str, dry_run: bool) -> Result<Changed> {
     })
 }
 
-/// One action of the action table as the Settings screen lists it.
+/// One `[keys]` name as the Settings screen lists it: every row of the
+/// action table with that name, which the flat entry rebinds together.
 #[derive(Debug, Clone)]
 pub struct KeyRow {
-    pub scope: Scope,
-    pub index: usize,
-    /// `keys.<scope>.<action>`, the name `dw settings set` takes.
+    /// `keys.<action>`, the flat name `dw settings set` takes and Settings writes.
     pub key: String,
     pub name: &'static str,
     pub help: &'static str,
+    /// The rows the name reaches, in scope order.
+    pub reaches: Vec<Reached>,
+    /// The scopes whose `[keys.<scope>]` entry for this name, written by hand,
+    /// still wins over the flat one.
+    pub scoped: Vec<Scope>,
+}
+
+/// One row of the action table a `[keys]` name reaches.
+#[derive(Debug, Clone)]
+pub struct Reached {
+    pub scope: Scope,
     /// The keys in effect and the built-in ones.
     pub keys: Vec<Key>,
     pub default: Vec<Key>,
 }
 
-/// Every action of every scope with its keys in `map`.
-pub fn key_rows(map: &Keymap) -> Vec<KeyRow> {
-    Scope::ALL
-        .iter()
-        .flat_map(|&scope| {
-            table(scope)
-                .iter()
-                .enumerate()
-                .map(move |(index, built)| KeyRow {
-                    scope,
-                    index,
-                    key: format!("keys.{}.{}", scope.id(), built.name),
-                    name: built.name,
-                    help: built.help,
-                    keys: map.table(scope)[index].keys.to_vec(),
-                    default: built.keys.to_vec(),
-                })
-        })
-        .collect()
+impl KeyRow {
+    /// The keys of its first row, as the list shows them.
+    pub fn keys(&self) -> &[Key] {
+        &self.reaches[0].keys
+    }
+
+    /// Some row it reaches is not on its built-in keys.
+    pub fn changed(&self) -> bool {
+        self.reaches.iter().any(|r| r.keys != r.default)
+    }
 }
 
-/// Bind one key to an action: the key replaces the action's keys. A key that
+/// Every `[keys]` name with the rows it reaches and their keys in `map`;
+/// `prefs` says which of them a scoped entry holds.
+pub fn key_rows(map: &Keymap, prefs: &Prefs) -> Vec<KeyRow> {
+    let mut rows: Vec<KeyRow> = Vec::new();
+    for &scope in Scope::ALL.iter() {
+        for (index, built) in table(scope).iter().enumerate() {
+            let reached = Reached {
+                scope,
+                keys: map.table(scope)[index].keys.to_vec(),
+                default: built.keys.to_vec(),
+            };
+            let scoped = prefs
+                .keys
+                .as_ref()
+                .and_then(|k| k.get(&scope.id()))
+                .and_then(toml::Value::as_table)
+                .is_some_and(|t| t.contains_key(built.name));
+            let row = match rows.iter_mut().find(|r| r.name == built.name) {
+                Some(row) => row,
+                None => {
+                    rows.push(KeyRow {
+                        key: format!("keys.{}", built.name),
+                        name: built.name,
+                        help: built.help,
+                        reaches: Vec::new(),
+                        scoped: Vec::new(),
+                    });
+                    rows.last_mut().expect("just pushed")
+                }
+            };
+            row.reaches.push(reached);
+            if scoped {
+                row.scoped.push(scope);
+            }
+        }
+    }
+    rows
+}
+
+/// Bind one key to a name: the key replaces the keys of every row it reaches. A key that
 /// cannot be written in the file, or would clash, is a usage error naming why;
 /// nothing is written then.
 pub fn bind_key(store: &Store, row: &KeyRow, key: Key) -> Result<Changed> {

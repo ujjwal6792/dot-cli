@@ -170,7 +170,7 @@ fn dialogs() -> Vec<(&'static str, &'static str, Vec<KeyCode>)> {
         (
             KEY_CAPTURE,
             "New key for track",
-            settings_keys("files: track", &[]),
+            settings_keys("keys.track", &[]),
         ),
     ]
 }

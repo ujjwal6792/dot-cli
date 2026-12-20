@@ -83,13 +83,13 @@ fn the_settings_screen_lists_a_preference_a_repository_setting_and_a_key_with_it
     );
     tui.press_key(KeyCode::Esc);
     tui.press('/');
-    tui.typed("files: track");
+    tui.typed("keys.track");
     let screen = tui.screen();
     assert!(
-        screen.contains("Keys") && screen.contains("Files: track  ") && screen.contains("Space"),
+        screen.contains("Keys") && screen.contains("track  ") && screen.contains("Space"),
         "{screen}"
     );
-    assert!(screen.contains("Default: Space"), "{screen}");
+    assert!(screen.contains("Files (Space)"), "{screen}");
 }
 
 #[test]
@@ -232,9 +232,9 @@ fn a_repository_wide_setting_confirmed_is_applied_at_once_and_z_undoes_it() {
     );
 }
 
-/// Select "Files: track" and press `key` in the capture dialog.
+/// Select "track" and press `key` in the capture dialog.
 fn remap_track(tui: &mut Tui, key: char) {
-    tui.open_settings_at("files: track");
+    tui.open_settings_at("keys.track");
     tui.press_key(KeyCode::Enter);
     assert_eq!(tui.app.scope(), Scope::KeyCapture);
     tui.press(key);
@@ -243,20 +243,22 @@ fn remap_track(tui: &mut Tui, key: char) {
 #[test]
 fn a_remapped_key_works_the_old_key_does_not_and_the_footer_shows_it() {
     let mut tui = open(env());
-    remap_track(&mut tui, 'n');
+    remap_track(&mut tui, 'N');
     assert_eq!(
         fs::read_to_string(prefs_path(&tui.t)).unwrap(),
-        "[keys.files]\ntrack = \"n\"\n"
+        "[keys]\ntrack = \"N\"\n"
     );
     tui.press_key(KeyCode::Esc);
-    tui.pick(".zshrc");
+    // The flat name moved the global `t` too: N opens the file browser.
+    tui.press('N');
+    tui.select(".zshrc");
     let footer = tui.rows().last().unwrap().clone();
-    assert!(footer.contains("n track"), "{footer}");
+    assert!(footer.contains("N track"), "{footer}");
     let source = tui.t.dirs().repo().join("home/dot_zshrc");
     tui.press(' ');
     assert!(!source.exists(), "Space no longer tracks");
-    tui.press('n');
-    assert!(source.exists(), "n tracks the file now");
+    tui.press('N');
+    assert!(source.exists(), "N tracks the file now");
 }
 
 #[test]
@@ -275,13 +277,13 @@ fn a_colliding_key_is_refused_naming_its_holder_and_nothing_is_written() {
 #[test]
 fn reset_returns_a_remapped_key_to_its_default() {
     let mut tui = open(env());
-    remap_track(&mut tui, 'n');
+    remap_track(&mut tui, 'N');
     tui.press('-');
     assert!(
         tui.app
             .message
             .as_deref()
-            .is_some_and(|m| m.contains("is back to Space")),
+            .is_some_and(|m| m.contains("is back to its built-in keys")),
         "{:?}",
         tui.app.message
     );
@@ -297,7 +299,7 @@ fn reset_returns_a_remapped_key_to_its_default() {
 #[test]
 fn the_capture_dialog_says_escape_cannot_be_bound() {
     let mut tui = open(env());
-    tui.open_settings_at("files: track");
+    tui.open_settings_at("keys.track");
     tui.press_key(KeyCode::Enter);
     let screen = tui.screen();
     assert!(
@@ -544,12 +546,36 @@ impl Tui {
 }
 
 #[test]
-fn a_key_row_says_what_else_its_flat_name_reaches() {
+fn editing_a_shared_name_writes_the_flat_entry_and_every_row_it_reaches_changes() {
     let mut tui = open(env());
-    tui.open_settings_at("files: track");
+    remap_track(&mut tui, 'N');
+    assert_eq!(
+        fs::read_to_string(prefs_path(&tui.t)).unwrap(),
+        "[keys]\ntrack = \"N\"\n"
+    );
+    let mut rows = 0;
+    for s in Scope::ALL {
+        for a in tui.app.keymap.table(s).iter().filter(|a| a.name == "track") {
+            assert_eq!(
+                a.keys.iter().map(|k| k.label()).collect::<Vec<_>>(),
+                ["N"],
+                "{s:?}"
+            );
+            rows += 1;
+        }
+    }
+    assert!(rows > 1, "track is a shared name");
+}
+
+#[test]
+fn a_hand_written_scoped_entry_is_read_and_its_row_says_it_still_wins() {
+    let t = env();
+    write_prefs(&t, "[keys.files]\ntrack = \"f5\"\n");
+    let mut tui = open(t);
+    tui.open_settings_at("keys.track");
     let screen = tui.screen();
     assert!(
-        screen.contains("[keys] track also reaches ") && screen.contains("more: All panels (t)"),
+        screen.contains("Files (F(5))") && screen.contains("[keys.files] track still wins"),
         "{screen}"
     );
 }

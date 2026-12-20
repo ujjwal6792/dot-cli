@@ -3045,8 +3045,7 @@ mod tests {
                 None
             }
             Scope::KeyCapture => layer(crate::tui::layer::setting::KeyCapture {
-                scope: Scope::Files,
-                index: 0,
+                name: "track",
                 error: None,
             }),
             Scope::OnboardMenu
