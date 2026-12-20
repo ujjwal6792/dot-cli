@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use super::{ActionReq, App, Load};
 use crate::tui::actions::{Act, Scope};
 use crate::tui::jobs::{KEY_STAGING, Payload};
-use crate::tui::layer::{Cx, Kind, Layer, Look, Step};
+use crate::tui::layer::{Driver, Kind, Layer};
 use crate::tui::ui::pal;
 use crate::tui::{list, ui};
 
@@ -54,12 +54,9 @@ impl Layer for StagingScreen {
         }
     }
 
-    /// The app acts for a screen: see `App::act`.
-    fn act(&mut self, _: Act, _: &mut Cx) -> Step {
-        Step::Pass
+    fn driver(&self) -> Option<Driver> {
+        Some(App::staging_act)
     }
-
-    fn draw(&self, _: &mut Frame, _: Rect, _: &Look) {}
 
     fn draw_on(&self, f: &mut Frame, area: Rect, app: &App) {
         draw_staging(f, app, ui::layout(app, area).body);

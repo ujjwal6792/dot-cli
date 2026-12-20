@@ -14,7 +14,7 @@ use crate::changes::{Place, State};
 use crate::conflicts::Pick;
 use crate::tui::actions::{Act, Scope};
 use crate::tui::jobs::{KEY_CONFLICT, Payload, ShownHunk};
-use crate::tui::layer::{Cx, Kind, Layer, Look, Step};
+use crate::tui::layer::{Driver, Kind, Layer};
 use crate::tui::ui::pal;
 use crate::tui::{list, ui};
 
@@ -45,12 +45,9 @@ impl Layer for ConflictScreen {
         }
     }
 
-    /// The app acts for a screen: see `App::act`.
-    fn act(&mut self, _: Act, _: &mut Cx) -> Step {
-        Step::Pass
+    fn driver(&self) -> Option<Driver> {
+        Some(App::conflict_act)
     }
-
-    fn draw(&self, _: &mut Frame, _: Rect, _: &Look) {}
 
     fn draw_on(&self, f: &mut Frame, area: Rect, app: &App) {
         draw_conflict(f, app, ui::layout(app, area).body);

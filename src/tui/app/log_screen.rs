@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use super::{App, Load};
 use crate::tui::actions::{Act, Scope};
 use crate::tui::jobs::{KEY_LOG, Payload};
-use crate::tui::layer::{Cx, Kind, Layer, Look, Step};
+use crate::tui::layer::{Driver, Kind, Layer};
 use crate::tui::ui;
 use crate::tui::ui::{Areas, draw_scrolled, pal};
 
@@ -37,12 +37,9 @@ impl Layer for LogScreen {
         Scope::Log
     }
 
-    /// The app acts for a screen: see `App::act`.
-    fn act(&mut self, _: Act, _: &mut Cx) -> Step {
-        Step::Pass
+    fn driver(&self) -> Option<Driver> {
+        Some(App::log_act)
     }
-
-    fn draw(&self, _: &mut Frame, _: Rect, _: &Look) {}
 
     fn draw_on(&self, f: &mut Frame, area: Rect, app: &App) {
         draw_log(f, app, &ui::layout(app, area));

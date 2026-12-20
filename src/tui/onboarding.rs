@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -18,8 +17,9 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::actions::{self, Act, Scope};
 use super::app::{App, Panel};
-use super::input::{Edited, TextInput};
+use super::input::TextInput;
 use super::jobs::{Jobs, KEY_ONBOARD, Payload};
+use super::layer::{Driver, Kind, Layer};
 use super::ui::pal;
 use crate::hide::HideRules;
 use crate::import::ImportPlan;
@@ -455,18 +455,6 @@ impl Onboarding {
     // ---- keys ------------------------------------------------------------------
 
     /// Edit the question's answer, if the screen asks one. False when not.
-    pub(super) fn edit(&mut self, f: impl FnOnce(&mut TextInput) -> Edited) -> bool {
-        let text = match &mut self.screen {
-            Screen::Input(i) => &mut i.text,
-            Screen::Code { text, .. } => text,
-            _ => return false,
-        };
-        if f(text).text() {
-            self.error = None;
-        }
-        true
-    }
-
     pub(super) fn act(&mut self, act: Act, store: &Arc<Store>, jobs: &mut Jobs) -> bool {
         self.error = None;
         let scope = self.scope();
@@ -482,7 +470,9 @@ impl Onboarding {
             (Scope::OnboardMenu | Scope::OnboardDoneFirst, Act::Quit) => self.quit = true,
             (Scope::OnboardInput | Scope::OnboardGh, Act::Submit) => self.submit(store, jobs),
             (Scope::OnboardInput | Scope::OnboardGh, Act::DeleteChar) => {
-                self.edit(TextInput::delete_back);
+                if let Some(text) = Layer::input(self) {
+                    text.delete_back();
+                }
             }
             (Scope::OnboardGh, Act::Edit) => {
                 self.screen = input(Field::Url, self.answers.url.clone());
@@ -1273,57 +1263,93 @@ impl App {
     /// Without a repository the onboarding screen replaces the panels.
     pub fn open_onboarding_if_needed(&mut self) {
         if !self.store.is_initialised() {
-            self.onboarding = Some(Box::new(Onboarding::menu()));
+            self.open(Onboarding::menu());
         }
     }
 
-    pub(super) fn onboarding_key(&mut self, key: KeyEvent) {
-        let Some(o) = self.onboarding.as_mut() else {
-            return;
-        };
-        match self.keymap.resolve(o.scope(), &key) {
-            Some((scope, act)) => {
-                self.onboarding_act(scope, act);
-            }
-            None => {
-                o.edit(|i| i.key(&key));
-            }
-        }
-    }
-
-    pub(super) fn onboarding_act(&mut self, _scope: Scope, act: Act) -> bool {
-        let Some(mut o) = self.onboarding.take() else {
+    fn onboarding_act(&mut self, act: Act) -> bool {
+        let store = Arc::clone(&self.store);
+        let Some(o) = self.layers.find_mut::<Onboarding>() else {
             return false;
         };
-        let store = Arc::clone(&self.store);
         let handled = o.act(act, &store, &mut self.jobs);
-        self.settle_onboarding(o);
+        self.settle_onboarding();
         handled
     }
 
     pub(super) fn onboarding_reply(&mut self, reply: Reply) {
-        let Some(mut o) = self.onboarding.take() else {
+        let store = Arc::clone(&self.store);
+        let Some(o) = self.layers.find_mut::<Onboarding>() else {
             return;
         };
-        let store = Arc::clone(&self.store);
         o.reply(reply, &store, &mut self.jobs);
-        self.settle_onboarding(o);
+        self.settle_onboarding();
     }
 
     /// Keep the onboarding screen, or leave it for the panels.
-    fn settle_onboarding(&mut self, o: Box<Onboarding>) {
+    fn settle_onboarding(&mut self) {
+        let Some(o) = self.layers.find::<Onboarding>() else {
+            return;
+        };
         if o.quit {
             self.quit = true;
         }
         if !o.finished {
-            self.onboarding = Some(o);
             return;
         }
+        self.layers.close::<Onboarding>();
         if let Ok(rules) = HideRules::for_store(&self.store) {
             self.rules = Arc::new(rules);
         }
         self.focus = Panel::Changes;
         self.start();
+    }
+}
+
+impl std::fmt::Debug for Onboarding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Onboarding")
+            .field("scope", &self.scope())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Layer for Onboarding {
+    fn kind(&self) -> Kind {
+        Kind::Screen
+    }
+
+    fn whole(&self) -> bool {
+        true
+    }
+
+    fn scope(&self) -> Scope {
+        Onboarding::scope(self)
+    }
+
+    fn driver(&self) -> Option<Driver> {
+        Some(App::onboarding_act)
+    }
+
+    fn draw_on(&self, f: &mut Frame, _area: Rect, app: &App) {
+        draw(f, self, &app.keymap);
+    }
+
+    fn state(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn input(&mut self) -> Option<&mut TextInput> {
+        match &mut self.screen {
+            Screen::Input(i) => Some(&mut i.text),
+            Screen::Code { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// A refusal no longer applies once the text changes.
+    fn edited(&mut self) {
+        self.error = None;
     }
 }
 

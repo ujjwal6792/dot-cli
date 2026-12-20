@@ -13,7 +13,7 @@ use super::{ActionReq, App, PickFor, Picker, Secret};
 use crate::tui::actions::{Act, Scope};
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_VALUES, Payload, ValuesView};
-use crate::tui::layer::{Cx, Kind, Layer, Look, Step};
+use crate::tui::layer::{Driver, Kind, Layer};
 use crate::tui::ui::pal;
 use crate::tui::{list, ui};
 
@@ -84,12 +84,13 @@ impl Layer for ValuesScreen {
         }
     }
 
-    /// The app acts for a screen: see `App::act`.
-    fn act(&mut self, _: Act, _: &mut Cx) -> Step {
-        Step::Pass
+    fn driver(&self) -> Option<Driver> {
+        Some(if self.input.is_some() {
+            App::value_input_act
+        } else {
+            App::values_act
+        })
     }
-
-    fn draw(&self, _: &mut Frame, _: Rect, _: &Look) {}
 
     fn draw_on(&self, f: &mut Frame, area: Rect, app: &App) {
         draw_values(f, app, ui::layout(app, area).body);

@@ -10,12 +10,14 @@ use crossterm::event::{
 };
 
 mod conflict_screen;
+mod filter;
 mod log_screen;
 mod settings_screen;
 mod staging_screen;
 mod values_screen;
 
 pub use conflict_screen::ConflictScreen;
+pub use filter::Filter;
 pub use log_screen::LogScreen;
 pub(crate) use log_screen::log_view;
 pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
@@ -428,8 +430,6 @@ pub struct App {
     /// The width the current diff was asked for, and whether one was asked.
     diff_width: u16,
     diff_asked: bool,
-    /// Typing a `/` filter in the focused panel (Files or Changes).
-    pub filtering: bool,
     /// The `/` filter of the Changes panel (Files keeps its own).
     pub changes_filter: TextInput,
     commit_limit: usize,
@@ -461,8 +461,6 @@ pub struct App {
     pub range_anchor: Option<usize>,
     /// One-line feedback shown in the footer until the next key press.
     pub message: Option<String>,
-    /// The onboarding screen, shown instead of the panels while there is no repository.
-    pub onboarding: Option<Box<super::onboarding::Onboarding>>,
     /// Paths in the current folder that a toggle refused in this session; `a`
     /// does not wait for them. Cleared whenever the listing reloads.
     refused_paths: Arc<Mutex<BTreeSet<std::path::PathBuf>>>,
@@ -522,7 +520,6 @@ impl App {
             main_scroll: 0,
             diff_width: 0,
             diff_asked: false,
-            filtering: false,
             changes_filter: TextInput::new(""),
             commit_limit: 50,
             commit_path: None,
@@ -547,7 +544,6 @@ impl App {
             pending_selected: 0,
             range_anchor: None,
             message: None,
-            onboarding: None,
             changes_selected: 0,
             closed: BTreeSet::new(),
             select_on_status: None,
@@ -696,7 +692,7 @@ impl App {
 
     /// Kick off the initial loads. Returns immediately.
     pub fn start(&mut self) {
-        if self.onboarding.is_some() {
+        if self.onboarding() {
             return;
         }
         self.refresh_status();
@@ -932,14 +928,14 @@ impl App {
                 MouseEventKind::ScrollUp => self.scroll_main(-3),
                 _ => {}
             },
-            Event::Input(TermEvent::FocusGained) if self.onboarding.is_none() => {
+            Event::Input(TermEvent::FocusGained) if !self.onboarding() => {
                 self.refresh_status();
                 self.refresh_tracking();
             }
             Event::Input(_) => {}
             Event::Job(done) => self.handle_job(done),
             Event::Redraw => {}
-            Event::Tick if self.onboarding.is_some() => {}
+            Event::Tick if self.onboarding() => {}
             Event::Tick => {
                 self.reload_prefs();
                 let every = self.prefs.fetch_interval_minutes() * 60;
@@ -1537,9 +1533,6 @@ impl App {
     /// Edit the text input keys go to, if one is open; what depends on its
     /// text follows. False when no input is open.
     fn edit_input(&mut self, f: impl FnOnce(&mut TextInput) -> Edited) -> bool {
-        if let Some(o) = self.onboarding.as_mut() {
-            return o.edit(f);
-        }
         let Some((input, then)) = self.input_mut() else {
             return false;
         };
@@ -1552,18 +1545,15 @@ impl App {
     /// The text input of the top layer, and what follows a change to it.
     fn input_mut(&mut self) -> Option<(&mut TextInput, AfterEdit)> {
         let scope = self.scope();
-        if !scope.is_text_input() {
-            return None;
+        if let Some(input) = self.layers.top_mut().and_then(|l| l.input()) {
+            return Some((input, AfterEdit::Layer));
         }
         let files = self.focus == Panel::Files;
-        Some(
-            match (scope, self.layers.top_mut().and_then(|l| l.input())) {
-                (_, Some(input)) => (input, AfterEdit::Layer),
-                (Scope::Filter, _) if files => (&mut self.files.filter, AfterEdit::Filter),
-                (Scope::Filter, _) => (&mut self.changes_filter, AfterEdit::Filter),
-                _ => return None,
-            },
-        )
+        Some(match scope {
+            Scope::Filter if files => (&mut self.files.filter, AfterEdit::Filter),
+            Scope::Filter => (&mut self.changes_filter, AfterEdit::Filter),
+            _ => return None,
+        })
     }
 
     fn edited(&mut self, then: AfterEdit) {
@@ -1575,52 +1565,6 @@ impl App {
             }
             AfterEdit::Filter => self.refilter(),
         }
-    }
-
-    /// Clear the focused panel's `/` filter.
-    fn clear_filter(&mut self) {
-        match self.focus {
-            Panel::Files => self.files.filter.clear(),
-            _ => self.changes_filter.clear(),
-        }
-        self.refilter();
-    }
-
-    /// The focused panel's list after its filter changed; the selection goes
-    /// back to the first row.
-    fn refilter(&mut self) {
-        if self.focus == Panel::Files {
-            self.files.refilter();
-            self.range_anchor = None;
-            self.request_preview();
-        } else {
-            self.changes_selected = 0;
-            self.request_diff();
-        }
-    }
-
-    /// `/`: start typing a filter (Files and Changes only).
-    fn start_filter(&mut self) {
-        if matches!(self.focus, Panel::Files | Panel::Changes) {
-            self.filtering = true;
-        }
-    }
-
-    /// Typing in the `/` filter: Enter keeps it, Esc clears it, arrows move.
-    fn filter_act(&mut self, act: Act) -> bool {
-        match act {
-            Act::Submit => self.filtering = false,
-            Act::Cancel => {
-                self.filtering = false;
-                self.clear_filter();
-            }
-            Act::Down | Act::Up => {
-                let scope = self.base_scope();
-                self.act(scope, act);
-            }
-            _ => return false,
-        }
-        true
     }
 
     pub fn machine_count(&self) -> usize {
@@ -2045,9 +1989,6 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit = true;
         }
-        if self.onboarding.is_some() {
-            return self.onboarding_key(key);
-        }
         match self.keymap.resolve(self.scope(), &key) {
             Some((scope, act)) => {
                 self.act(scope, act);
@@ -2062,29 +2003,16 @@ impl App {
     /// The action table that takes keys now: the open dialog, the menu, help,
     /// a full screen, or the focused panel (per tab).
     pub fn scope(&self) -> Scope {
-        if let Some(o) = &self.onboarding {
-            return o.scope();
+        match self.layers.top() {
+            Some(l) => l.scope(),
+            None => self.base_scope(),
         }
-        if let Some(l) = self.layers.top() {
-            return l.scope();
-        }
-        if self.filtering {
-            return Scope::Filter;
-        }
-        self.base_scope()
     }
 
     /// The state of the layer keys go to, when it is a `T`: with [`App::scope`],
     /// how tests read the top layer.
     pub fn top<T: std::any::Any>(&self) -> Option<&T> {
-        let top: &dyn std::any::Any = if let Some(o) = &self.onboarding {
-            &**o
-        } else if let Some(l) = self.layers.top() {
-            l.state()
-        } else {
-            return None;
-        };
-        top.downcast_ref()
+        self.layers.top()?.state().downcast_ref()
     }
 
     /// The scope under help and the menu: a full screen or the focused panel.
@@ -2124,8 +2052,19 @@ impl App {
         if act == Act::DeleteChar && scope.is_text_input() && !scope.is_onboarding() {
             return self.edit_input(TextInput::delete_back);
         }
-        let done = match scope {
-            Scope::Global | Scope::Status => false,
+        let done = match self.layers.top().map(|l| l.driver()) {
+            _ if scope == Scope::Global => false,
+            Some(Some(drive)) => drive(self, act),
+            Some(None) => self.layer_act(act),
+            None => self.panel_act(scope, act),
+        };
+        done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
+            && self.global_act(act))
+    }
+
+    /// The focused panel acts: no layer is open.
+    fn panel_act(&mut self, scope: Scope, act: Act) -> bool {
+        match scope {
             Scope::Files => self.files_act(act),
             Scope::ChangesLocal
             | Scope::ChangesDir
@@ -2138,28 +2077,8 @@ impl App {
             Scope::Branches | Scope::Remotes | Scope::Stash => self.git_list_act(act),
             Scope::Machines => self.machines_act(act),
             Scope::Pending => self.pending_act(act),
-            Scope::Settings => self.settings_act(act),
-            Scope::SettingsFilter => self.settings_filter_act(act),
-            Scope::Values => self.values_act(act),
-            Scope::ValueInput => self.value_input_act(act),
-            Scope::Conflict | Scope::ConflictConfirm => self.conflict_act(act),
-            Scope::Staging | Scope::Unstaging => self.staging_act(act),
-            Scope::Filter => self.filter_act(act),
-            Scope::Log => self.log_act(act),
-            Scope::OnboardMenu
-            | Scope::OnboardInput
-            | Scope::OnboardGh
-            | Scope::OnboardAsk
-            | Scope::OnboardConfirm
-            | Scope::OnboardPick
-            | Scope::OnboardDone
-            | Scope::OnboardDoneFirst
-            | Scope::OnboardRetry
-            | Scope::OnboardWorking => self.onboarding_act(scope, act),
-            _ => self.layer_act(act),
-        };
-        done || ((scope == Scope::Global || scope.is_panel() || scope.is_screen())
-            && self.global_act(act))
+            _ => false,
+        }
     }
 
     fn global_act(&mut self, act: Act) -> bool {
@@ -2260,6 +2179,18 @@ impl App {
             }
         }
         true
+    }
+
+    /// The onboarding screen is open: there is no repository yet.
+    pub fn onboarding(&self) -> bool {
+        self.layers
+            .find::<super::onboarding::Onboarding>()
+            .is_some()
+    }
+
+    /// The `/` filter of the focused panel takes keys.
+    pub fn filtering(&self) -> bool {
+        self.layers.top_as::<Filter>().is_some()
     }
 
     /// What dialogs and overlays read of the app while they draw.
@@ -3975,8 +3906,7 @@ mod tests {
             }
             Scope::Filter => {
                 a.focus = Panel::Files;
-                a.filtering = true;
-                None
+                layer(Filter)
             }
             Scope::Review => layer(Review::new(Vec::new(), BTreeMap::new())),
             Scope::Result => layer(Results(Vec::new())),
@@ -4117,7 +4047,7 @@ mod tests {
             | Scope::OnboardDoneFirst
             | Scope::OnboardRetry
             | Scope::OnboardWorking => {
-                a.onboarding = Some(Box::new(crate::tui::onboarding::Onboarding::sample(scope)));
+                a.open(crate::tui::onboarding::Onboarding::sample(scope));
                 None
             }
         };

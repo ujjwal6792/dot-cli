@@ -77,6 +77,9 @@ pub struct Look<'a> {
     pub under: Scope,
 }
 
+/// How the app acts on a key for a layer with a [`Layer::driver`].
+pub type Driver = fn(&mut App, Act) -> bool;
+
 pub trait Layer: Any + Debug + Send {
     fn kind(&self) -> Kind {
         Kind::Dialog
@@ -85,10 +88,25 @@ pub trait Layer: Any + Debug + Send {
     /// The action table keys are looked up in while this layer is on top.
     fn scope(&self) -> Scope;
 
-    fn act(&mut self, act: Act, cx: &mut Cx) -> Step;
+    /// What `act` does here; a layer with a [`Layer::driver`] passes.
+    fn act(&mut self, _act: Act, _cx: &mut Cx) -> Step {
+        Step::Pass
+    }
+
+    /// The keys of a layer that acts on more of the app than [`Cx`] holds:
+    /// a full screen, onboarding or the panel filter. `None` sends them to
+    /// [`Layer::act`].
+    fn driver(&self) -> Option<Driver> {
+        None
+    }
+
+    /// Covers the whole terminal: no banners and no footer.
+    fn whole(&self) -> bool {
+        false
+    }
 
     /// Draw over `area` (the whole terminal); drawing changes nothing.
-    fn draw(&self, f: &mut Frame, area: Rect, look: &Look);
+    fn draw(&self, _f: &mut Frame, _area: Rect, _look: &Look) {}
 
     /// Draw with the whole app to read: a full screen shows more of it than
     /// [`Look`] holds.

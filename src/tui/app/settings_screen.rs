@@ -18,7 +18,7 @@ use crate::tui::actions::{Act, Key, Scope};
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_SETTING_PLAN, KEY_SETTINGS, Payload, SettingsView};
 use crate::tui::layer::setting::{KeyCapture, SettingInput, SettingPick};
-use crate::tui::layer::{Cx, Kind, Layer, Look, Step};
+use crate::tui::layer::{Driver, Kind, Layer};
 use crate::tui::ui::{border, pal};
 use crate::tui::{list, ui};
 use crate::{prefs, settings};
@@ -372,12 +372,13 @@ impl Layer for SettingsScreen {
         }
     }
 
-    /// The app acts for a screen: see `App::act`.
-    fn act(&mut self, _: Act, _: &mut Cx) -> Step {
-        Step::Pass
+    fn driver(&self) -> Option<Driver> {
+        Some(if self.filtering {
+            App::settings_filter_act
+        } else {
+            App::settings_act
+        })
     }
-
-    fn draw(&self, _: &mut Frame, _: Rect, _: &Look) {}
 
     fn draw_on(&self, f: &mut Frame, area: Rect, app: &App) {
         draw_settings(f, app, ui::layout(app, area).body);

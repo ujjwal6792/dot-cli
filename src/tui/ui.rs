@@ -198,7 +198,7 @@ fn banners(app: &App) -> Vec<String> {
 /// out even under a full screen: their sizes hold once it closes.
 pub fn layout(app: &App, area: Rect) -> Areas {
     let mut a = Areas::default();
-    if app.onboarding.is_some() {
+    if app.layers.screen().is_some_and(|s| s.whole()) {
         return a;
     }
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
@@ -265,8 +265,8 @@ pub fn layout(app: &App, area: Rect) -> Areas {
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     PALETTE.set(app.palette);
-    if let Some(o) = &app.onboarding {
-        return super::onboarding::draw(f, o, &app.keymap);
+    if let Some(whole) = app.layers.screen().filter(|s| s.whole()) {
+        return whole.draw_on(f, area, app);
     }
     let a = layout(app, area);
     let banners = banners(app);
@@ -948,7 +948,7 @@ fn draw_changes(f: &mut Frame, app: &App, block: Block<'static>, area: Rect, exp
     }
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let filtering = app.filtering && app.focus == Panel::Changes;
+    let filtering = app.filtering() && app.focus == Panel::Changes;
     let filtered = filtering || !app.changes_filter.is_empty();
     let [head, filter, body] = Layout::vertical([
         Constraint::Length(1),
@@ -1089,7 +1089,7 @@ fn draw_browser(f: &mut Frame, app: &App, a: &Areas) {
 
 /// The browser list's filter line and its rows, inside `area`'s border.
 pub fn files_rows(app: &App, area: Rect) -> (Rect, Rect) {
-    let filtered = (app.filtering && app.focus == Panel::Files) || !app.files.filter.is_empty();
+    let filtered = (app.filtering() && app.focus == Panel::Files) || !app.files.filter.is_empty();
     let [head, body] =
         Layout::vertical([Constraint::Length(u16::from(filtered)), Constraint::Min(1)])
             .areas(inside(area));
@@ -1201,7 +1201,7 @@ fn draw_files(f: &mut Frame, app: &App, block: Block<'static>, area: Rect) {
             }
         })
         .collect();
-    let filtering = app.filtering && app.focus == Panel::Files;
+    let filtering = app.filtering() && app.focus == Panel::Files;
     let inner = block.inner(area);
     f.render_widget(block, area);
     let (head, body) = files_rows(app, area);
