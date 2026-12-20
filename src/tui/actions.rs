@@ -195,6 +195,8 @@ pub enum Act {
     Unlock,
     Lock,
     RemoveValue,
+    Snapshots,
+    RestoreSnapshot,
     // Machines, Status.
     AddMachine,
     RenameMachine,
@@ -286,6 +288,8 @@ pub enum Scope {
     Pending,
     Values,
     ValueInput,
+    Snapshots,
+    SnapshotFiles,
     Conflict,
     ConflictConfirm,
     Staging,
@@ -375,7 +379,7 @@ impl Scope {
         )
     }
 
-    pub const ALL: [Scope; 64] = [
+    pub const ALL: [Scope; 66] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -394,6 +398,8 @@ impl Scope {
         Scope::Pending,
         Scope::Values,
         Scope::ValueInput,
+        Scope::Snapshots,
+        Scope::SnapshotFiles,
         Scope::Conflict,
         Scope::ConflictConfirm,
         Scope::Staging,
@@ -469,6 +475,8 @@ impl Scope {
         matches!(
             self,
             Scope::Values
+                | Scope::Snapshots
+                | Scope::SnapshotFiles
                 | Scope::Settings
                 | Scope::Conflict
                 | Scope::Staging
@@ -525,6 +533,8 @@ impl Scope {
             Scope::Machines => "Machines",
             Scope::Pending => "Pending",
             Scope::Values => "Values",
+            Scope::Snapshots => "Snapshots",
+            Scope::SnapshotFiles => "Snapshot files",
             Scope::ValueInput => "Values · typing a value",
             Scope::Conflict => "Conflict",
             Scope::ConflictConfirm => "Conflict · write",
@@ -782,6 +792,13 @@ const VALUES: Action = a!(
     "Open the Values screen (variables and secrets)",
     M
 );
+const SNAPSHOTS: Action = a!(
+    Act::Snapshots,
+    &[ch('Z')],
+    "snapshots",
+    "Open the snapshots: what was replaced, to put back in HOME",
+    M
+);
 const SCROLL_PAGE_UP: Action = a!(
     Act::PageUp,
     &[code(KeyCode::PageUp)],
@@ -893,6 +910,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     PUSH,
                     UNDO,
                     VALUES,
+                    SNAPSHOTS,
                     a!(
                         Act::Log,
                         &[ch('@')],
@@ -2288,6 +2306,67 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     DELETE_CHAR,
                     LIST_DOWN,
                     LIST_UP,
+                ]
+            }
+        }
+        Scope::Snapshots => {
+            const {
+                &[
+                    a!(
+                        Act::CommitFiles,
+                        &[code(KeyCode::Enter)],
+                        "files",
+                        "List the files of the selected snapshot",
+                        F,
+                    ),
+                    a!(
+                        Act::Unlock,
+                        &[ch('u')],
+                        "unlock",
+                        "Unlock the vault (masked passphrase)",
+                        F,
+                    ),
+                    CLOSE,
+                    DOWN,
+                    UP,
+                    HELP,
+                ]
+            }
+        }
+        Scope::SnapshotFiles => {
+            const {
+                &[
+                    a!(
+                        Act::Check,
+                        &[ch(' ')],
+                        "check",
+                        "Check or uncheck the selected file; none checked means all",
+                        F,
+                    ),
+                    a!(
+                        Act::RestoreSnapshot,
+                        &[ch('r')],
+                        "restore snapshot",
+                        "Put the checked files (all when none) back in HOME (y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::Unlock,
+                        &[ch('u')],
+                        "unlock",
+                        "Unlock the vault (masked passphrase)",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back to the snapshots",
+                        F,
+                    ),
+                    DOWN,
+                    UP,
+                    HELP,
                 ]
             }
         }

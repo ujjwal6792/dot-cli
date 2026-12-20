@@ -19,6 +19,7 @@ mod log_screen;
 pub(super) mod machines_panel;
 pub(super) mod pending_panel;
 mod settings_screen;
+pub(super) mod snapshots_screen;
 mod staging_screen;
 pub(super) mod status_panel;
 mod values_screen;
@@ -29,6 +30,7 @@ pub use flows::Planned;
 pub use log_screen::LogScreen;
 pub(crate) use log_screen::log_view;
 pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
+pub use snapshots_screen::SnapshotsScreen;
 pub use staging_screen::{StagingRow, StagingScreen, staging_rows};
 pub use values_screen::{ValueEdit, ValueInput, ValuesScreen};
 
@@ -202,6 +204,11 @@ pub enum ActionReq {
     },
     Unlock(Secret),
     Lock,
+    OpenSnapshots,
+    RestoreSnapshot {
+        id: String,
+        paths: Vec<String>,
+    },
     /// Plan one pending item for its confirmation (machines, removing a
     /// value, upgrading the templates).
     Plan(Planned),
@@ -1721,6 +1728,7 @@ impl App {
                 self.open(ValuesScreen::default());
                 self.reload_values();
             }
+            Act::Snapshots => self.request_action(ActionReq::OpenSnapshots),
             Act::Settings => self.open_settings(),
             Act::Lazygit => self.open_lazygit(),
             Act::NextMode => self.screen_mode = self.screen_mode.shifted(1),
@@ -2191,7 +2199,10 @@ pub(crate) fn advised(
             "{} in Values unlocks the vault",
             keymap.key_of(Scope::Values, Act::Unlock)
         ),
-        Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
+        Advice::RestoreSnapshot(_) => format!(
+            "{} lists the snapshot that holds what was replaced",
+            keymap.key_of(Scope::Global, Act::Snapshots)
+        ),
         Advice::Merge => format!(
             "{} in Git · Commits merges the remote's commits in",
             keymap.key_of(Scope::Commits, Act::Merge)
@@ -2639,6 +2650,10 @@ impl ActionReq {
                 Acted::Vault(crate::operation::vault::unlock(store, &pass.0)?)
             }
             ActionReq::Lock => Acted::Vault(crate::operation::vault::lock(store)?),
+            ActionReq::OpenSnapshots => snapshots_screen::load(store)?,
+            ActionReq::RestoreSnapshot { id, paths } => {
+                snapshots_screen::restore(store, &id, &paths)?
+            }
             ActionReq::Plan(p) => flows::plan_item(store, p)?,
             ActionReq::ApplyItem(item) => Acted::Items(crate::operation::items::run(
                 store,
@@ -3053,6 +3068,30 @@ mod tests {
                 crate::tui::layer::ask::AskFor::AddMachine,
                 crate::tui::input::Mask::None,
             )),
+            Scope::Snapshots | Scope::SnapshotFiles => {
+                a.open(snapshots_screen::SnapshotsScreen {
+                    rows: vec![snapshots_screen::SnapshotRow {
+                        snap: crate::snapshot::Snapshot {
+                            id: "s1".into(),
+                            created: String::new(),
+                            created_unix: 0,
+                            reason: "discard".into(),
+                            actor: "human".into(),
+                            files: Vec::new(),
+                        },
+                        plan: vec![crate::snapshot::RestorePlan {
+                            path: ".a".into(),
+                            kind: "file".into(),
+                            replaces: true,
+                        }],
+                    }],
+                    selected: 0,
+                    in_files: scope == Scope::SnapshotFiles,
+                    file_selected: 0,
+                    checked: Default::default(),
+                });
+                None
+            }
             Scope::Sync => layer(SyncAsk(plan(false))),
             Scope::SyncLocked => layer(SyncAsk(plan(true))),
             Scope::SyncUnlock => layer(crate::tui::layer::sync::SyncUnlock {

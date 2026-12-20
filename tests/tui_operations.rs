@@ -241,3 +241,57 @@ fn u_on_status_upgrades_the_templates_and_says_so_when_they_are_current() {
     assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::GitConfirm);
     let _ = KeyCode::Esc;
 }
+
+#[test]
+fn restoring_a_snapshot_file_ends_as_snapshot_restore_does_and_enter_writes_nothing() {
+    let make = || {
+        let t = alpha();
+        for f in [".a", ".b"] {
+            fs::write(t.home.join(f), "one\n").unwrap();
+        }
+        t.dw_ok(&["track", ".a", ".b", "--apply"]);
+        t.dw_ok(&["commit", "-m", "tracked"]);
+        for f in [".a", ".b"] {
+            fs::write(t.home.join(f), "my edit\n").unwrap();
+        }
+        t.dw_ok(&["discard", ".a", ".b", "--yes"]);
+        t
+    };
+    let (t, cli) = (make(), make());
+    let read = |t: &TestEnv, f: &str| fs::read_to_string(t.home.join(f)).unwrap();
+    assert_eq!(read(&t, ".a"), "one\n");
+    let mut tui = Tui::start(t);
+    tui.press('Z');
+    let s = tui.screen();
+    assert!(
+        s.contains("discard") && s.contains("~/.a") && s.contains("~/.b"),
+        "{s}"
+    );
+    tui.enter();
+    let s = tui.screen();
+    assert!(s.contains("[ ] ~/.b") && s.contains("replaces"), "{s}");
+    assert_eq!(read(&tui.t, ".b"), "one\n", "Enter must not write HOME");
+    tui.press(' ');
+    tui.press('r');
+    let s = tui.screen();
+    assert!(
+        s.contains("Restore 1 file(s)") && s.contains("~/.b (replaces)"),
+        "{s}"
+    );
+    confirm(&mut tui);
+    let id = cli.dw_json(&["snapshot", "list"])[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    cli.dw_ok(&["snapshot", "restore", &id, ".b"]);
+    for f in [".a", ".b"] {
+        assert_eq!(read(&tui.t, f), read(&cli, f), "{f}");
+    }
+    assert_eq!(read(&tui.t, ".b"), "my edit\n");
+    assert_eq!(read(&tui.t, ".a"), "one\n");
+    assert!(
+        tui.said().contains("what was there before is in snapshot"),
+        "{}",
+        tui.said()
+    );
+}
