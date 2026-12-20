@@ -920,20 +920,27 @@ fn sync() {
     use dotwarden::sync::Opts;
     // The push needs a human: it runs when a human agreed to the plan, and
     // waits otherwise while the rest runs. Only an agreed plan goes stale;
-    // anyone else's runs as it was made, and here finds nothing left to stage.
+    // anyone else's runs on things as they are now: it commits the edit made
+    // after the plan too, and its push waits.
     let table = [
         (Agreed, Ready, ("ran", 0)),
         (NotAgreed, Ready, ("pending", 3)),
         (Agent, Ready, ("pending", 3)),
         (Agreed, Stale, ("stale", 7)),
-        (NotAgreed, Stale, ("ran", 0)),
-        (Agent, Stale, ("ran", 0)),
+        (NotAgreed, Stale, ("pending", 3)),
+        (Agent, Stale, ("pending", 3)),
         (Agreed, Nothing, ("ran", 0)),
         (NotAgreed, Nothing, ("ran", 0)),
         (Agent, Nothing, ("ran", 0)),
     ];
     check(&table, |who, state| {
         let (t, url) = with_origin();
+        if matches!(state, Stale) {
+            write(&t, ".b", "one\n");
+            t.dw_ok(&["track", ".b", "--apply"]);
+            t.dw_ok(&["commit", "-m", "b"]);
+            repo_git(&t, &["push", "--quiet", "origin", "main"]);
+        }
         if !matches!(state, Nothing) {
             write(&t, ".a", "two\n");
         }
@@ -942,9 +949,10 @@ fn sync() {
         let What::Ran(Planned::Plan(p)) = plan(&store, &opts, who.agreed()).unwrap().what else {
             panic!("a plan")
         };
+        let head_before = head(&t);
         if matches!(state, Stale) {
-            // The edit the plan stages is gone.
-            write(&t, ".a", "one\n");
+            // An edit the plan does not show.
+            write(&t, ".b", "two\n");
         }
         let remote = || {
             t.git(
@@ -960,6 +968,14 @@ fn sync() {
             got.0 == "ran" && matches!(state, Ready),
             "{who:?} {state:?} {got:?}"
         );
+        if matches!(state, Stale) {
+            let committed = repo_git(&t, &["show", "--name-only", "--format=", "HEAD"]);
+            if got.0 == "stale" {
+                assert_eq!(head(&t), head_before, "nothing ran");
+            } else {
+                assert!(committed.contains("dot_b"), "{committed}");
+            }
+        }
         assert_eq!(
             pending(&t),
             if got.0 == "pending" {

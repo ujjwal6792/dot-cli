@@ -87,6 +87,8 @@ pub fn run(
     interactive: bool,
 ) -> Result<Outcome<Done>> {
     let push = push_mode(store, agreed);
+    // The check and the run hold one lock, so nothing changes between them.
+    let lock = store.lock()?;
     // Only a plan someone was asked about can go stale.
     if agreed
         && plan.question().is_some()
@@ -98,7 +100,7 @@ pub fn run(
             touched: Touched::NONE,
         });
     }
-    let done = crate::sync::run(store, opts, plan, push, interactive);
+    let done = crate::sync::run(store, &lock, opts, plan, push, interactive);
     let mut advice = Vec::new();
     if let Some(id) = done.pending_push_id {
         advice.push(Advice::Approve(vec![id]));

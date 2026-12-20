@@ -14,6 +14,7 @@ use crate::error::{DwError, Kind};
 use crate::exec::{self, CancelToken};
 use crate::fsutil;
 use crate::kinds;
+use crate::lock::Lock;
 use crate::pending::{Item, Request};
 use crate::plan::Ctx;
 use crate::store::Store;
@@ -1254,14 +1255,19 @@ pub fn forget_added(store: &Store, lock: &crate::lock::Lock, name: &str, url: &s
 
 /// Take the lock and [`drop_satisfied`] for finished pushes; the lines say what was removed.
 pub fn forget_satisfied(store: &Store, pushed: &[Pushed]) -> Vec<String> {
+    match store.lock() {
+        Ok(lock) => forget_satisfied_locked(store, &lock, pushed),
+        Err(e) => vec![format!("could not remove satisfied pending pushes: {e:#}")],
+    }
+}
+
+/// [`forget_satisfied`] under a `lock` the caller holds.
+pub fn forget_satisfied_locked(store: &Store, lock: &Lock, pushed: &[Pushed]) -> Vec<String> {
     let Some(first) = pushed.first() else {
         return Vec::new();
     };
     let remotes: Vec<String> = pushed.iter().map(|p| p.remote.clone()).collect();
-    let dropped = store
-        .lock()
-        .and_then(|lock| drop_satisfied(store, &lock, &first.branch, &remotes, &[]));
-    match dropped {
+    match drop_satisfied(store, lock, &first.branch, &remotes, &[]) {
         Ok(items) => items.iter().map(satisfied_line).collect(),
         Err(e) => vec![format!("could not remove satisfied pending pushes: {e:#}")],
     }

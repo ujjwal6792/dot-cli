@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::changes::{self, Change, ChangeKind, Place, State};
 use crate::error::{self, DwError, Kind};
+use crate::lock::Lock;
 use crate::remote::{self, PullMode};
 use crate::store::Store;
 
@@ -606,7 +607,14 @@ pub fn changed_since(
     Ok((now.lines() != shown.lines()).then_some(now))
 }
 
-pub fn run(store: &Store, opts: &Opts, plan: &Plan, push: PushMode, interactive: bool) -> Done {
+pub fn run(
+    store: &Store,
+    lock: &Lock,
+    opts: &Opts,
+    plan: &Plan,
+    push: PushMode,
+    interactive: bool,
+) -> Done {
     let mut done = Done::default();
     if let Some(stop) = &plan.stop
         && plan.apply.is_empty()
@@ -614,7 +622,7 @@ pub fn run(store: &Store, opts: &Opts, plan: &Plan, push: PushMode, interactive:
         done.stop = Some(stop.clone());
         return done;
     }
-    if let Err(e) = steps(store, opts, plan, push, interactive, &mut done) {
+    if let Err(e) = steps(store, lock, opts, plan, push, interactive, &mut done) {
         done.stop = Some(Stop::from_error(&e));
     }
     done
@@ -622,6 +630,7 @@ pub fn run(store: &Store, opts: &Opts, plan: &Plan, push: PushMode, interactive:
 
 fn steps(
     store: &Store,
+    lock: &Lock,
     opts: &Opts,
     plan: &Plan,
     push: PushMode,
@@ -629,7 +638,7 @@ fn steps(
     done: &mut Done,
 ) -> Result<()> {
     // 2. Apply Incoming files without a Local edit.
-    let a = changes::apply_incoming(store, None, false)?;
+    let a = changes::apply_incoming_held(store, None, false, Some(lock))?;
     done.applied = a
         .applied
         .iter()
@@ -657,7 +666,7 @@ fn steps(
         return Err(stop);
     }
     // 3. Stage every Local and New file that can be.
-    match changes::stage(store, None, false) {
+    match changes::stage_held(store, None, false, Some(lock)) {
         Ok(d) => {
             done.staged = d.paths;
             done.skipped = d
@@ -688,7 +697,7 @@ fn steps(
         } else {
             (opts.messages.clone(), None)
         };
-        let c = changes::commit(
+        let c = changes::commit_held(
             store,
             &changes::CommitOpts {
                 messages,
@@ -697,6 +706,7 @@ fn steps(
                 interactive: interactive && opts.edit,
                 template,
             },
+            Some(lock),
         )?;
         done.commit = c.commit;
         done.subject = Some(c.subject);
@@ -713,7 +723,7 @@ fn steps(
     match push {
         PushMode::Run => {
             let pushed = remote::push(store, std::slice::from_ref(target))?;
-            done.pending_removed = remote::forget_satisfied(store, &pushed);
+            done.pending_removed = remote::forget_satisfied_locked(store, lock, &pushed);
             for p in &pushed {
                 done.pushed = Some(format!("{} to {}", p.branch, p.remote));
                 done.warnings.extend(p.warning.clone());
@@ -726,14 +736,7 @@ fn steps(
                 std::slice::from_ref(target),
                 &crate::pending::requester(store),
             )?;
-            let lock = store.lock()?;
-            let ctx = crate::plan::Ctx::load(store)?;
-            let added = crate::pending::add(
-                store,
-                &lock,
-                vec![item],
-                &crate::guard::stale_checker(store, &ctx),
-            )?;
+            let added = crate::operation::queue(store, lock, vec![item])?;
             if let Some(a) = added.first() {
                 done.pending_push = Some(format!(
                     "{} {}",
