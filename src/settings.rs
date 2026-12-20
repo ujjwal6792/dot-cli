@@ -344,6 +344,10 @@ pub fn key_rows(map: &Keymap, prefs: &Prefs) -> Vec<KeyRow> {
     let mut rows: Vec<KeyRow> = Vec::new();
     for &scope in Scope::ALL.iter() {
         for (index, built) in table(scope).iter().enumerate() {
+            // A later row of the same name in a scope keeps its own keys.
+            if table(scope)[..index].iter().any(|a| a.name == built.name) {
+                continue;
+            }
             let reached = Reached {
                 scope,
                 keys: map.table(scope)[index].keys.to_vec(),

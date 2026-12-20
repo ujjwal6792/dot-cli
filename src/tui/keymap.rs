@@ -233,11 +233,12 @@ pub fn effective(prefs: &Prefs) -> (Keymap, Vec<Problem>) {
     }
     // A scoped remap wins over a flat one for the same action.
     let mut wanted = Vec::new();
+    // Where a name has several rows in one scope, only the first takes it.
     for (name, keys) in flat {
         for scope in Scope::ALL {
-            for (index, a) in table(scope).iter().enumerate() {
+            if let Some(index) = table(scope).iter().position(|a| a.name == name) {
                 let taken = scoped.iter().any(|r| r.scope == scope && r.index == index);
-                if a.name == name && !taken {
+                if !taken {
                     wanted.push(Remap {
                         scope,
                         index,

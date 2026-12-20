@@ -579,3 +579,14 @@ fn a_hand_written_scoped_entry_is_read_and_its_row_says_it_still_wins() {
         "{screen}"
     );
 }
+
+#[test]
+fn with_back_remapped_esc_still_leaves_the_file_browser() {
+    let t = env();
+    write_prefs(&t, "[keys]\nback = \"f5\"\n");
+    let mut tui = open(t);
+    tui.pick(".zshrc");
+    assert_eq!(tui.app.scope(), Scope::Files);
+    tui.press_key(KeyCode::Esc);
+    assert_ne!(tui.app.scope(), Scope::Files);
+}
