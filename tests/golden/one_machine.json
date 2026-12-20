@@ -1894,6 +1894,16 @@ exit 0
         },
         {
           "current": [
+            "Z"
+          ],
+          "default": [
+            "Z"
+          ],
+          "help": "Open the snapshots: what was replaced, to put back in HOME",
+          "name": "snapshots"
+        },
+        {
+          "current": [
             "@"
           ],
           "default": [
@@ -2009,7 +2019,7 @@ exit 0
           "default": [
             "4"
           ],
-          "help": "Focus Machines (shown from two machines on)",
+          "help": "Focus Machines (shown from two machines on; 4 shows it with one)",
           "name": "machines"
         },
         {
@@ -2177,6 +2187,26 @@ exit 0
           ],
           "help": "Review the pending list and apply the checked items",
           "name": "review"
+        },
+        {
+          "current": [
+            "B"
+          ],
+          "default": [
+            "B"
+          ],
+          "help": "Write the repository and the vault to an archive file (passphrase, then y/n)",
+          "name": "export archive"
+        },
+        {
+          "current": [
+            "U"
+          ],
+          "default": [
+            "U"
+          ],
+          "help": "Upgrade the repository templates when they are out of date (y/n)",
+          "name": "upgrade templates"
         },
         {
           "current": [
@@ -4216,6 +4246,46 @@ exit 0
         },
         {
           "current": [
+            "n"
+          ],
+          "default": [
+            "n"
+          ],
+          "help": "Register a machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",
+          "name": "add machine"
+        },
+        {
+          "current": [
+            "R"
+          ],
+          "default": [
+            "R"
+          ],
+          "help": "Rename the selected machine",
+          "name": "rename machine"
+        },
+        {
+          "current": [
+            "d"
+          ],
+          "default": [
+            "d"
+          ],
+          "help": "Retire the selected machine; the entry stays, marked retired (y/n)",
+          "name": "retire machine"
+        },
+        {
+          "current": [
+            "u"
+          ],
+          "default": [
+            "u"
+          ],
+          "help": "Make this computer the selected machine (y/n)",
+          "name": "use machine"
+        },
+        {
+          "current": [
             "j",
             "↓"
           ],
@@ -4411,7 +4481,7 @@ exit 0
           "default": [
             "-"
           ],
-          "help": "Remove one override of the selected variable, or the variable when no file uses it",
+          "help": "Remove one override of the selected variable or secret, or the variable when no file uses it",
           "name": "unset"
         },
         {
@@ -4453,6 +4523,36 @@ exit 0
           ],
           "help": "Lock the vault",
           "name": "lock"
+        },
+        {
+          "current": [
+            "p"
+          ],
+          "default": [
+            "p"
+          ],
+          "help": "Change the vault passphrase (masked steps, then y/n)",
+          "name": "change passphrase"
+        },
+        {
+          "current": [
+            "R"
+          ],
+          "default": [
+            "R"
+          ],
+          "help": "Set a new passphrase from the recovery code (masked steps, then y/n)",
+          "name": "recover vault"
+        },
+        {
+          "current": [
+            "D"
+          ],
+          "default": [
+            "D"
+          ],
+          "help": "Remove the selected variable or secret (y/n)",
+          "name": "remove value"
         },
         {
           "current": [
@@ -4527,6 +4627,156 @@ exit 0
       ],
       "scope": "value_input",
       "title": "Values · typing a value"
+    },
+    {
+      "actions": [
+        {
+          "current": [
+            "Enter"
+          ],
+          "default": [
+            "Enter"
+          ],
+          "help": "List the files of the selected snapshot",
+          "name": "files"
+        },
+        {
+          "current": [
+            "u"
+          ],
+          "default": [
+            "u"
+          ],
+          "help": "Unlock the vault (masked passphrase)",
+          "name": "unlock"
+        },
+        {
+          "current": [
+            "Esc"
+          ],
+          "default": [
+            "Esc"
+          ],
+          "help": "Back to the panels",
+          "name": "close"
+        },
+        {
+          "current": [
+            "j",
+            "↓"
+          ],
+          "default": [
+            "j",
+            "↓"
+          ],
+          "help": "Move down",
+          "name": "down"
+        },
+        {
+          "current": [
+            "k",
+            "↑"
+          ],
+          "default": [
+            "k",
+            "↑"
+          ],
+          "help": "Move up",
+          "name": "up"
+        },
+        {
+          "current": [
+            "?"
+          ],
+          "default": [
+            "?"
+          ],
+          "help": "Show every key",
+          "name": "help"
+        }
+      ],
+      "scope": "snapshots",
+      "title": "Snapshots"
+    },
+    {
+      "actions": [
+        {
+          "current": [
+            "Space"
+          ],
+          "default": [
+            "Space"
+          ],
+          "help": "Check or uncheck the selected file; none checked means all",
+          "name": "check"
+        },
+        {
+          "current": [
+            "r"
+          ],
+          "default": [
+            "r"
+          ],
+          "help": "Put the checked files (all when none) back in HOME (y/n)",
+          "name": "restore snapshot"
+        },
+        {
+          "current": [
+            "u"
+          ],
+          "default": [
+            "u"
+          ],
+          "help": "Unlock the vault (masked passphrase)",
+          "name": "unlock"
+        },
+        {
+          "current": [
+            "Esc"
+          ],
+          "default": [
+            "Esc"
+          ],
+          "help": "Back to the snapshots",
+          "name": "back"
+        },
+        {
+          "current": [
+            "j",
+            "↓"
+          ],
+          "default": [
+            "j",
+            "↓"
+          ],
+          "help": "Move down",
+          "name": "down"
+        },
+        {
+          "current": [
+            "k",
+            "↑"
+          ],
+          "default": [
+            "k",
+            "↑"
+          ],
+          "help": "Move up",
+          "name": "up"
+        },
+        {
+          "current": [
+            "?"
+          ],
+          "default": [
+            "?"
+          ],
+          "help": "Show every key",
+          "name": "help"
+        }
+      ],
+      "scope": "snapshot_files",
+      "title": "Snapshot files"
     },
     {
       "actions": [
@@ -5388,6 +5638,42 @@ exit 0
       "actions": [
         {
           "current": [
+            "Enter"
+          ],
+          "default": [
+            "Enter"
+          ],
+          "help": "Go on with what was typed",
+          "name": "next"
+        },
+        {
+          "current": [
+            "Esc"
+          ],
+          "default": [
+            "Esc"
+          ],
+          "help": "Close without doing anything",
+          "name": "cancel"
+        },
+        {
+          "current": [
+            "Backspace"
+          ],
+          "default": [
+            "Backspace"
+          ],
+          "help": "Delete the character before the cursor",
+          "name": "delete"
+        }
+      ],
+      "scope": "ask",
+      "title": "Ask"
+    },
+    {
+      "actions": [
+        {
+          "current": [
             "y"
           ],
           "default": [
@@ -6084,6 +6370,16 @@ exit 0
         },
         {
           "current": [
+            "a"
+          ],
+          "default": [
+            "a"
+          ],
+          "help": "Restore this computer from an archive file",
+          "name": "import archive"
+        },
+        {
+          "current": [
             "q"
           ],
           "default": [
@@ -6091,6 +6387,16 @@ exit 0
           ],
           "help": "Quit dotwarden",
           "name": "quit"
+        },
+        {
+          "current": [
+            "?"
+          ],
+          "default": [
+            "?"
+          ],
+          "help": "Show every key",
+          "name": "help"
         }
       ],
       "scope": "onboard_menu",

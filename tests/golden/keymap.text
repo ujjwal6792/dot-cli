@@ -10,6 +10,7 @@ global · pull · p · footer · Bring the branch up to the remote's; HOME is no
 global · push · P · footer · Push the branch to its remote (y/n)
 global · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
 global · values · V · menu · Open the Values screen (variables and secrets)
+global · snapshots · Z · menu · Open the snapshots: what was replaced, to put back in HOME
 global · log · @ · menu · Open the log: the commands this session ran and the activity records
 global · refresh · r · menu · Re-read the files, the hide rules and the status
 global · settings · , · menu · Open Settings: preferences, repository-wide settings and keys
@@ -21,7 +22,7 @@ global · previous panel · Shift-Tab · help · Focus the previous panel
 global · status · 1 · help · Focus Status
 global · changes · 2 · help · Focus Changes
 global · git · 3 · help · Focus Git
-global · machines · 4 · help · Focus Machines (shown from two machines on)
+global · machines · 4 · help · Focus Machines (shown from two machines on; 4 shows it with one)
 global · pending · 0 · help · Focus the Pending pane
 global · scroll down · J · help · Scroll the main view down a line
 global · scroll up · K · help · Scroll the main view up a line
@@ -38,6 +39,8 @@ status · pull · p · footer · Bring the branch up to the remote's; HOME is no
 status · push · P · footer · Push the branch to its remote (y/n)
 status · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
 status · review · W · footer · Review the pending list and apply the checked items
+status · export archive · B · footer · Write the repository and the vault to an archive file (passphrase, then y/n)
+status · upgrade templates · U · footer · Upgrade the repository templates when they are out of date (y/n)
 status · previous panel · h / ← · help · Focus the panel before this one
 status · next panel · l / → · help · Focus the panel after this one
 files · track · Space · footer · Track or untrack the selected entry (or the v range) now; z undoes
@@ -222,6 +225,10 @@ stash · up · k / ↑ · help · Move up
 stash · previous panel · h / ← · help · Focus the panel before this one
 stash · next panel · l / → · help · Focus the panel after this one
 machines · preview · Enter · footer · Preview the tracked files the selected machine would receive
+machines · add machine · n · footer · Register a machine: NAME PLATFORM DISTRIBUTION [FAMILY…]
+machines · rename machine · R · footer · Rename the selected machine
+machines · retire machine · d · footer · Retire the selected machine; the entry stays, marked retired (y/n)
+machines · use machine · u · footer · Make this computer the selected machine (y/n)
 machines · down · j / ↓ · help · Move down
 machines · up · k / ↑ · help · Move up
 machines · previous panel · h / ← · help · Focus the panel before this one
@@ -238,17 +245,33 @@ values · close · Esc · footer · Back to the panels
 values · show · Space · footer · Show or hide the selected secret's value (unlocked vault)
 values · override · o · footer · Set an override for one target: TARGET VALUE
 values · wire · w · footer · Put references to the selected variable into a tracked file (pick the file)
-values · unset · - · footer · Remove one override of the selected variable, or the variable when no file uses it
+values · unset · - · footer · Remove one override of the selected variable or secret, or the variable when no file uses it
 values · set variable · n · footer · Create a variable: NAME VALUE
 values · add secret · s · footer · Create a secret: NAME VALUE
 values · unlock · u · footer · Unlock the vault (masked passphrase)
 values · lock · L · footer · Lock the vault
+values · change passphrase · p · footer · Change the vault passphrase (masked steps, then y/n)
+values · recover vault · R · footer · Set a new passphrase from the recovery code (masked steps, then y/n)
+values · remove value · D · footer · Remove the selected variable or secret (y/n)
 values · help · ? · help · Show every key
 values · down · j / ↓ · help · Move down
 values · up · k / ↑ · help · Move up
 value_input · save · Enter · footer · Save what was typed
 value_input · cancel · Esc · footer · Close without doing anything
 value_input · delete · Backspace · help · Delete the character before the cursor
+snapshots · files · Enter · footer · List the files of the selected snapshot
+snapshots · unlock · u · footer · Unlock the vault (masked passphrase)
+snapshots · close · Esc · footer · Back to the panels
+snapshots · down · j / ↓ · help · Move down
+snapshots · up · k / ↑ · help · Move up
+snapshots · help · ? · help · Show every key
+snapshot_files · check · Space · footer · Check or uncheck the selected file; none checked means all
+snapshot_files · restore snapshot · r · footer · Put the checked files (all when none) back in HOME (y/n)
+snapshot_files · unlock · u · footer · Unlock the vault (masked passphrase)
+snapshot_files · back · Esc · footer · Back to the snapshots
+snapshot_files · down · j / ↓ · help · Move down
+snapshot_files · up · k / ↑ · help · Move up
+snapshot_files · help · ? · help · Show every key
 conflict · local · l · footer · Keep this machine's side of the hunk
 conflict · incoming · i · footer · Take the incoming side of the hunk
 conflict · both · b · footer · Keep both sides
@@ -317,6 +340,9 @@ confirm_revert · revert · y · footer · Create the revert commit
 confirm_revert · cancel · n / Esc · footer · Close without doing anything
 git_confirm · confirm · y · footer · Do what the preview says
 git_confirm · cancel · n / Esc · footer · Close without doing anything
+ask · next · Enter · footer · Go on with what was typed
+ask · cancel · Esc · footer · Close without doing anything
+ask · delete · Backspace · help · Delete the character before the cursor
 sync · sync · y · footer · Run the plan
 sync · cancel · n / Esc · footer · Close without doing anything
 sync_locked · sync without them · y · footer · Run the plan without the files that need the vault
@@ -376,7 +402,9 @@ wire_path · up · ↑ · help · Move up in the list
 onboard_menu · down · j / ↓ · footer · Move down
 onboard_menu · up · k / ↑ · footer · Move up
 onboard_menu · choose · Enter · footer · Start the highlighted path
+onboard_menu · import archive · a · footer · Restore this computer from an archive file
 onboard_menu · quit · q · footer · Quit dotwarden
+onboard_menu · help · ? · help · Show every key
 onboard_input · continue · Enter · footer · Use the answer and show what the step will do
 onboard_input · back · Esc · footer · Back one step; nothing is written
 onboard_input · delete · Backspace · help · Delete the character before the cursor
@@ -430,10 +458,11 @@ text · fixed · Ctrl-W  Alt-Backspace · help · Delete the word before the cur
 text · fixed · Alt-d · help · Delete the word after the cursor
 text · fixed · Ctrl-U  Ctrl-K · help · Delete to the start or the end of the line
 
-# [keys] NAME = "f12": the rows it rebinds (137 names)
+# [keys] NAME = "f12": the rows it rebinds (149 names)
 abort → commits.abort
 actor → log.actor
 add → remotes.add
+add machine → machines.add machine
 add secret → values.add secret
 add to pending → setting_confirm.add to pending
 add variant → variant.add variant
@@ -443,17 +472,18 @@ apply → changes_incoming.apply, confirm_apply.apply, assign.apply
 apply all → changes_incoming.apply all
 apply checked → review.apply checked
 assign → files.assign, changes_local.assign, changes_staged.assign, changes_incoming.assign, changes_conflicts.assign
-back → files.back, commit_files.back, commit_diff.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
+back → files.back, commit_files.back, commit_diff.back, snapshot_files.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
 bigger view → global.bigger view
 both → conflict.both
 bottom → global.bottom, commit_diff.bottom, log.bottom
-cancel → value_input.cancel, conflict.cancel, conflict_confirm.cancel, review.cancel, commit.cancel, confirm_discard.cancel, confirm_untrack.cancel, confirm_apply.cancel, confirm_push.cancel, confirm_revert.cancel, git_confirm.cancel, sync.cancel, sync_locked.cancel, new_branch.cancel, remote_name.cancel, remote_url.cancel, assign.cancel, variant.cancel, variant_remove.cancel, value_unset.cancel, setting_pick.cancel, setting_input.cancel, setting_confirm.cancel, key_capture.cancel
+cancel → value_input.cancel, conflict.cancel, conflict_confirm.cancel, review.cancel, commit.cancel, confirm_discard.cancel, confirm_untrack.cancel, confirm_apply.cancel, confirm_push.cancel, confirm_revert.cancel, git_confirm.cancel, ask.cancel, sync.cancel, sync_locked.cancel, new_branch.cancel, remote_name.cancel, remote_url.cancel, assign.cancel, variant.cancel, variant_remove.cancel, value_unset.cancel, setting_pick.cancel, setting_input.cancel, setting_confirm.cancel, key_capture.cancel
+change passphrase → values.change passphrase
 changes → global.changes
-check → pending.check, review.check, onboard_pick.check
+check → pending.check, snapshot_files.check, review.check, onboard_pick.check
 choose → onboard_menu.choose
 clear → filter.clear, settings_filter.clear
 clear filter → changes_local.clear filter, changes_dir.clear filter, changes_staged.clear filter, changes_incoming.clear filter, changes_conflicts.clear filter
-close → values.close, help.close, menu.close, result.close, details.close, log.close, settings.close
+close → values.close, snapshots.close, help.close, menu.close, result.close, details.close, log.close, settings.close
 close all → changes_local.close all, changes_dir.close all, changes_staged.close all, changes_incoming.close all, changes_conflicts.close all
 commit → changes_local.commit, changes_dir.commit, changes_staged.commit, changes_incoming.commit, changes_conflicts.commit, commit.commit
 confirm → git_confirm.confirm
@@ -461,27 +491,29 @@ continue → commits.continue, onboard_input.continue, onboard_gh.continue, onbo
 copy path → files.copy path, changes_local.copy path, changes_staged.copy path, changes_incoming.copy path, changes_conflicts.copy path
 create → branches.create
 cycle → assign.cycle
-delete → branches.delete, value_input.delete, filter.delete, commit.delete, sync_unlock.delete, new_branch.delete, remote_name.delete, remote_url.delete, wire_path.delete, onboard_input.delete, onboard_gh.delete, settings_filter.delete, setting_input.delete
+delete → branches.delete, value_input.delete, filter.delete, commit.delete, ask.delete, sync_unlock.delete, new_branch.delete, remote_name.delete, remote_url.delete, wire_path.delete, onboard_input.delete, onboard_gh.delete, settings_filter.delete, setting_input.delete
 diff → commit_files.diff
 discard → changes_local.discard, confirm_discard.discard
-down → files.down, changes_local.down, changes_dir.down, changes_staged.down, changes_incoming.down, changes_conflicts.down, commits.down, commit_files.down, branches.down, remotes.down, stash.down, machines.down, pending.down, values.down, staging.down, unstaging.down, menu.down, filter.down, assign.down, wire_path.down, onboard_menu.down, onboard_pick.down, settings.down, settings_filter.down
+down → files.down, changes_local.down, changes_dir.down, changes_staged.down, changes_incoming.down, changes_conflicts.down, commits.down, commit_files.down, branches.down, remotes.down, stash.down, machines.down, pending.down, values.down, snapshots.down, snapshot_files.down, staging.down, unstaging.down, menu.down, filter.down, assign.down, wire_path.down, onboard_menu.down, onboard_pick.down, settings.down, settings_filter.down
 drop → stash.drop, pending.drop
 drop all → files.drop all
 edit → values.edit, settings.edit
 editor → files.editor, changes_local.editor, changes_staged.editor, changes_incoming.editor, changes_conflicts.editor, conflict.editor
 encrypt → files.encrypt
 exclude → assign.exclude
+export archive → status.export archive
 fetch → global.fetch, status.fetch, changes_incoming.fetch
-files → commits.files
+files → commits.files, snapshots.files
 filter → files.filter, changes_local.filter, changes_dir.filter, changes_staged.filter, changes_incoming.filter, changes_conflicts.filter, settings.filter
 first → files.first
 force delete → branches.force delete
 git → global.git
 half page down → global.half page down, log.half page down
 half page up → global.half page up, log.half page up
-help → global.help, values.help, conflict.help, staging.help, unstaging.help, log.help, settings.help
+help → global.help, values.help, snapshots.help, snapshot_files.help, conflict.help, staging.help, unstaging.help, log.help, onboard_menu.help, settings.help
 hide → files.hide
 history → files.history, changes_local.history, changes_staged.history, changes_incoming.history, changes_conflicts.history
+import archive → onboard_menu.import archive
 include → assign.include
 incoming → conflict.incoming
 keep → filter.keep, settings_filter.keep
@@ -496,7 +528,7 @@ menu → global.menu
 merge → commits.merge
 move → review.move, variant.move, variant_remove.move, value_unset.move, setting_pick.move
 new line → commit.new line
-next → remote_name.next
+next → ask.next, remote_name.next
 next hunk → conflict.next hunk, staging.next hunk, unstaging.next hunk
 next panel → global.next panel, status.next panel, changes_local.next panel, changes_dir.next panel, changes_staged.next panel, changes_incoming.next panel, changes_conflicts.next panel, commits.next panel, branches.next panel, remotes.next panel, stash.next panel, machines.next panel, pending.next panel
 next tab → commits.next tab, branches.next tab, remotes.next tab, stash.next tab, log.next tab
@@ -518,12 +550,17 @@ pull → global.pull, status.pull, changes_local.pull, changes_dir.pull, changes
 push → global.push, status.push, changes_local.push, changes_dir.push, changes_staged.push, commits.push, confirm_push.push
 quit → global.quit, onboard_menu.quit, onboard_done_first.quit
 range → files.range
+recover vault → values.recover vault
 refresh → global.refresh
 remove → remotes.remove
+remove value → values.remove value
 remove variant → files.remove variant, changes_local.remove variant, changes_staged.remove variant, changes_incoming.remove variant, changes_conflicts.remove variant, variant_remove.remove variant
+rename machine → machines.rename machine
 reset → settings.reset
 resolve → changes_conflicts.resolve
 restore → commits.restore
+restore snapshot → snapshot_files.restore snapshot
+retire machine → machines.retire machine
 retry → onboard_retry.retry
 revert → commits.revert, confirm_revert.revert
 review → global.review, status.review, pending.review
@@ -539,6 +576,7 @@ show → values.show
 show hidden → files.show hidden
 skip → onboard_ask.skip
 smaller view → global.smaller view
+snapshots → global.snapshots
 stage → changes_local.stage
 stage all → changes_local.stage all, changes_dir.stage all, changes_staged.stage all
 stage folder → changes_dir.stage folder
@@ -555,14 +593,16 @@ track → global.track, status.track, files.track, changes_local.track, changes_
 track all → files.track all
 type a URL → onboard_gh.type a URL
 undo → global.undo, status.undo, files.undo, changes_local.undo, changes_dir.undo, changes_staged.undo, settings.undo
-unlock → values.unlock, sync_locked.unlock, sync_unlock.unlock
+unlock → values.unlock, snapshots.unlock, snapshot_files.unlock, sync_locked.unlock, sync_unlock.unlock
 unset → values.unset, value_unset.unset
 unstage → changes_staged.unstage
 unstage hunk → unstaging.unstage hunk
 unstage line → unstaging.unstage line
 unstage lines → changes_staged.unstage lines
 untrack → confirm_untrack.untrack
-up → files.up, changes_local.up, changes_dir.up, changes_staged.up, changes_incoming.up, changes_conflicts.up, commits.up, commit_files.up, branches.up, remotes.up, stash.up, machines.up, pending.up, values.up, staging.up, unstaging.up, menu.up, filter.up, review.up, assign.up, variant.up, variant_remove.up, value_unset.up, wire_path.up, onboard_menu.up, onboard_pick.up, settings.up, settings_filter.up, setting_pick.up
+up → files.up, changes_local.up, changes_dir.up, changes_staged.up, changes_incoming.up, changes_conflicts.up, commits.up, commit_files.up, branches.up, remotes.up, stash.up, machines.up, pending.up, values.up, snapshots.up, snapshot_files.up, staging.up, unstaging.up, menu.up, filter.up, review.up, assign.up, variant.up, variant_remove.up, value_unset.up, wire_path.up, onboard_menu.up, onboard_pick.up, settings.up, settings_filter.up, setting_pick.up
+upgrade templates → status.upgrade templates
+use machine → machines.use machine
 values → global.values, files.values
 variant → files.variant, changes_local.variant, changes_staged.variant, changes_incoming.variant, changes_conflicts.variant
 wire → values.wire, wire_path.wire
