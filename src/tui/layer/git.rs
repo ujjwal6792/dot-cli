@@ -14,7 +14,7 @@ use crate::tui::input::TextInput;
 use crate::tui::ui::dialog_box;
 
 /// `n` on Branches.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct NewBranch(pub TextInput);
 
 impl Layer for NewBranch {
@@ -26,8 +26,10 @@ impl Layer for NewBranch {
         match act {
             Act::Cancel => Step::Close,
             Act::Submit => {
-                let name = self.0.to_string();
-                Step::Do(Box::new(move |app| app.git_preview(GitOp::Create(name))))
+                let (name, back) = (self.0.to_string(), Box::new(self.clone()));
+                Step::Do(Box::new(move |app| {
+                    app.git_preview_from(GitOp::Create(name), back)
+                }))
             }
             _ => Step::Pass,
         }
@@ -56,7 +58,7 @@ impl Layer for NewBranch {
 }
 
 /// `n` on Remotes: the name, then the URL.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct NewRemote {
     pub name: TextInput,
     pub url: Option<TextInput>,
@@ -85,7 +87,8 @@ impl Layer for NewRemote {
             }
             (Act::Submit, Some(url)) => {
                 let op = GitOp::RemoteAdd(self.name.to_string(), url.trim().to_string());
-                Step::Do(Box::new(move |app| app.git_preview(op)))
+                let back = Box::new(self.clone());
+                Step::Do(Box::new(move |app| app.git_preview_from(op, back)))
             }
             _ => Step::Pass,
         }

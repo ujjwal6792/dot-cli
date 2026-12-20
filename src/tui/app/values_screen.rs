@@ -130,6 +130,13 @@ impl App {
         });
     }
 
+    /// A refused input stays open with what was typed.
+    fn keep_input(&mut self, input: ValueInput) {
+        if let Some(v) = self.layers.find_mut::<ValuesScreen>() {
+            v.input = Some(input);
+        }
+    }
+
     pub(super) fn value_input_act(&mut self, act: Act) -> bool {
         let Some(v) = self.layers.find_mut::<ValuesScreen>() else {
             return false;
@@ -177,7 +184,10 @@ impl App {
                                     value: Secret(value),
                                 })
                             }
-                            None => self.message = Some("type: TARGET VALUE or NAME VALUE".into()),
+                            None => {
+                                self.message = Some("type: TARGET VALUE or NAME VALUE".into());
+                                self.keep_input(input);
+                            }
                         }
                         return true;
                     }
@@ -204,6 +214,7 @@ impl App {
                                 ValueEdit::New => "type: NAME VALUE".to_string(),
                                 _ => "type: TARGET VALUE (for example machine:mac 14)".to_string(),
                             });
+                            self.keep_input(input);
                         }
                     }
                 }

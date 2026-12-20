@@ -48,6 +48,9 @@ pub enum Step {
     Close,
     /// The layer closes and the action queue runs this.
     Run(ActionReq),
+    /// As `Run`; if the action fails, this layer opens again as it was, so
+    /// what was typed is kept.
+    Try(ActionReq, Box<dyn Layer>),
     /// The layer closes and `act` runs in `scope` (the menu).
     Then(Scope, Act),
     /// The layer stays and the footer says this.

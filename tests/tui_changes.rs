@@ -892,3 +892,21 @@ fn settings_binds_commit_to_a_letter_the_panel_answers_and_the_box_still_types_i
         None => panic!("C opens the commit box, got {:?}", tui.app.scope()),
     }
 }
+
+#[test]
+fn a_commit_refused_while_another_command_holds_the_lock_keeps_its_message() {
+    let mut t = edited();
+    t.set("DOTWARDEN_LOCK_WAIT_MS", "200");
+    let mut tui = open(t);
+    tui.press('a');
+    tui.press('c');
+    tui.typed("Keep this message");
+    let held = tui.t.store().lock().unwrap();
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(tui.screen().contains("Busy"), "{}", tui.screen());
+    match tui.app.top::<CommitBox>() {
+        Some(b) => assert_eq!(b.text(), "Keep this message"),
+        None => panic!("the commit box is gone: {:?}", tui.app.scope()),
+    }
+    drop(held);
+}

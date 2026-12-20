@@ -41,10 +41,13 @@ impl Layer for CommitBox {
             Act::Submit if self.text.trim().is_empty() => {
                 Step::Say("the commit message is empty".into())
             }
-            Act::Submit => Step::Run(ActionReq::Commit {
-                message: self.text.trim().to_string(),
-                amend: self.amend,
-            }),
+            Act::Submit => Step::Try(
+                ActionReq::Commit {
+                    message: self.text.trim().to_string(),
+                    amend: self.amend,
+                },
+                Box::new(self.clone()),
+            ),
             _ => Step::Pass,
         }
     }

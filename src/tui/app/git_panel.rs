@@ -14,8 +14,8 @@ use crate::paths::tilde;
 use crate::tui::actions::Act;
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_DIFF, Payload};
-use crate::tui::layer::confirm;
 use crate::tui::layer::git::{NewBranch, NewRemote};
+use crate::tui::layer::{Layer, confirm};
 use crate::tui::list;
 use crate::tui::ui::pal;
 
@@ -281,6 +281,7 @@ impl App {
     }
 
     pub(crate) fn git_preview(&mut self, op: GitOp) {
+        self.git_back = None;
         let store = Arc::clone(&self.store);
         self.jobs.spawn("git-preview", move |_| {
             let preview = (|| -> anyhow::Result<_> {
@@ -294,6 +295,13 @@ impl App {
             .map_err(|e| format!("{e:#}"));
             Payload::GitPreview { op, preview }
         });
+    }
+
+    /// `git_preview` from a typed dialog: `back` opens again, holding its
+    /// text, if the preview or the operation is refused.
+    pub(crate) fn git_preview_from(&mut self, op: GitOp, back: Box<dyn Layer>) {
+        self.git_preview(op);
+        self.git_back = Some(back);
     }
 }
 

@@ -25,6 +25,8 @@ pub struct Confirm {
     rows: Vec<Line<'static>>,
     /// Taken when y runs it.
     yes: Option<ActionReq>,
+    /// The typed dialog this came from: it opens again if y's action fails.
+    back: Option<Box<dyn Layer>>,
 }
 
 impl Confirm {
@@ -35,7 +37,13 @@ impl Confirm {
             lines,
             rows: Vec::new(),
             yes: Some(yes),
+            back: None,
         }
+    }
+
+    pub fn from(mut self, back: Option<Box<dyn Layer>>) -> Self {
+        self.back = back;
+        self
     }
 
     fn with_rows(mut self, rows: Vec<Line<'static>>) -> Self {
@@ -56,7 +64,11 @@ impl Layer for Confirm {
 
     fn act(&mut self, act: Act, _: &mut Cx) -> Step {
         match act {
-            Act::Yes => self.yes.take().map_or(Step::Close, Step::Run),
+            Act::Yes => match (self.yes.take(), self.back.take()) {
+                (Some(req), Some(back)) => Step::Try(req, back),
+                (Some(req), None) => Step::Run(req),
+                (None, _) => Step::Close,
+            },
             Act::Cancel => Step::Close,
             _ => Step::Pass,
         }
