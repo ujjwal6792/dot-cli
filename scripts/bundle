@@ -47,6 +47,8 @@ get() { eval "printf '%s' \"\${$1}\""; }
 # The tools must be the pinned versions.
 "$libexec/chezmoi" --version | grep -qF "v$CHEZMOI_VERSION," || { echo "bundle: chezmoi is not $CHEZMOI_VERSION" >&2; exit 1; }
 "$libexec/git/bin/git" --version | grep -qxF "git version $GIT_VERSION" || { echo "bundle: git is not $GIT_VERSION" >&2; exit 1; }
+grep -qF "$GIT_VERSION" "$root/toolchain/licenses/git-SOURCE" \
+  || { echo "bundle: toolchain/licenses/git-SOURCE does not name git $GIT_VERSION" >&2; exit 1; }
 "$libexec/delta" --version | grep -qF "delta $DELTA_VERSION" || { echo "bundle: delta is not $DELTA_VERSION" >&2; exit 1; }
 
 name="dotwarden-$version-$platform"
@@ -90,7 +92,8 @@ third_party() { # dest
         printf '\n%s %s: %s\n' "$crate_name" "$crate_ver" "${licence:-see the package}"
         found=""
         for f in "$registry"/*/"$crate_name-$crate_ver"/*; do
-          case "${f##*/}" in LICENSE*|LICENCE*|COPYING*|NOTICE*|UNLICENSE*) ;; *) continue ;; esac
+          lower=$(printf '%s' "${f##*/}" | tr '[:upper:]' '[:lower:]')
+          case "$lower" in license*|licence*|copying*|copyright*|notice*|unlicense*) ;; *) continue ;; esac
           [ -f "$f" ] || continue
           found=1
           printf -- '\n--- %s/%s ---\n\n' "$crate_name-$crate_ver" "${f##*/}"
@@ -98,6 +101,12 @@ third_party() { # dest
         done
         [ -n "$found" ] || printf '(no licence file in the package)\n'
       done
+    # Most crates name these licences; their full texts once, for crates that
+    # ship only the expression.
+    for text in MIT Apache-2.0; do
+      printf '\n\n=== The %s licence ===\n\n' "$text"
+      cat "$root/toolchain/licenses/$text"
+    done
   } > "$1"
 }
 

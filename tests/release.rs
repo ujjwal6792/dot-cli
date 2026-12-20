@@ -137,6 +137,11 @@ fn a_bundle_has_the_spec_layout_a_matching_manifest_and_finds_its_own_tools() {
         assert!(third.contains(&format!("\n{c}: ")), "THIRD-PARTY lacks {c}");
     }
     assert!(third.contains("Permission is hereby granted"));
+    for text in ["MIT", "Apache-2.0"] {
+        let header = format!("=== The {text} licence ===");
+        assert_eq!(third.matches(&header).count(), 1, "{header}");
+    }
+    assert!(third.contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"));
 
     // The manifest lists exactly the other files, each with its SHA-256.
     let manifest = fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
