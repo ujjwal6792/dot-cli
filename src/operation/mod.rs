@@ -97,9 +97,14 @@ impl<T> Outcome<T> {
 
     /// The exit code of spec §9.
     pub fn code(&self) -> u8 {
+        self.kind().map_or(0, Kind::code)
+    }
+
+    /// The kind of its exit: none when done, waiting for a human when pending.
+    pub fn kind(&self) -> Option<Kind> {
         match self.what {
-            What::Ran(_) => 0,
-            What::Pending { .. } => Kind::NeedsApproval.code(),
+            What::Ran(_) => None,
+            What::Pending { .. } => Some(Kind::NeedsApproval),
         }
     }
 }

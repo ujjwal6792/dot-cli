@@ -267,11 +267,13 @@ fn fresh(store: &Store, items: &[Item], results: &[ItemResult]) -> Vec<String> {
 impl Outcome<Done> {
     /// The exit code: a stale item wins over a failed one (spec §9).
     pub fn exit(&self) -> u8 {
+        self.exit_kind().map_or(0, crate::error::Kind::code)
+    }
+
+    pub fn exit_kind(&self) -> Option<crate::error::Kind> {
         match &self.what {
-            What::Ran(Done::Applied { results, .. }) => {
-                crate::review::result_kind(results).map_or(0, |k| k.code())
-            }
-            _ => self.code(),
+            What::Ran(Done::Applied { results, .. }) => crate::review::result_kind(results),
+            _ => self.kind(),
         }
     }
 }

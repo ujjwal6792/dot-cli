@@ -117,11 +117,15 @@ fn ran(done: Done, advice: Vec<Advice>, touched: Touched) -> Outcome<Done> {
 impl Outcome<Done> {
     /// A conflict when a merge waits, an error when history diverged (spec §9).
     pub fn exit(&self) -> u8 {
+        self.exit_kind().map_or(0, crate::error::Kind::code)
+    }
+
+    pub fn exit_kind(&self) -> Option<crate::error::Kind> {
         use crate::error::Kind;
         match &self.what {
-            What::Ran(Done::Pulled(p)) if !p.conflicts.is_empty() => Kind::Conflict.code(),
-            What::Ran(Done::Diverged { .. }) => Kind::Error.code(),
-            _ => 0,
+            What::Ran(Done::Pulled(p)) if !p.conflicts.is_empty() => Some(Kind::Conflict),
+            What::Ran(Done::Diverged { .. }) => Some(Kind::Error),
+            _ => None,
         }
     }
 }

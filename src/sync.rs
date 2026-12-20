@@ -43,6 +43,8 @@ pub struct Stop {
     pub kind: &'static str,
     pub code: u8,
     pub message: String,
+    #[serde(skip)]
+    pub of: Kind,
 }
 
 impl Stop {
@@ -51,6 +53,7 @@ impl Stop {
             kind: kind.name(),
             code: kind.code(),
             message,
+            of: kind,
         }
     }
 

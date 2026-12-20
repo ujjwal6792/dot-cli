@@ -40,9 +40,13 @@ pub fn run(store: &Store, paths: Option<&[String]>) -> Result<Outcome<Applied>> 
 impl Outcome<Applied> {
     /// Error when a file could not be written (spec §9).
     pub fn exit(&self) -> u8 {
+        self.exit_kind().map_or(0, crate::error::Kind::code)
+    }
+
+    pub fn exit_kind(&self) -> Option<crate::error::Kind> {
         match &self.what {
-            What::Ran(a) if !a.failed.is_empty() => crate::error::Kind::Error.code(),
-            _ => 0,
+            What::Ran(a) if !a.failed.is_empty() => Some(crate::error::Kind::Error),
+            _ => None,
         }
     }
 }

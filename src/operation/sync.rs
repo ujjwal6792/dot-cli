@@ -125,10 +125,20 @@ impl Outcome<Done> {
     /// The stopping step's code, the locked vault's, waiting for a human, or
     /// stale (spec §6a, §9).
     pub fn exit(&self) -> u8 {
+        self.exit_kind().map_or(0, crate::error::Kind::code)
+    }
+
+    pub fn exit_kind(&self) -> Option<crate::error::Kind> {
+        use crate::error::Kind;
         match &self.what {
-            What::Ran(Done::Synced(d)) => d.code(),
-            What::Ran(Done::Changed(_)) => crate::error::Kind::Stale.code(),
-            What::Pending { .. } => crate::error::Kind::NeedsApproval.code(),
+            What::Ran(Done::Synced(d)) => match &d.stop {
+                Some(s) => Some(s.of),
+                None if !d.vault_locked.is_empty() => Some(Kind::VaultLocked),
+                None if d.pending_push_id.is_some() => Some(Kind::NeedsApproval),
+                None => None,
+            },
+            What::Ran(Done::Changed(_)) => Some(Kind::Stale),
+            What::Pending { .. } => Some(Kind::NeedsApproval),
         }
     }
 }

@@ -4094,7 +4094,7 @@ fn items_said(
 ) -> anyhow::Result<ActionReport> {
     use crate::operation::{What, items};
     let lines = items::lines(&outcome);
-    let exit = outcome.exit();
+    let exit = outcome.exit_kind();
     if let What::Ran(items::Done::Applied { results, .. }) = outcome.what
         && results
             .iter()
@@ -4116,15 +4116,11 @@ fn said(
     lines: Vec<String>,
     advice: &[crate::operation::Advice],
     touched: crate::operation::Touched,
-    exit: u8,
+    kind: Option<crate::error::Kind>,
 ) -> anyhow::Result<ActionReport> {
-    use crate::error::Kind;
-    let waits = Kind::NeedsApproval.code();
-    if exit != 0 && exit != waits {
-        let kind = Kind::ALL
-            .into_iter()
-            .find(|k| k.code() == exit)
-            .unwrap_or(Kind::Error);
+    if let Some(kind) = kind
+        && kind != crate::error::Kind::NeedsApproval
+    {
         return Err(crate::error::DwError::new(kind, lines.join("\n")).into());
     }
     Ok(ActionReport {
@@ -4151,14 +4147,14 @@ fn pull_said(
             lines.truncate(1);
             Ok(ActionReport {
                 merge_plan: Some(Box::new(plan)),
-                ..said(lines, &outcome.advice, outcome.touched, 0)?
+                ..said(lines, &outcome.advice, outcome.touched, None)?
             })
         }
         pull::Done::Pulled(p) if !p.conflicts.is_empty() => Ok(ActionReport {
             merge_conflicts: true,
-            ..said(lines, &outcome.advice, outcome.touched, 0)?
+            ..said(lines, &outcome.advice, outcome.touched, None)?
         }),
-        _ => said(lines, &outcome.advice, outcome.touched, 0),
+        _ => said(lines, &outcome.advice, outcome.touched, None),
     }
 }
 
@@ -4210,14 +4206,14 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     let plan = remotes::plan_add(store, name, url)?;
                     let outcome = remotes::add(store, plan, true, Some(&|_| Ok(true)))?;
                     let lines = outcome.lines(|d| d.lines());
-                    return said(lines, &outcome.advice, outcome.touched, outcome.code());
+                    return said(lines, &outcome.advice, outcome.touched, outcome.kind());
                 }
                 GitOp::RemoteRemove(name) => {
                     use crate::operation::remotes;
                     let plan = remotes::plan_remove(store, name)?;
                     let outcome = remotes::remove(store, plan, true)?;
                     let lines = outcome.lines(|d| d.lines());
-                    return said(lines, &outcome.advice, outcome.touched, outcome.code());
+                    return said(lines, &outcome.advice, outcome.touched, outcome.kind());
                 }
                 GitOp::Delete(..) | GitOp::StashDrop(_) => {
                     use crate::operation::repo_items;
@@ -4228,7 +4224,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                     };
                     let outcome = repo_items::run(store, plan, true)?;
                     let lines = outcome.lines(|d| d.lines());
-                    return said(lines, &outcome.advice, outcome.touched, outcome.code());
+                    return said(lines, &outcome.advice, outcome.touched, outcome.kind());
                 }
             }
             Ok(report(format!(
@@ -4237,7 +4233,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
         }
         ActionReq::Revert(hash) => {
             let o = crate::operation::undo::revert(store, &hash)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.code())
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::MergePlan => {
             let plan = crate::operation::pull::plan_merge(store)?;
@@ -4459,7 +4455,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let What::Ran(gone) = &outcome.what else {
                 unreachable!("dropping needs no human")
             };
-            said(items::dropped_lines(gone), &[], outcome.touched, 0)
+            said(items::dropped_lines(gone), &[], outcome.touched, None)
         }
         ActionReq::Stage(sel) => {
             let d = changes::stage(store, sel.as_deref(), false)?;
@@ -4523,7 +4519,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 items::lines(&outcome),
                 &outcome.advice,
                 outcome.touched,
-                outcome.exit(),
+                outcome.exit_kind(),
             )
         }
         ActionReq::ApplyIncoming(sel) => {
@@ -4536,7 +4532,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 apply::lines(a),
                 &outcome.advice,
                 outcome.touched,
-                outcome.exit(),
+                outcome.exit_kind(),
             )
         }
         ActionReq::Resolve(path, text) => {
@@ -4550,7 +4546,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
         }
         ActionReq::Undo => {
             let o = crate::operation::undo::undo(store)?;
-            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.code())
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::Fetch => pull_said(crate::operation::pull::fetch(store, true)?),
         ActionReq::Pull => pull_said(crate::operation::pull::pull(
@@ -4567,7 +4563,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 push::lines(&outcome),
                 &outcome.advice,
                 outcome.touched,
-                outcome.code(),
+                outcome.kind(),
             )
         }
         ActionReq::SyncPlan => {
@@ -4581,7 +4577,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             let plan = match planned {
                 Planned::Plan(plan) => plan,
                 Planned::Diverged(_) => {
-                    return said(op::diverged_lines(), &outcome.advice, outcome.touched, 0);
+                    return said(op::diverged_lines(), &outcome.advice, outcome.touched, None);
                 }
             };
             if plan.is_empty() {
@@ -4622,9 +4618,9 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 Done::Synced(d) => {
                     if let Some(stop) = &d.stop {
                         lines.push(format!("sync stopped: {}", stop.message));
-                        return said(lines, &[], outcome.touched, stop.code);
+                        return said(lines, &[], outcome.touched, Some(stop.of));
                     }
-                    said(lines, &outcome.advice, outcome.touched, 0)
+                    said(lines, &outcome.advice, outcome.touched, None)
                 }
             }
         }
