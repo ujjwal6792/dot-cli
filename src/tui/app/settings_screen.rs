@@ -9,7 +9,9 @@ use super::{ActionReq, App, Dialog};
 use crate::prefs::{self, Place, Ty};
 use crate::settings::{self, Entry, KeyRow};
 use crate::tui::actions::{Act, Key};
+use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_SETTING_PLAN, KEY_SETTINGS, Payload, SettingsView};
+use crate::tui::list;
 
 /// The Settings screen's state.
 #[derive(Debug, Default)]
@@ -19,7 +21,7 @@ pub struct SettingsScreen {
     pub problems: Vec<prefs::Problem>,
     /// Position among the rows the filter keeps.
     pub selected: usize,
-    pub filter: String,
+    pub filter: TextInput,
     pub filtering: bool,
 }
 
@@ -130,10 +132,11 @@ impl App {
         let Some(s) = &mut self.settings else {
             return false;
         };
-        let last = s.rows().len().saturating_sub(1);
+        let len = s.rows().len();
         match act {
-            Act::Down => s.selected = (s.selected + 1).min(last),
-            Act::Up => s.selected = s.selected.saturating_sub(1),
+            Act::Down | Act::Up => {
+                list::step(&mut s.selected, act, len);
+            }
             Act::Filter => s.filtering = true,
             Act::Close => self.settings = None,
             Act::Edit => self.edit_setting(),
@@ -147,7 +150,7 @@ impl App {
         let Some(s) = &mut self.settings else {
             return false;
         };
-        let last = s.rows().len().saturating_sub(1);
+        let len = s.rows().len();
         match act {
             Act::Submit => s.filtering = false,
             Act::Cancel => {
@@ -155,27 +158,12 @@ impl App {
                 s.filter.clear();
                 s.selected = 0;
             }
-            Act::DeleteChar => {
-                s.filter.pop();
-                s.selected = 0;
+            Act::Down | Act::Up => {
+                list::step(&mut s.selected, act, len);
             }
-            Act::Down => s.selected = (s.selected + 1).min(last),
-            Act::Up => s.selected = s.selected.saturating_sub(1),
             _ => return false,
         }
         true
-    }
-
-    /// A character typed into the Settings filter.
-    pub(super) fn settings_type(&mut self, c: char) -> bool {
-        match &mut self.settings {
-            Some(s) if s.filtering => {
-                s.filter.push(c);
-                s.selected = 0;
-                true
-            }
-            _ => false,
-        }
     }
 
     /// `Enter`: a pick list for a fixed set of values, a typed value for a
@@ -192,7 +180,7 @@ impl App {
                     _ => {
                         self.dialog = Some(Dialog::SettingInput {
                             key: d.key,
-                            text: e.value.clone().unwrap_or_default(),
+                            text: TextInput::new(e.value.clone().unwrap_or_default()),
                             error: None,
                         });
                         return;
@@ -362,16 +350,16 @@ impl App {
                 },
                 act,
             ) => {
-                let last = choices.len().saturating_sub(1);
-                let cursor = match act {
-                    Act::Down => (cursor + 1).min(last),
-                    Act::Up => cursor.saturating_sub(1),
+                let mut cursor = cursor;
+                match act {
+                    Act::Down | Act::Up => {
+                        list::step(&mut cursor, act, choices.len());
+                    }
                     Act::Submit => {
                         if let Some(c) = choices.get(cursor).cloned() {
                             self.apply_setting(key, Some(c));
                             return true;
                         }
-                        cursor
                     }
                     _ => {
                         self.dialog = Some(Dialog::SettingPick {
@@ -392,20 +380,16 @@ impl App {
             (
                 Dialog::SettingInput {
                     key,
-                    mut text,
+                    text,
                     mut error,
                 },
                 act,
             ) => {
                 match act {
-                    Act::DeleteChar => {
-                        text.pop();
-                        error = None;
-                    }
                     Act::Submit => {
                         match settings::find(key).and_then(|d| settings::parse(d, &text)) {
                             Ok(_) => {
-                                self.apply_setting(key, Some(text));
+                                self.apply_setting(key, Some(text.into_text()));
                                 return true;
                             }
                             Err(e) => error = Some(format!("{e:#}")),

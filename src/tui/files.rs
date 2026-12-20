@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::input::TextInput;
 use crate::exec::CancelToken;
 use crate::hide::HideRules;
 
@@ -114,7 +115,7 @@ pub struct FilesState {
     /// it moves (`keep_in_view`), never written while drawing.
     pub offset: usize,
     /// The `/` filter as typed, and lowercased for matching.
-    pub filter: String,
+    pub filter: TextInput,
     needle: String,
     /// The last listing of every folder visited (yazi's trick): a folder seen
     /// before shows at once while its fresh listing is read, and the parent
@@ -149,7 +150,7 @@ impl FilesState {
             error: None,
             reselect: None,
             offset: 0,
-            filter: String::new(),
+            filter: TextInput::new(""),
             needle: String::new(),
             cache: HashMap::new(),
         }
@@ -178,9 +179,14 @@ impl FilesState {
     }
 
     /// Narrow the list to the names containing `text` (case-insensitive).
-    pub fn set_filter(&mut self, text: String) {
-        self.needle = text.to_lowercase();
-        self.filter = text;
+    pub fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.refilter();
+    }
+
+    /// The list after the filter changed: back to the first row.
+    pub fn refilter(&mut self) {
+        self.needle = self.filter.to_lowercase();
         self.selected = 0;
     }
 

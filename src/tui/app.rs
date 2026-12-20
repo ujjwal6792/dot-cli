@@ -16,11 +16,13 @@ pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
 use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
+use super::input::{Edited, TextInput};
 use super::jobs::{
     Acted, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
     KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
     KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, Shown, ShownHunk, ValuesView,
 };
+use super::list;
 use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::conflicts::Pick;
@@ -348,7 +350,7 @@ impl ValueEdit {
 #[derive(Debug, Clone)]
 pub struct ValueInput {
     pub edit: ValueEdit,
-    pub text: String,
+    pub text: TextInput,
 }
 
 /// The Values screen (`V`).
@@ -459,7 +461,7 @@ pub struct Picker {
     pub what: PickFor,
     /// (shown text, picked value).
     pub rows: Vec<(String, String)>,
-    pub filter: String,
+    pub filter: TextInput,
     pub cursor: usize,
     /// Wire only: the file's stand-in text is typed next (the CLI's `--literal`).
     pub literal: bool,
@@ -470,7 +472,7 @@ impl Picker {
         Self {
             what,
             rows,
-            filter: String::new(),
+            filter: TextInput::new(""),
             cursor: 0,
             literal: false,
         }
@@ -551,10 +553,24 @@ impl AssignEditor {
     }
 }
 
+/// What follows a change to a text input's text.
+#[derive(Debug, Clone, Copy)]
+enum AfterEdit {
+    Nothing,
+    /// The wire picker's rows narrow: back to the first.
+    Picker,
+    /// A typed setting's refusal no longer applies.
+    Setting,
+    /// The Settings rows narrow: back to the first.
+    Settings,
+    /// The focused panel's `/` filter.
+    Filter,
+}
+
 /// The commit message being typed.
 #[derive(Debug, Clone)]
 pub struct CommitBox {
-    pub text: String,
+    pub text: TextInput,
     pub amend: bool,
 }
 
@@ -602,11 +618,11 @@ impl LoadSteps {
 /// A modal dialog over the main screen.
 #[derive(Debug)]
 pub enum Dialog {
-    GitCreate(String),
+    GitCreate(TextInput),
     /// `n` on the Remotes tab: the name first, then (`url` is `Some`) the URL.
     RemoteAdd {
-        name: String,
-        url: Option<String>,
+        name: TextInput,
+        url: Option<TextInput>,
     },
     GitConfirm {
         op: GitOp,
@@ -639,7 +655,7 @@ pub enum Dialog {
     /// `u` in the sync dialog: the vault passphrase (masked).
     SyncUnlock {
         plan: Box<crate::sync::Plan>,
-        text: String,
+        text: TextInput,
     },
     ConfirmRevert(String),
     /// The merge that takes the remote's commits in, to confirm.
@@ -662,7 +678,7 @@ pub enum Dialog {
     /// Settings: a number or text, refused with the CLI's message when invalid.
     SettingInput {
         key: &'static str,
-        text: String,
+        text: TextInput,
         error: Option<String>,
     },
     /// Settings: the preview of a repository-wide change; y adds it as a
@@ -763,7 +779,7 @@ pub struct App {
     /// Typing a `/` filter in the focused panel (Files or Changes).
     pub filtering: bool,
     /// The `/` filter of the Changes panel (Files keeps its own).
-    pub changes_filter: String,
+    pub changes_filter: TextInput,
     commit_limit: usize,
     /// The file whose history the Commits tab shows (`H`); `None` is all history.
     pub commit_path: Option<String>,
@@ -868,7 +884,7 @@ impl App {
             diff_width: 0,
             diff_asked: false,
             filtering: false,
-            changes_filter: String::new(),
+            changes_filter: TextInput::new(""),
             commit_limit: 50,
             commit_path: None,
             store,
@@ -1723,7 +1739,10 @@ impl App {
             }
             Acted::Amend(text) => (
                 Said::plain(String::new()),
-                Some(Dialog::Commit(CommitBox { text, amend: true })),
+                Some(Dialog::Commit(CommitBox {
+                    text: TextInput::lines(text),
+                    amend: true,
+                })),
             ),
             Acted::Said(message) => (Said::plain(message), None),
         };
@@ -1884,8 +1903,9 @@ impl App {
             Dialog::Review(mut r) => {
                 match act {
                     Act::Cancel => return true,
-                    Act::Down => r.cursor = (r.cursor + 1).min(r.items.len().saturating_sub(1)),
-                    Act::Up => r.cursor = r.cursor.saturating_sub(1),
+                    Act::Down | Act::Up => {
+                        list::step(&mut r.cursor, act, r.items.len());
+                    }
                     Act::Check => {
                         if let Some(id) = r.items.get(r.cursor).and_then(|i| i.id)
                             && !self.unchecked.remove(&id)
@@ -1914,7 +1934,9 @@ impl App {
             Dialog::Commit(mut b) => {
                 match act {
                     Act::Cancel => return true,
-                    Act::NewLine => b.text.push('\n'),
+                    Act::NewLine => {
+                        b.text.new_line();
+                    }
                     Act::Submit if b.text.trim().is_empty() => {
                         self.message = Some("the commit message is empty".into())
                     }
@@ -1924,9 +1946,6 @@ impl App {
                             amend: b.amend,
                         });
                         return true;
-                    }
-                    Act::DeleteChar => {
-                        b.text.pop();
                     }
                     _ => handled = false,
                 }
@@ -1971,7 +1990,7 @@ impl App {
                 Act::Unlock if !plan.vault_locked.is_empty() => {
                     self.dialog = Some(Dialog::SyncUnlock {
                         plan,
-                        text: String::new(),
+                        text: TextInput::new(""),
                     })
                 }
                 Act::Cancel => {}
@@ -1980,12 +1999,10 @@ impl App {
                     self.dialog = Some(Dialog::Sync(plan))
                 }
             },
-            Dialog::SyncUnlock { plan, mut text } => match act {
+            Dialog::SyncUnlock { plan, text } => match act {
                 Act::Cancel => self.dialog = Some(Dialog::Sync(plan)),
-                Act::Submit => self.request_action(ActionReq::SyncUnlock(plan, Secret(text))),
-                Act::DeleteChar => {
-                    text.pop();
-                    self.dialog = Some(Dialog::SyncUnlock { plan, text });
+                Act::Submit => {
+                    self.request_action(ActionReq::SyncUnlock(plan, Secret(text.into_text())))
                 }
                 _ => {
                     handled = false;
@@ -2000,22 +2017,15 @@ impl App {
                     self.dialog = Some(Dialog::ConfirmPush(shown))
                 }
             },
-            Dialog::GitCreate(mut name) => match act {
+            Dialog::GitCreate(name) => match act {
                 Act::Cancel => {}
-                Act::Submit => self.git_preview(GitOp::Create(name)),
-                Act::DeleteChar => {
-                    name.pop();
-                    self.dialog = Some(Dialog::GitCreate(name));
-                }
+                Act::Submit => self.git_preview(GitOp::Create(name.into_text())),
                 _ => {
                     handled = false;
                     self.dialog = Some(Dialog::GitCreate(name))
                 }
             },
-            Dialog::RemoteAdd {
-                mut name,
-                url: None,
-            } => match act {
+            Dialog::RemoteAdd { name, url: None } => match act {
                 Act::Cancel => {}
                 Act::Submit if name.is_empty() => {
                     self.message = Some("type a name for the remote".into());
@@ -2024,12 +2034,8 @@ impl App {
                 Act::Submit => {
                     self.dialog = Some(Dialog::RemoteAdd {
                         name,
-                        url: Some(String::new()),
+                        url: Some(TextInput::new("")),
                     })
-                }
-                Act::DeleteChar => {
-                    name.pop();
-                    self.dialog = Some(Dialog::RemoteAdd { name, url: None });
                 }
                 _ => {
                     handled = false;
@@ -2038,7 +2044,7 @@ impl App {
             },
             Dialog::RemoteAdd {
                 name,
-                url: Some(mut url),
+                url: Some(url),
             } => match act {
                 Act::Cancel => {}
                 Act::Submit if url.trim().is_empty() => {
@@ -2048,13 +2054,8 @@ impl App {
                         url: Some(url),
                     });
                 }
-                Act::Submit => self.git_preview(GitOp::RemoteAdd(name, url.trim().to_string())),
-                Act::DeleteChar => {
-                    url.pop();
-                    self.dialog = Some(Dialog::RemoteAdd {
-                        name,
-                        url: Some(url),
-                    });
+                Act::Submit => {
+                    self.git_preview(GitOp::RemoteAdd(name.into_text(), url.trim().to_string()))
                 }
                 _ => {
                     handled = false;
@@ -2089,11 +2090,11 @@ impl App {
                 }
             },
             Dialog::Assign(mut e) if e.variant => {
-                let last = e.rows.len().saturating_sub(1);
                 match act {
                     Act::Cancel => return true,
-                    Act::Down => e.cursor = (e.cursor + 1).min(last),
-                    Act::Up => e.cursor = e.cursor.saturating_sub(1),
+                    Act::Down | Act::Up => {
+                        list::step(&mut e.cursor, act, e.rows.len());
+                    }
                     Act::Submit => {
                         if let Some(r) = e.rows.get(e.cursor) {
                             self.request_action(ActionReq::Variant(
@@ -2108,11 +2109,11 @@ impl App {
                 self.dialog = Some(Dialog::Assign(e));
             }
             Dialog::Assign(mut e) => {
-                let last = e.rows.len().saturating_sub(1);
                 match act {
                     Act::Cancel => return true,
-                    Act::Down => e.cursor = (e.cursor + 1).min(last),
-                    Act::Up => e.cursor = e.cursor.saturating_sub(1),
+                    Act::Down | Act::Up => {
+                        list::step(&mut e.cursor, act, e.rows.len());
+                    }
                     Act::Cycle => e.cycle(),
                     Act::Include | Act::Exclude | Act::Unset => {
                         if let Some(r) = e.rows.get_mut(e.cursor) {
@@ -2137,14 +2138,11 @@ impl App {
                 self.dialog = Some(Dialog::Assign(e));
             }
             Dialog::Pick(mut p) => {
-                let last = p.shown().len().saturating_sub(1);
+                let len = p.shown().len();
                 match act {
                     Act::Cancel => return true,
-                    Act::Down => p.cursor = (p.cursor + 1).min(last),
-                    Act::Up => p.cursor = p.cursor.saturating_sub(1),
-                    Act::DeleteChar => {
-                        p.filter.pop();
-                        p.cursor = 0;
+                    Act::Down | Act::Up => {
+                        list::step(&mut p.cursor, act, len);
                     }
                     Act::Literal => p.literal = !p.literal,
                     Act::Submit => {
@@ -2159,7 +2157,7 @@ impl App {
                                     name: name.clone(),
                                     path: row,
                                 },
-                                text: String::new(),
+                                text: TextInput::new(""),
                             });
                             return true;
                         }
@@ -2215,89 +2213,94 @@ impl App {
         handled
     }
 
-    /// A character typed into the open text field, if any.
-    fn type_char(&mut self, key: KeyEvent) {
-        let KeyCode::Char(c) = key.code else { return };
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return;
-        }
-        self.insert_char(c)
-    }
-
     /// Pasted text goes into the open text field and is never a key: the commit
     /// box keeps its line breaks, a one-line field takes the first line, and
     /// with no field open nothing happens.
     fn paste(&mut self, text: &str) {
         self.message = None;
-        if let Some(o) = self.onboarding.as_mut() {
-            let first = text.lines().next().unwrap_or("");
-            return first.chars().for_each(|c| o.type_char(c));
-        }
-        if let Some(Dialog::Commit(b)) = &mut self.dialog {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            b.text
-                .extend(text.chars().filter(|c| *c == '\n' || !c.is_control()));
-            return;
-        }
-        let first = text.lines().next().unwrap_or("");
-        first
-            .chars()
-            .filter(|c| !c.is_control())
-            .for_each(|c| self.insert_char(c));
+        self.edit_input(|i| i.paste(text));
     }
 
-    /// One character into the open text field, if any.
-    fn insert_char(&mut self, c: char) {
-        if self.dialog.is_none() && self.settings_type(c) {
-            return;
+    /// Edit the text input keys go to, if one is open; what depends on its
+    /// text follows. False when no input is open.
+    fn edit_input(&mut self, f: impl FnOnce(&mut TextInput) -> Edited) -> bool {
+        if let Some(o) = self.onboarding.as_mut() {
+            return o.edit(f);
         }
-        if self.filtering && self.dialog.is_none() {
-            let mut text = self.filter_text();
-            text.push(c);
-            return self.set_filter(text);
+        let Some((input, then)) = self.input_mut() else {
+            return false;
+        };
+        if f(input).text() {
+            self.edited(then);
         }
-        match (&mut self.dialog, &mut self.values) {
-            (Some(Dialog::SettingInput { text, error, .. }), _) => {
-                text.push(c);
-                *error = None;
+        true
+    }
+
+    /// The text input of the top layer, and what follows a change to it.
+    fn input_mut(&mut self) -> Option<(&mut TextInput, AfterEdit)> {
+        let scope = self.scope();
+        if !scope.is_text_input() {
+            return None;
+        }
+        let files = self.focus == Panel::Files;
+        Some(
+            match (
+                scope,
+                &mut self.dialog,
+                &mut self.values,
+                &mut self.settings,
+            ) {
+                (_, Some(Dialog::Commit(b)), ..) => (&mut b.text, AfterEdit::Nothing),
+                (_, Some(Dialog::SyncUnlock { text, .. }), ..) => (text, AfterEdit::Nothing),
+                (_, Some(Dialog::GitCreate(name)), ..) => (name, AfterEdit::Nothing),
+                (_, Some(Dialog::RemoteAdd { name, url: None }), ..) => (name, AfterEdit::Nothing),
+                (_, Some(Dialog::RemoteAdd { url: Some(url), .. }), ..) => {
+                    (url, AfterEdit::Nothing)
+                }
+                (_, Some(Dialog::Pick(p)), ..) => (&mut p.filter, AfterEdit::Picker),
+                (_, Some(Dialog::SettingInput { text, .. }), ..) => (text, AfterEdit::Setting),
+                (Scope::ValueInput, _, Some(ValuesScreen { input: Some(i), .. }), _) => {
+                    (&mut i.text, AfterEdit::Nothing)
+                }
+                (Scope::SettingsFilter, _, _, Some(s)) => (&mut s.filter, AfterEdit::Settings),
+                (Scope::Filter, ..) if files => (&mut self.files.filter, AfterEdit::Filter),
+                (Scope::Filter, ..) => (&mut self.changes_filter, AfterEdit::Filter),
+                _ => return None,
+            },
+        )
+    }
+
+    fn edited(&mut self, then: AfterEdit) {
+        match (then, &mut self.dialog) {
+            (AfterEdit::Picker, Some(Dialog::Pick(p))) => p.cursor = 0,
+            (AfterEdit::Setting, Some(Dialog::SettingInput { error, .. })) => *error = None,
+            (AfterEdit::Settings, _) => {
+                if let Some(s) = &mut self.settings {
+                    s.selected = 0;
+                }
             }
-            (Some(Dialog::Commit(b)), _) => b.text.push(c),
-            (Some(Dialog::SyncUnlock { text, .. }), _) => text.push(c),
-            (Some(Dialog::GitCreate(name)), _) => name.push(c),
-            (Some(Dialog::RemoteAdd { name, url: None }), _) if !c.is_whitespace() => name.push(c),
-            (Some(Dialog::RemoteAdd { url: Some(url), .. }), _) => url.push(c),
-            (Some(Dialog::Pick(p)), _) if matches!(p.what, PickFor::Wire(_)) => {
-                p.filter.push(c);
-                p.cursor = 0;
-            }
-            (None, Some(ValuesScreen { input: Some(i), .. }))
-                if self.conflict.is_none() && self.staging.is_none() && !self.show_help =>
-            {
-                i.text.push(c)
-            }
+            (AfterEdit::Filter, _) => self.refilter(),
             _ => {}
         }
     }
 
-    /// The `/` filter of the focused panel.
-    pub fn filter_text(&self) -> String {
+    /// Clear the focused panel's `/` filter.
+    fn clear_filter(&mut self) {
         match self.focus {
-            Panel::Files => self.files.filter.clone(),
-            _ => self.changes_filter.clone(),
+            Panel::Files => self.files.filter.clear(),
+            _ => self.changes_filter.clear(),
         }
+        self.refilter();
     }
 
-    /// Narrow the focused panel's list; the selection goes back to the first row.
-    fn set_filter(&mut self, text: String) {
+    /// The focused panel's list after its filter changed; the selection goes
+    /// back to the first row.
+    fn refilter(&mut self) {
         if self.focus == Panel::Files {
-            self.files.set_filter(text);
+            self.files.refilter();
             self.range_anchor = None;
             self.request_preview();
         } else {
-            self.changes_filter = text;
             self.changes_selected = 0;
             self.request_diff();
         }
@@ -2316,12 +2319,7 @@ impl App {
             Act::Submit => self.filtering = false,
             Act::Cancel => {
                 self.filtering = false;
-                self.set_filter(String::new());
-            }
-            Act::DeleteChar => {
-                let mut text = self.filter_text();
-                text.pop();
-                self.set_filter(text);
+                self.clear_filter();
             }
             Act::Down | Act::Up => {
                 let scope = self.base_scope();
@@ -2396,11 +2394,8 @@ impl App {
     fn machines_act(&mut self, act: Act) -> bool {
         let n = self.machine_count();
         match act {
-            Act::Down => {
-                self.machines_selected = (self.machines_selected + 1).min(n.saturating_sub(1));
-            }
-            Act::Up => {
-                self.machines_selected = self.machines_selected.saturating_sub(1);
+            Act::Down | Act::Up => {
+                list::step(&mut self.machines_selected, act, n);
             }
             Act::Preview => {
                 let Some(name) = self
@@ -2622,11 +2617,8 @@ impl App {
             return true;
         }
         match act {
-            Act::Down => {
-                self.changes_selected = (self.changes_selected + 1).min(rows.saturating_sub(1));
-            }
-            Act::Up => {
-                self.changes_selected = self.changes_selected.saturating_sub(1);
+            Act::Down | Act::Up => {
+                list::step(&mut self.changes_selected, act, rows);
             }
             Act::History => {
                 if let Some(c) = selected {
@@ -2644,7 +2636,7 @@ impl App {
                 return true;
             }
             Act::ClearFilter => {
-                self.set_filter(String::new());
+                self.clear_filter();
                 return true;
             }
             Act::Apply => {
@@ -2705,7 +2697,7 @@ impl App {
                     self.message = Some("nothing is staged".into());
                 } else {
                     self.dialog = Some(Dialog::Commit(CommitBox {
-                        text: self.import_prefill(),
+                        text: TextInput::lines(self.import_prefill()),
                         amend: false,
                     }));
                 }
@@ -2768,7 +2760,9 @@ impl App {
                 self.act(scope, act);
             }
             None if self.scope() == Scope::KeyCapture => self.capture_key(key),
-            None => self.type_char(key),
+            None => {
+                self.edit_input(|i| i.key(&key));
+            }
         }
     }
 
@@ -2881,6 +2875,9 @@ impl App {
     /// Run an action of `scope` (from a key or the `x` menu). Panels and
     /// screens fall back to the global actions. False when nothing handles it.
     pub fn act(&mut self, scope: Scope, act: Act) -> bool {
+        if act == Act::DeleteChar && scope.is_text_input() && !scope.is_onboarding() {
+            return self.edit_input(TextInput::delete_back);
+        }
         let done = match scope {
             Scope::Global | Scope::Status => false,
             Scope::Files => self.files_act(act),
@@ -3004,8 +3001,9 @@ impl App {
         let n = self.keymap.menu(m.scope).len();
         match act {
             Act::Close => self.menu = None,
-            Act::Down => m.cursor = (m.cursor + 1).min(n.saturating_sub(1)),
-            Act::Up => m.cursor = m.cursor.saturating_sub(1),
+            Act::Down | Act::Up => {
+                list::step(&mut m.cursor, act, n);
+            }
             Act::Run => {
                 let (scope, cursor) = (m.scope, m.cursor);
                 self.menu = None;
@@ -3202,14 +3200,9 @@ impl App {
 
     /// The files of a commit have focus.
     fn commit_files_act(&mut self, act: Act) -> bool {
-        let last = self.commit_files.len().saturating_sub(1);
         match act {
-            Act::Down => {
-                self.commit_file_selected = (self.commit_file_selected + 1).min(last);
-                self.commit_diff();
-            }
-            Act::Up => {
-                self.commit_file_selected = self.commit_file_selected.saturating_sub(1);
+            Act::Down | Act::Up => {
+                list::step(&mut self.commit_file_selected, act, self.commit_files.len());
                 self.commit_diff();
             }
             Act::Diff => self.commit_level = 2,
@@ -3249,9 +3242,10 @@ impl App {
         let remote = self.remotes.get(self.git_selected).map(|r| r.name.clone());
         let stash = self.stashes.get(self.git_selected).map(|s| s.id.clone());
         match act {
-            Act::Down => self.git_selected = (self.git_selected + 1).min(n.saturating_sub(1)),
-            Act::Up => self.git_selected = self.git_selected.saturating_sub(1),
-            Act::NewBranch => self.dialog = Some(Dialog::GitCreate(String::new())),
+            Act::Down | Act::Up => {
+                list::step(&mut self.git_selected, act, n);
+            }
+            Act::NewBranch => self.dialog = Some(Dialog::GitCreate(TextInput::new(""))),
             Act::Switch => {
                 if let Some(b) = branch {
                     self.git_preview(GitOp::Switch(b));
@@ -3270,7 +3264,7 @@ impl App {
                     ""
                 };
                 self.dialog = Some(Dialog::RemoteAdd {
-                    name: name.into(),
+                    name: TextInput::word(name),
                     url: None,
                 })
             }
@@ -3315,8 +3309,7 @@ impl App {
                 }
             }
             Act::Down => {
-                self.commit_selected =
-                    (self.commit_selected + 1).min(self.commits.len().saturating_sub(1));
+                list::step(&mut self.commit_selected, act, self.commits.len());
                 if self.commit_selected + 1 == self.commits.len()
                     && self.commits.len() == self.commit_limit
                 {
@@ -3326,7 +3319,7 @@ impl App {
                 self.commit_diff();
             }
             Act::Up => {
-                self.commit_selected = self.commit_selected.saturating_sub(1);
+                list::step(&mut self.commit_selected, act, self.commits.len());
                 self.commit_diff();
             }
             Act::CommitFiles => self.open_commit_files(),
@@ -3487,8 +3480,9 @@ impl App {
             StagingRow::Header(h) | StagingRow::Line(h, _) => h,
         };
         match act {
-            Act::Down => sc.cursor = (sc.cursor + 1).min(rows.len().saturating_sub(1)),
-            Act::Up => sc.cursor = sc.cursor.saturating_sub(1),
+            Act::Down | Act::Up => {
+                list::step(&mut sc.cursor, act, rows.len());
+            }
             Act::NextHunk => {
                 let h = at.map_or(0, hunk_of);
                 if let Some(i) = rows.iter().position(|r| *r == StagingRow::Header(h + 1)) {
@@ -3607,8 +3601,9 @@ impl App {
         };
         let n = data.shown.len();
         match act {
-            Act::Down => c.cursor = (c.cursor + 1).min(n.saturating_sub(1)),
-            Act::Up => c.cursor = c.cursor.saturating_sub(1),
+            Act::Down | Act::Up => {
+                list::step(&mut c.cursor, act, n);
+            }
             Act::PickLocal | Act::PickIncoming | Act::PickBoth if n > 0 => {
                 c.picks[c.cursor] = Some(match act {
                     Act::PickLocal => Pick::Local,
@@ -3668,19 +3663,16 @@ impl App {
         let Some(v) = &mut self.values else {
             return false;
         };
-        if let Some(input) = &mut v.input {
+        if v.input.is_some() {
             match act {
                 Act::Cancel => v.input = None,
-                Act::DeleteChar => {
-                    input.text.pop();
-                }
                 Act::Submit => {
                     let input = v.input.take().expect("checked");
                     let text = input.text.trim().to_string();
                     let secret_req = match &input.edit {
                         ValueEdit::Unlock => {
                             // The passphrase is not trimmed.
-                            self.request_action(ActionReq::Unlock(Secret(input.text)));
+                            self.request_action(ActionReq::Unlock(Secret(input.text.into_text())));
                             return true;
                         }
                         ValueEdit::WireLiteral { name, path } => {
@@ -3755,16 +3747,11 @@ impl App {
         let Some(v) = &mut self.values else {
             return false;
         };
-        let last = v.rows.len().saturating_sub(1);
         match act {
             Act::Close => self.values = None,
-            Act::Down => {
+            Act::Down | Act::Up => {
                 v.shown = None;
-                v.selected = (v.selected + 1).min(last);
-            }
-            Act::Up => {
-                v.shown = None;
-                v.selected = v.selected.saturating_sub(1);
+                list::step(&mut v.selected, act, v.rows.len());
             }
             Act::Show => {
                 let name = v.rows.get(v.selected).map(|r| r.name.clone());
@@ -3776,19 +3763,19 @@ impl App {
             Act::NewVariable => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::New,
-                    text: String::new(),
+                    text: TextInput::new(""),
                 })
             }
             Act::NewSecret => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::NewSecret,
-                    text: String::new(),
+                    text: TextInput::new(""),
                 })
             }
             Act::Unlock => {
                 v.input = Some(ValueInput {
                     edit: ValueEdit::Unlock,
-                    text: String::new(),
+                    text: TextInput::new(""),
                 })
             }
             Act::Lock => self.request_action(ActionReq::Lock),
@@ -3805,11 +3792,11 @@ impl App {
                             (false, true) => ValueEdit::Override(row.name.clone()),
                             (false, false) => ValueEdit::Default(row.name.clone()),
                         },
-                        text: if over || secret {
+                        text: TextInput::new(if over || secret {
                             String::new()
                         } else {
                             row.default.clone()
-                        },
+                        }),
                     });
                 }
             }
@@ -3994,11 +3981,8 @@ impl App {
     fn pending_act(&mut self, act: Act) -> bool {
         let n = self.pending.items.len();
         match act {
-            Act::Down => {
-                self.pending_selected = (self.pending_selected + 1).min(n.saturating_sub(1));
-            }
-            Act::Up => {
-                self.pending_selected = self.pending_selected.saturating_sub(1);
+            Act::Down | Act::Up => {
+                list::step(&mut self.pending_selected, act, n);
             }
             Act::Check => {
                 if let Some(id) = self.selected_item().and_then(|i| i.id)
@@ -4155,7 +4139,7 @@ impl App {
                     if self.files.filter.is_empty() {
                         self.close_browser();
                     } else {
-                        self.set_filter(String::new());
+                        self.clear_filter();
                     }
                 }
             }
@@ -4168,7 +4152,7 @@ impl App {
             Act::Open => {
                 if self.files.enter() {
                     self.range_anchor = None;
-                    self.files.set_filter(String::new());
+                    self.files.clear_filter();
                     self.reload_listing(None);
                 }
             }
@@ -4176,7 +4160,7 @@ impl App {
                 let left = self.files.cwd.file_name().map(std::ffi::OsString::from);
                 if self.files.leave() {
                     self.range_anchor = None;
-                    self.files.set_filter(String::new());
+                    self.files.clear_filter();
                     self.reload_listing(left);
                 }
             }
@@ -5080,7 +5064,7 @@ mod tests {
             ]
         );
         // A filter does not rename a row.
-        a.changes_filter = "a/x".into();
+        a.changes_filter = TextInput::new("a/x");
         let names: Vec<String> = a
             .change_tree()
             .into_iter()
@@ -5174,7 +5158,7 @@ mod tests {
                 if scope == Scope::ValueInput {
                     a.values.as_mut().unwrap().input = Some(ValueInput {
                         edit: ValueEdit::New,
-                        text: String::new(),
+                        text: TextInput::new(""),
                     });
                 }
                 None
@@ -5231,7 +5215,7 @@ mod tests {
                 scroll: 0,
             }),
             Scope::Commit => Some(Dialog::Commit(CommitBox {
-                text: String::new(),
+                text: TextInput::lines(""),
                 amend: false,
             })),
             Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(
@@ -5268,16 +5252,16 @@ mod tests {
             Scope::SyncLocked => Some(Dialog::Sync(plan(true))),
             Scope::SyncUnlock => Some(Dialog::SyncUnlock {
                 plan: plan(true),
-                text: String::new(),
+                text: TextInput::new(""),
             }),
-            Scope::NewBranch => Some(Dialog::GitCreate(String::new())),
+            Scope::NewBranch => Some(Dialog::GitCreate(TextInput::new(""))),
             Scope::RemoteName => Some(Dialog::RemoteAdd {
-                name: "origin".into(),
+                name: TextInput::word("origin"),
                 url: None,
             }),
             Scope::RemoteUrl => Some(Dialog::RemoteAdd {
-                name: "origin".into(),
-                url: Some(String::new()),
+                name: TextInput::word("origin"),
+                url: Some(TextInput::new("")),
             }),
             Scope::Assign | Scope::Variant => {
                 let mut e = AssignEditor::new(vec![".zshrc".into()], Vec::new());
@@ -5314,7 +5298,7 @@ mod tests {
             }),
             Scope::SettingInput => Some(Dialog::SettingInput {
                 key: "fetch_interval_minutes",
-                text: "5".into(),
+                text: TextInput::new("5"),
                 error: None,
             }),
             Scope::SettingConfirm => Some(Dialog::SettingConfirm(Box::new(Item {

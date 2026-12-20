@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use super::actions::{self, Keymap, Scope};
 use super::app::{App, BulkEntry, Dialog, Load, Panel, Review, ScreenMode};
+use super::input::{CURSOR, TextInput};
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
@@ -219,7 +220,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         );
         f.render_widget(
             Paragraph::new(vec![
-                Line::from(format!("{}█", i.edit.shown(&i.text))),
+                Line::from(i.text.with_cursor(&i.edit.shown(&i.text))),
                 Line::styled(
                     keys.trim_start().to_string(),
                     Style::default().fg(pal().warning),
@@ -336,9 +337,12 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
         .min(lines.len().saturating_sub(room));
     let title = if s.filtering || !s.filter.is_empty() {
         format!(
-            " Settings  /{}{} {}/{} ",
-            s.filter,
-            if s.filtering { "█" } else { "" },
+            " Settings  /{} {}/{} ",
+            if s.filtering {
+                s.filter.shown()
+            } else {
+                s.filter.to_string()
+            },
             rows.len(),
             s.entries.len() + s.keys.len()
         )
@@ -1427,19 +1431,29 @@ fn file_code(changes: &[crate::changes::Change]) -> Vec<Span<'static>> {
 
 /// `/text█  3/1500`: the filter, its last characters when it is long.
 fn filter_line(
-    text: &str,
+    text: &TextInput,
     editing: bool,
     shown: usize,
     total: usize,
     width: usize,
 ) -> Line<'static> {
     let count = format!("  {shown}/{total}");
-    let room = width.saturating_sub(count.chars().count() + 2);
+    let room = width.saturating_sub(count.chars().count() + 2) + usize::from(editing);
+    let text = if editing {
+        text.shown()
+    } else {
+        text.to_string()
+    };
     let skip = text.chars().count().saturating_sub(room);
-    let tail: String = text.chars().skip(skip).collect();
+    // Moved left of what fits, the cursor's row starts the window.
+    let skip = text
+        .chars()
+        .position(|c| editing && c == CURSOR)
+        .map_or(skip, |at| skip.min(at));
+    let tail: String = text.chars().skip(skip).take(room).collect();
     let yellow = Style::default().fg(pal().warning);
     Line::from(vec![
-        Span::styled(format!("/{tail}{}", if editing { "█" } else { "" }), yellow),
+        Span::styled(format!("/{tail}"), yellow),
         Span::styled(count, Style::default().fg(pal().muted)),
     ])
 }
@@ -2247,15 +2261,20 @@ fn draw_dialog(
             (" Details ".to_string(), l)
         }
         Dialog::Commit(b) => {
+            let cursor = Style::default().fg(pal().warning);
             let mut l: Vec<Line> = b
                 .text
+                .shown()
                 .split('\n')
-                .map(|t| Line::from(t.to_string()))
+                .map(|t| match t.split_once(CURSOR) {
+                    Some((before, after)) => Line::from(vec![
+                        Span::raw(before.to_string()),
+                        Span::styled(CURSOR.to_string(), cursor),
+                        Span::raw(after.to_string()),
+                    ]),
+                    None => Line::from(t.to_string()),
+                })
                 .collect();
-            if let Some(last) = l.last_mut() {
-                last.spans
-                    .push(Span::styled("█", Style::default().fg(pal().warning)));
-            }
             l.push(Line::from(""));
             (
                 if b.amend {
@@ -2318,11 +2337,11 @@ fn draw_dialog(
         }
         Dialog::GitCreate(name) => (
             " New branch ".to_string(),
-            vec![Line::from(format!("Name: {name}█"))],
+            vec![Line::from(format!("Name: {}", name.shown()))],
         ),
         Dialog::RemoteAdd { name, url: None } => (
             " New remote 1/2: name ".to_string(),
-            vec![Line::from(format!("Name: {name}█"))],
+            vec![Line::from(format!("Name: {}", name.shown()))],
         ),
         Dialog::RemoteAdd {
             name,
@@ -2331,7 +2350,7 @@ fn draw_dialog(
             " New remote 2/2: URL ".to_string(),
             vec![
                 Line::from(format!("Name: {name}")),
-                Line::from(format!("URL:  {url}█")),
+                Line::from(format!("URL:  {}", url.shown())),
             ],
         ),
         Dialog::GitConfirm { op, preview, .. } => {
@@ -2378,7 +2397,7 @@ fn draw_dialog(
                 .collect();
             l.push(Line::from(format!(
                 "Vault passphrase: {}",
-                "•".repeat(text.chars().count())
+                text.with_cursor(&"•".repeat(text.chars().count()))
             )));
             (" Sync: unlock the vault ".to_string(), l)
         }
@@ -2483,8 +2502,8 @@ fn draw_dialog(
                     Style::default().fg(pal().muted),
                 ));
                 l.push(Line::from(format!(
-                    "/{}█ {}/{}",
-                    p.filter,
+                    "/{} {}/{}",
+                    p.filter.shown(),
                     shown.len(),
                     p.rows.len()
                 )));
@@ -2529,7 +2548,7 @@ fn draw_dialog(
             let expected = crate::prefs::def(key).map_or(String::new(), crate::prefs::expected);
             let mut l = vec![
                 Line::from(format!("Allowed: {expected}")),
-                Line::from(format!("{key}: {text}█")),
+                Line::from(format!("{key}: {}", text.shown())),
             ];
             if let Some(e) = error {
                 l.push(Line::styled(e.clone(), Style::default().fg(pal().error)));

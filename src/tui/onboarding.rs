@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -18,6 +18,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::actions::{self, Act, Scope};
 use super::app::{App, Panel};
+use super::input::{Edited, TextInput};
 use super::jobs::{Jobs, KEY_ONBOARD, Payload};
 use super::ui::pal;
 use crate::hide::HideRules;
@@ -95,7 +96,7 @@ impl Field {
 
 struct Input {
     field: Field,
-    text: String,
+    text: TextInput,
 }
 
 /// What a confirmation runs.
@@ -126,7 +127,7 @@ enum Screen {
     /// The recovery code, shown once, and the confirmation being typed.
     Code {
         code: String,
-        text: String,
+        text: TextInput,
     },
     Confirm(Confirm),
     Pick,
@@ -222,7 +223,7 @@ fn capped(mut lines: Vec<String>, cap: usize) -> Vec<String> {
 fn input(field: Field, text: impl Into<String>) -> Screen {
     Screen::Input(Input {
         field,
-        text: text.into(),
+        text: TextInput::new(text),
     })
 }
 
@@ -453,16 +454,17 @@ impl Onboarding {
 
     // ---- keys ------------------------------------------------------------------
 
-    pub(super) fn type_char(&mut self, c: char) {
-        self.error = None;
+    /// Edit the question's answer, if the screen asks one. False when not.
+    pub(super) fn edit(&mut self, f: impl FnOnce(&mut TextInput) -> Edited) -> bool {
         let text = match &mut self.screen {
             Screen::Input(i) => &mut i.text,
             Screen::Code { text, .. } => text,
-            _ => return,
+            _ => return false,
         };
-        if !c.is_control() {
-            text.push(c);
+        if f(text).text() {
+            self.error = None;
         }
+        true
     }
 
     pub(super) fn act(&mut self, act: Act, store: &Arc<Store>, jobs: &mut Jobs) -> bool {
@@ -480,11 +482,7 @@ impl Onboarding {
             (Scope::OnboardMenu | Scope::OnboardDoneFirst, Act::Quit) => self.quit = true,
             (Scope::OnboardInput | Scope::OnboardGh, Act::Submit) => self.submit(store, jobs),
             (Scope::OnboardInput | Scope::OnboardGh, Act::DeleteChar) => {
-                match &mut self.screen {
-                    Screen::Input(i) => i.text.pop(),
-                    Screen::Code { text, .. } => text.pop(),
-                    _ => None,
-                };
+                self.edit(TextInput::delete_back);
             }
             (Scope::OnboardGh, Act::Edit) => {
                 self.screen = input(Field::Url, self.answers.url.clone());
@@ -498,11 +496,8 @@ impl Onboarding {
                     self.pick.checked.insert(c);
                 }
             }
-            (Scope::OnboardPick, Act::Down) => {
-                self.pick.cursor = (self.pick.cursor + 1).min(self.pick.items.len() - 1);
-            }
-            (Scope::OnboardPick, Act::Up) => {
-                self.pick.cursor = self.pick.cursor.saturating_sub(1);
+            (Scope::OnboardPick, Act::Down | Act::Up) => {
+                super::list::step(&mut self.pick.cursor, act, self.pick.items.len());
             }
             (Scope::OnboardPick, Act::Submit) => self.submit_pick(store, jobs),
             (Scope::OnboardDone | Scope::OnboardDoneFirst, Act::Submit) => {
@@ -656,14 +651,14 @@ impl Onboarding {
                     return self.fail("type a passphrase");
                 }
                 self.answers.pass = match &self.screen {
-                    Screen::Input(i) => i.text.clone(),
+                    Screen::Input(i) => i.text.to_string(),
                     _ => unreachable!(),
                 };
                 self.screen = input(Field::Repeat, "");
             }
             Field::Repeat => {
                 let repeated = match &self.screen {
-                    Screen::Input(i) => i.text.clone(),
+                    Screen::Input(i) => i.text.to_string(),
                     _ => unreachable!(),
                 };
                 let pass = self.answers.pass.clone();
@@ -677,7 +672,7 @@ impl Onboarding {
                     return self.advance(store, jobs);
                 }
                 let pass = match &self.screen {
-                    Screen::Input(i) => i.text.clone(),
+                    Screen::Input(i) => i.text.to_string(),
                     _ => unreachable!(),
                 };
                 self.job(store, jobs, "Unlocking the vault…", true, move |s| {
@@ -953,7 +948,7 @@ impl Onboarding {
             Out::Vault(new) => {
                 self.screen = Screen::Code {
                     code: new.code.clone(),
-                    text: String::new(),
+                    text: TextInput::new(""),
                 };
                 self.vault = Some(new);
             }
@@ -1006,11 +1001,11 @@ impl Onboarding {
                 }
                 out.push(("".into(), plain));
                 let shown = if i.field.masked() {
-                    "*".repeat(i.text.chars().count())
+                    i.text.with_cursor(&"*".repeat(i.text.chars().count()))
                 } else {
-                    i.text.clone()
+                    i.text.shown()
                 };
-                out.push((format!("> {shown}█"), plain));
+                out.push((format!("> {shown}"), plain));
             }
             Screen::Ask(lines) => {
                 out.push(("Set a vault passphrase now?".into(), bold));
@@ -1031,7 +1026,7 @@ impl Onboarding {
                 ));
                 out.push(("".into(), plain));
                 out.push(("Type \"I saved it\" to confirm:".into(), plain));
-                out.push((format!("> {text}█"), plain));
+                out.push((format!("> {}", text.shown()), plain));
             }
             Screen::Confirm(c) => {
                 out.push(("This step will:".into(), bold));
@@ -1291,13 +1286,7 @@ impl App {
                 self.onboarding_act(scope, act);
             }
             None => {
-                if let KeyCode::Char(c) = key.code
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                {
-                    o.type_char(c);
-                }
+                o.edit(|i| i.key(&key));
             }
         }
     }

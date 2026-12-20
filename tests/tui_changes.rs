@@ -11,6 +11,7 @@ use common::{TestEnv, Tui};
 use dotwarden::tui::actions::Scope;
 use dotwarden::tui::app::{CommitBox, Load, Menu, Panel, StagingScreen};
 use dotwarden::tui::event::Event;
+use dotwarden::tui::input::TextInput;
 
 fn open(t: TestEnv) -> Tui {
     let mut tui = Tui::start(t).sized(110, 30);
@@ -332,8 +333,8 @@ fn a_pasted_message_is_text_in_the_commit_box_and_never_keys() {
     tui.press(']');
     tui.press('n');
     paste(&mut tui, "other\nsecond line");
-    match tui.app.top::<String>() {
-        Some(name) => assert_eq!(name, "other", "a one-line input takes line one"),
+    match tui.app.top::<TextInput>() {
+        Some(name) => assert_eq!(name.text(), "other", "a one-line input takes line one"),
         None => panic!("expected the branch name box, got {:?}", tui.app.scope()),
     }
 }
@@ -371,6 +372,31 @@ fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
     }
     tui.send(KeyCode::Esc, KeyModifiers::NONE);
     assert!(!tui.app.scope().is_dialog());
+}
+
+#[test]
+fn a_long_commit_subject_is_edited_in_the_middle_before_it_commits() {
+    let mut tui = open(edited());
+    tui.press('a');
+    tui.press('c');
+    let subject = "Make the shell prompt show the branch and the time of the last fetch";
+    tui.typed(subject);
+    for _ in 0.."time of the last fetch".len() {
+        tui.send(KeyCode::Left, KeyModifiers::NONE);
+    }
+    tui.send(KeyCode::Backspace, KeyModifiers::NONE);
+    tui.typed(", ");
+    tui.send(KeyCode::Delete, KeyModifiers::NONE);
+    tui.typed("T");
+    assert!(tui.screen().contains("and the, T█ime"), "{}", tui.screen());
+    tui.send(KeyCode::End, KeyModifiers::NONE);
+    tui.typed(" too");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    let repo = tui.t.dirs().repo();
+    assert_eq!(
+        tui.t.git(&repo, &["log", "-1", "--format=%B"]),
+        "Make the shell prompt show the branch and the, Time of the last fetch too"
+    );
 }
 
 #[test]
