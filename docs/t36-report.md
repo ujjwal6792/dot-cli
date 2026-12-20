@@ -15,9 +15,11 @@
 - 6d08657: a flat name takes only its first row in a scope (`back` in Files).
 - c48536b: a key write is refused on any new problem, whoever is blamed.
 - e98193d: `Step::Try`: a refused commit, new branch or remote (preview or
-  action) opens its dialog again with the text; a refused value input stays.
+  action) opens its dialog again with the text. Then: a Values save the
+  operation (or the local check) refuses opens again, typed and masked.
 - 2abeb8b: columns, not chars; cursor/Backspace/Delete/bullets by grapheme.
-  `unicode-width` 0.2.2, `unicode-segmentation` 1.13.3: lock versions, offline.
+  `unicode-width` 0.2.2, `unicode-segmentation` 1.13.3: lock versions, offline;
+  `git diff v2 t36 -- Cargo.lock`: 2 lines, both in dotwarden's own list.
 - 4667888: a bare CR in a paste ends the line; a scoped remap onto an editing
   key in a text-field scope is refused ("Ctrl-W is an editing key of …").
 - 67ecf77: the walk test checks each label reaches the row offering it; the
@@ -27,8 +29,8 @@
 - Part 6, from 261b365: 4,353 raw, 1,884 moved, 585 real. Part 7, from
   13fd8e1: 1,128+/487− raw (1,615), 90 moved, 1,435 real; of it the review
   fixes, from dbf22b7: 587+/146− raw (733), 23 moved, 687 real.
-- Suite at 67ecf77: 763 passed, 0 failed, 52 binaries; fmt, clippy clean; no
-  flake. Each fix's hand break was caught (2 for fault 7, 2 for fault 9).
+- Suite at the last commit: 764 passed, 0 failed, 52 binaries; fmt, clippy
+  clean; no flake. Each fix's hand break was caught (2 for fault 7, 2 for fault 9).
 
 ## Goldens
 - `keymap.text`: d918984 +6 `text · fixed` rows; bcc00ec drops the 18 `!`
@@ -48,12 +50,10 @@
   `tests/tui_settings_screen.rs` 86/89/92, 235–237, 249/252–261, 280/286,
   302, 549–575 (became the shared-name and scoped-wins tests).
 
-## Decisions to confirm
-- A flat name on a fixed editing key leaves text-field rows on default, as
-  for typed keys (fault 2 rule, extended). Esc on a git preview still drops
-  the typed dialog.
+## Decisions (accepted)
+- A flat name on an editing key leaves text-field rows on default; Esc on a
+  git preview still drops the typed dialog.
 
 ## Gaps
 - Up/Down do not move between lines in the commit box.
 - The no-`App` dialog test re-implements dispatch.
-- A Values save the operation refuses (not the local check) loses its text.

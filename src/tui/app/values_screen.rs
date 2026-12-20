@@ -9,7 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use super::{ActionReq, App, PickFor, Picker, Secret};
+use super::{ActionReq, App, Back, PickFor, Picker, Secret};
 use crate::tui::actions::{Act, Scope};
 use crate::tui::input::{Mask, TextInput};
 use crate::tui::jobs::{KEY_VALUES, Payload, ValuesView};
@@ -131,7 +131,7 @@ impl App {
     }
 
     /// A refused input stays open with what was typed.
-    fn keep_input(&mut self, input: ValueInput) {
+    pub(super) fn keep_input(&mut self, input: ValueInput) {
         if let Some(v) = self.layers.find_mut::<ValuesScreen>() {
             v.input = Some(input);
         }
@@ -150,15 +150,17 @@ impl App {
                     let secret_req = match &input.edit {
                         ValueEdit::Unlock => {
                             // The passphrase is not trimmed.
-                            self.request_action(ActionReq::Unlock(Secret(input.text.into_text())));
+                            let req = ActionReq::Unlock(Secret(input.text.to_string()));
+                            self.try_action(req, Back::Value(input));
                             return true;
                         }
                         ValueEdit::WireLiteral { name, path } => {
-                            self.request_action(ActionReq::Wire {
+                            let req = ActionReq::Wire {
                                 path: path.clone(),
                                 name: name.clone(),
                                 literal: Some(text),
-                            });
+                            };
+                            self.try_action(req, Back::Value(input));
                             return true;
                         }
                         ValueEdit::SecretDefault(n) => Some((n.clone(), None, text.clone())),
@@ -178,11 +180,12 @@ impl App {
                     ) {
                         match secret_req {
                             Some((name, target, value)) => {
-                                self.request_action(ActionReq::SecretSet {
+                                let req = ActionReq::SecretSet {
                                     name,
                                     target,
                                     value: Secret(value),
-                                })
+                                };
+                                self.try_action(req, Back::Value(input))
                             }
                             None => {
                                 self.message = Some("type: TARGET VALUE or NAME VALUE".into());
@@ -203,11 +206,12 @@ impl App {
                     };
                     match req {
                         Some((name, target, value)) => {
-                            self.request_action(ActionReq::Value {
+                            let req = ActionReq::Value {
                                 name,
                                 target,
                                 value,
-                            });
+                            };
+                            self.try_action(req, Back::Value(input));
                         }
                         None => {
                             self.message = Some(match input.edit {

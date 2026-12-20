@@ -414,6 +414,13 @@ pub enum Load<T> {
     Failed(String),
 }
 
+/// What a refused action came from, holding what was typed: it opens again.
+pub(super) enum Back {
+    Layer(Box<dyn Layer>),
+    /// The Values screen's input box.
+    Value(ValueInput),
+}
+
 pub struct App {
     pub git_tab: usize,
     pub git_selected: usize,
@@ -487,11 +494,11 @@ pub struct App {
     pub machine_preview: Option<(String, Load<String>)>,
     /// Change marker of the `hide` file last loaded (`None` until the first load).
     hide_stamp: Option<crate::hide::HideStamp>,
-    /// Each with the layer that opens again if it fails.
-    actions: VecDeque<(ActionReq, Option<Box<dyn Layer>>)>,
+    /// Each with what opens again if it fails.
+    actions: VecDeque<(ActionReq, Option<Back>)>,
     action_running: bool,
-    /// The layer of the running action, opened again if it fails.
-    held: Option<Box<dyn Layer>>,
+    /// What the running action came from, opened again if it fails.
+    held: Option<Back>,
     /// The layer a Git preview came from: opened again if the preview is
     /// refused, else held by its confirmation.
     git_back: Option<Box<dyn Layer>>,
@@ -814,7 +821,7 @@ impl App {
     }
 
     /// Run `req`; if it fails, `back` opens again.
-    fn try_action(&mut self, req: ActionReq, back: Box<dyn Layer>) {
+    pub(super) fn try_action(&mut self, req: ActionReq, back: Back) {
         self.actions.push_back((req, Some(back)));
         self.pump_actions();
     }
@@ -1472,8 +1479,10 @@ impl App {
     /// Why an action failed: busy on the message line, the rest in the
     /// details.
     fn failed(&mut self, kind: crate::error::Kind, message: String) {
-        if let Some(back) = self.held.take() {
-            self.layers.open(back);
+        match self.held.take() {
+            Some(Back::Layer(back)) => self.layers.open(back),
+            Some(Back::Value(input)) => self.keep_input(input),
+            None => {}
         }
         if kind == crate::error::Kind::Busy {
             self.message = Some(
@@ -1754,7 +1763,7 @@ impl App {
             }
             Step::Try(req, back) => {
                 self.layers.pop();
-                self.try_action(req, back);
+                self.try_action(req, Back::Layer(back));
             }
             Step::Then(scope, act) => {
                 self.layers.pop();

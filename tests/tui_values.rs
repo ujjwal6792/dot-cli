@@ -109,3 +109,18 @@ fn a_new_secrets_value_stays_masked_whatever_edits_the_name() {
         assert!(s.contains("•••••••"), "after {m:?} {code:?}:\n{s}");
     }
 }
+
+#[test]
+fn a_secret_the_operation_refuses_comes_back_typed_and_masked() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let mut tui = Tui::start(t);
+    tui.press('V');
+    tui.press('s');
+    tui.typed("work hunter2");
+    tui.press_key(KeyCode::Enter);
+    let s = tui.screen();
+    assert!(s.contains("there is no vault yet"), "{s}");
+    assert!(s.contains("work •••••••█"), "{s}");
+    assert!(!s.contains("hunter2"), "{s}");
+}
