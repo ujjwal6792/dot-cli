@@ -57,6 +57,19 @@ struct Listed<'a> {
     now: Option<approve::Preview>,
 }
 
+static JSON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Print JSON instead of human output (`--json`), for the whole run: set once
+/// as the CLI starts.
+pub fn set_json(on: bool) {
+    let _ = JSON.set(on);
+}
+
+/// Whether this run prints JSON (`--json`).
+pub(crate) fn json() -> bool {
+    JSON.get().copied().unwrap_or(false)
+}
+
 /// Print a JSON result. Every object result names the `actor` (R9).
 pub(crate) fn print_json(v: &impl Serialize) -> Result<()> {
     let mut v = serde_json::to_value(v)?;
@@ -115,9 +128,8 @@ pub(crate) fn submit(
     items: Vec<Item>,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
-    submit_skipping(store, items, &[], apply, dry_run, json)
+    submit_skipping(store, items, &[], apply, dry_run)
 }
 
 const LIST_CAP: usize = 8;
@@ -202,17 +214,8 @@ pub(crate) fn submit_skipping(
     skipped: &[crate::requests::Skipped],
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
-    submit_with(
-        store,
-        items,
-        skipped,
-        Extras::default(),
-        apply,
-        dry_run,
-        json,
-    )
+    submit_with(store, items, skipped, Extras::default(), apply, dry_run)
 }
 
 /// Add the fields of `extra` (an object) to a JSON result.
@@ -245,8 +248,8 @@ fn submit_with(
     extras: Extras,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     let Extras {
         json: extra,
         brief,
@@ -298,7 +301,7 @@ fn submit_with(
     let outcome = items::run(store, items, mode, agreed)?;
     let done = match outcome.what {
         What::Pending { added, why } => {
-            return print_pending(store, &added, &outcome.advice, why.as_deref(), json);
+            return print_pending(store, &added, &outcome.advice, why.as_deref());
         }
         What::Ran(done) => done,
     };
@@ -410,9 +413,9 @@ pub fn track_cmd(
     paths: &[String],
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use std::io::IsTerminal;
+    let json = json();
     require_initialised(store)?;
     let requester = pending::requester(store);
     let planned = crate::requests::plan_paths(store, plan, paths, &cwd()?, &requester)?;
@@ -437,7 +440,6 @@ pub fn track_cmd(
             extras(),
             apply,
             dry_run,
-            json,
         );
     }
     for i in &planned.items {
@@ -446,7 +448,7 @@ pub fn track_cmd(
     }
     print_skipped(store, &planned.skipped, false);
     let now = approve::ask("Apply now?", true, false)? == approve::Answer::Yes;
-    submit_with(store, planned.items, &[], extras(), now, false, false)
+    submit_with(store, planned.items, &[], extras(), now, false)
 }
 
 pub fn import_cmd(
@@ -454,9 +456,9 @@ pub fn import_cmd(
     from: &crate::import::From,
     apply: bool,
     dry_run: bool,
-    json: bool,
     verbose: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     if !store.is_initialised() && store.dirs.repo_elsewhere().is_none() {
         return Err(
             DwError::usage("not initialised; run `dw init`, then this import again").into(),
@@ -536,7 +538,6 @@ pub fn import_cmd(
         },
         apply,
         dry_run,
-        json,
     )
 }
 
@@ -546,7 +547,6 @@ pub fn hide_cmd(
     patterns: &[String],
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let requester = pending::requester(store);
@@ -561,10 +561,11 @@ pub fn hide_cmd(
             items.push(item);
         }
     }
-    submit(store, items, apply, dry_run, json)
+    submit(store, items, apply, dry_run)
 }
 
-pub fn hide_list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn hide_list(store: &Store) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let rules = crate::hide::rule_lines(&store.repo())?;
     if json {
@@ -589,7 +590,8 @@ fn no_ids(verb: &str, store: &Store) -> anyhow::Error {
     .into()
 }
 
-pub fn pending_list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn pending_list(store: &Store) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let list = pending::load(store)?;
     let ctx = Ctx::load(store)?;
@@ -619,7 +621,8 @@ pub fn pending_list(store: &Store, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
+pub fn pending_show(store: &Store, id: u64) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let list = pending::load(store)?;
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
@@ -655,13 +658,8 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn pending_drop(
-    store: &Store,
-    ids: &[u64],
-    all: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn pending_drop(store: &Store, ids: &[u64], all: bool, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     if ids.is_empty() && !all {
         return Err(no_ids("drop", store));
@@ -712,8 +710,8 @@ pub fn pending_apply(
     all: bool,
     dry_run: bool,
     yes: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     if ids.is_empty() && !all {
         return Err(no_ids("apply", store));
@@ -725,7 +723,7 @@ pub fn pending_apply(
         } else {
             ids.iter().filter_map(|i| list.get(*i)).collect()
         };
-        approval_gate(store, &chosen, yes, json)?;
+        approval_gate(store, &chosen, yes)?;
     }
     if dry_run {
         let list = pending::load(store)?;
@@ -767,7 +765,7 @@ pub fn pending_apply(
     // Past the gate, what needs a human was agreed to.
     let ids = if all { None } else { Some(ids) };
     let outcome = crate::operation::items::apply_pending(store, ids, true)?;
-    print_items(store, &outcome, json)
+    print_items(store, &outcome)
 }
 
 /// Apply pending item `id`; `agreed`: the human said yes to it.
@@ -782,12 +780,13 @@ fn approved(store: &Store, id: u64, agreed: bool) -> Result<Vec<ItemResult>> {
 /// `dw approve [ID...]` (spec §8): in a terminal, each item with a preview made
 /// now and a question naming its action. Without ids it walks the items that
 /// need a human; the human's own items stay with the review.
-pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool) -> Result<ExitCode> {
     use crate::approve::Answer;
     use std::io::IsTerminal;
+    let json = json();
     require_initialised(store)?;
     if !ids.is_empty() && dry_run {
-        return pending_apply(store, ids, false, true, false, json);
+        return pending_apply(store, ids, false, true, false);
     }
     let list = pending::load(store)?;
     let chosen: Vec<Item> = if ids.is_empty() {
@@ -919,7 +918,8 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
 
 // ---- ls ----------------------------------------------------------------------
 
-pub fn ls_cmd(store: &Store, path: Option<&str>, all: bool, json: bool) -> Result<ExitCode> {
+pub fn ls_cmd(store: &Store, path: Option<&str>, all: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let cwd = cwd()?;
     let hp = match path {
@@ -977,11 +977,11 @@ pub fn stage_cmd(
     all: bool,
     by: &crate::hunks::Selection,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     let verb = if stage { "stage" } else { "unstage" };
     if !(by.hunks.is_empty() && by.lines.is_empty()) {
-        return hunks_stage_cmd(store, stage, paths, by, dry_run, json);
+        return hunks_stage_cmd(store, stage, paths, by, dry_run);
     }
     let sel = home_selectors(store, paths, all, verb)?;
     use crate::operation::{What, index};
@@ -1021,8 +1021,8 @@ fn hunks_stage_cmd(
     paths: &[String],
     by: &crate::hunks::Selection,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let [path] = paths else {
         return Err(DwError::new(Kind::Usage, "--hunk and --line take exactly one file").into());
@@ -1053,7 +1053,8 @@ fn hunks_stage_cmd(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn hunks_cmd(store: &Store, path: &str, staged: bool, json: bool) -> Result<ExitCode> {
+pub fn hunks_cmd(store: &Store, path: &str, staged: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let rel = crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel;
     let side = if staged {
@@ -1085,8 +1086,8 @@ pub fn commit_cmd(
     messages: Vec<String>,
     amend: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     use std::io::IsTerminal;
     let interactive = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -1123,7 +1124,8 @@ pub fn commit_cmd(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn diff_cmd(store: &Store, path: Option<&str>, no_pager: bool, json: bool) -> Result<ExitCode> {
+pub fn diff_cmd(store: &Store, path: Option<&str>, no_pager: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let sel = match path {
         Some(p) => Some(vec![
@@ -1151,13 +1153,7 @@ pub fn diff_cmd(store: &Store, path: Option<&str>, no_pager: bool, json: bool) -
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn discard_cmd(
-    store: &Store,
-    paths: &[String],
-    yes: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn discard_cmd(store: &Store, paths: &[String], yes: bool, dry_run: bool) -> Result<ExitCode> {
     use crate::operation::discard;
     require_initialised(store)?;
     let cwd = cwd()?;
@@ -1167,22 +1163,22 @@ pub fn discard_cmd(
         items.push(discard::plan(store, &hp.rel)?);
     }
     if dry_run {
-        return submit(store, items, false, true, json);
+        return submit(store, items, false, true);
     }
-    let agreed = agreed(store, &items, yes, json)?;
-    print_items(store, &discard::run(store, items, agreed)?, json)
+    let agreed = agreed(store, &items, yes)?;
+    print_items(store, &discard::run(store, items, agreed)?)
 }
 
 /// Say what items did: applied, or waiting for a human.
 fn print_items(
     store: &Store,
     outcome: &crate::operation::Outcome<crate::operation::items::Done>,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::operation::{What, items::Done};
+    let json = json();
     match &outcome.what {
         What::Pending { added, why } => {
-            return print_pending(store, added, &outcome.advice, why.as_deref(), json);
+            return print_pending(store, added, &outcome.advice, why.as_deref());
         }
         What::Ran(Done::Applied { results, .. }) if json => {
             print_json(&json!({"dry_run": false, "applied": results}))?
@@ -1199,10 +1195,10 @@ pub fn resolve_cmd(
     take: Option<&str>,
     merge: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::conflicts::{self, How};
     use std::io::IsTerminal;
+    let json = json();
     require_initialised(store)?;
     let agent = changes::agent(store);
     let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -1239,7 +1235,7 @@ pub fn resolve_cmd(
         ));
     }
     if let Some(rel) = merge_path {
-        return resolve_merge_cmd(store, &rel, take, merge, dry_run, json);
+        return resolve_merge_cmd(store, &rel, take, merge, dry_run);
     }
     let rel = crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel;
     let how = match take {
@@ -1249,7 +1245,7 @@ pub fn resolve_cmd(
     };
     if how != How::Local && agent.is_some() && dry_run {
         let item = conflicts::plan_resolve(store, &rel, merge, &requester)?;
-        return submit(store, vec![item], false, true, json);
+        return submit(store, vec![item], false, true);
     }
     if dry_run {
         let l = (how == How::Merge)
@@ -1298,7 +1294,7 @@ pub fn resolve_cmd(
     } else {
         how
     };
-    let r = match resolved(store, &rel, how, json)? {
+    let r = match resolved(store, &rel, how)? {
         Ok(r) => r,
         Err(code) => return Ok(code),
     };
@@ -1323,10 +1319,10 @@ fn resolve_merge_cmd(
     take: Option<&str>,
     merge: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::conflicts::{self, How};
     use std::io::IsTerminal;
+    let json = json();
     if dry_run {
         let note = if merge {
             let l = conflicts::load(store, rel)?;
@@ -1368,7 +1364,7 @@ fn resolve_merge_cmd(
             }
         }
     };
-    let r = match resolved(store, rel, how, json)? {
+    let r = match resolved(store, rel, how)? {
         Ok(r) => r,
         Err(code) => return Ok(code),
     };
@@ -1395,7 +1391,6 @@ fn resolved(
     store: &Store,
     rel: &str,
     how: crate::conflicts::How,
-    json: bool,
 ) -> Result<std::result::Result<crate::conflicts::Resolved, ExitCode>> {
     use crate::operation::What;
     let o = crate::operation::resolve::run(store, rel, how, true)?;
@@ -1406,7 +1401,6 @@ fn resolved(
             &added,
             &o.advice,
             why.as_deref(),
-            json,
         )?)),
     }
 }
@@ -1469,8 +1463,9 @@ fn changes_refuse(msg: &str) -> anyhow::Error {
 /// push and the like): never an agent, and without a terminal only with
 /// `--yes`. A human on a terminal without `--yes` is shown what each does now
 /// and asked (R3).
-pub fn approval_gate(store: &Store, items: &[&Item], yes: bool, json: bool) -> Result<()> {
+pub fn approval_gate(store: &Store, items: &[&Item], yes: bool) -> Result<()> {
     use std::io::IsTerminal;
+    let json = json();
     let needing: Vec<&Item> = items
         .iter()
         .copied()
@@ -1529,8 +1524,8 @@ fn print_pending(
     added: &[pending::Added],
     advice: &[crate::operation::Advice],
     why: Option<&str>,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     let command = advice
         .iter()
         .filter_map(|a| advised(store, a))
@@ -1594,7 +1589,8 @@ pub(crate) fn stop_json(kind: Kind, message: &str) -> serde_json::Value {
     json!({"kind": kind.name(), "code": kind.code(), "message": message})
 }
 
-pub fn undo_cmd(store: &Store, dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn undo_cmd(store: &Store, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let done = if dry_run {
         crate::undo::undo(store, true)?
@@ -1618,7 +1614,8 @@ pub fn undo_cmd(store: &Store, dry_run: bool, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn undo_list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn undo_list(store: &Store) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let mut entries = crate::undo::list(store);
     entries.reverse();
@@ -1645,8 +1642,8 @@ pub fn archive_export(
     file: &std::path::Path,
     force: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let pass =
         crate::vault::read_secret(store, crate::vault::Prompt::Passphrase, "Vault passphrase")?;
@@ -1672,12 +1669,8 @@ pub fn archive_export(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn archive_import(
-    store: &Store,
-    file: &std::path::Path,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn archive_import(store: &Store, file: &std::path::Path, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     let pass = crate::vault::read_secret(
         store,
         crate::vault::Prompt::Passphrase,
@@ -1707,7 +1700,8 @@ pub fn archive_import(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn snapshot_list(store: &Store, path: Option<&str>, json: bool) -> Result<ExitCode> {
+pub fn snapshot_list(store: &Store, path: Option<&str>) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let snaps = match path {
         Some(p) => {
@@ -1739,8 +1733,8 @@ pub fn snapshot_restore(
     id: &str,
     paths: &[String],
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let cwd = cwd()?;
     let rels: Vec<String> = paths
@@ -1782,17 +1776,17 @@ pub fn remote_add(
     url: &str,
     yes: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::operation::remotes::{self, Done};
+    let json = json();
     require_initialised(store)?;
     let plan = remotes::plan_add(store, name, url)?;
     if dry_run {
-        return submit(store, vec![plan.item], false, true, json);
+        return submit(store, vec![plan.item], false, true);
     }
-    let agreed = agreed(store, std::slice::from_ref(&plan.item), yes, json)?;
+    let agreed = agreed(store, std::slice::from_ref(&plan.item), yes)?;
     let outcome = remotes::add(store, plan, agreed, Some(&remote::ask_tty))?;
-    decided(store, &outcome, json, |done, advice| {
+    decided(store, &outcome, |done, advice| {
         let next: Vec<crate::next::Step> =
             advice.iter().filter_map(|a| advised(store, a)).collect();
         if let (
@@ -1824,13 +1818,12 @@ pub fn remote_add(
 fn decided<T>(
     store: &Store,
     outcome: &crate::operation::Outcome<T>,
-    json: bool,
     said: impl FnOnce(&T, &[crate::operation::Advice]) -> Result<()>,
 ) -> Result<ExitCode> {
     use crate::operation::What;
     match &outcome.what {
         What::Pending { added, why } => {
-            print_pending(store, added, &outcome.advice, why.as_deref(), json)
+            print_pending(store, added, &outcome.advice, why.as_deref())
         }
         What::Ran(done) => {
             said(done, &outcome.advice)?;
@@ -1839,35 +1832,26 @@ fn decided<T>(
     }
 }
 
-pub fn remote_remove(
-    store: &Store,
-    name: &str,
-    yes: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn remote_remove(store: &Store, name: &str, yes: bool, dry_run: bool) -> Result<ExitCode> {
     use crate::operation::remotes;
+    let json = json();
     require_initialised(store)?;
     let plan = remotes::plan_remove(store, name)?;
     if dry_run {
-        return submit(store, vec![plan.item], false, true, json);
+        return submit(store, vec![plan.item], false, true);
     }
-    let agreed = agreed(store, std::slice::from_ref(&plan.item), yes, json)?;
-    decided(
-        store,
-        &remotes::remove(store, plan, agreed)?,
-        json,
-        |done, _| {
-            if json {
-                return print_json(&json!({"removed": name}));
-            }
-            done.lines().iter().for_each(|l| println!("{l}"));
-            Ok(())
-        },
-    )
+    let agreed = agreed(store, std::slice::from_ref(&plan.item), yes)?;
+    decided(store, &remotes::remove(store, plan, agreed)?, |done, _| {
+        if json {
+            return print_json(&json!({"removed": name}));
+        }
+        done.lines().iter().for_each(|l| println!("{l}"));
+        Ok(())
+    })
 }
 
-pub fn remote_list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn remote_list(store: &Store) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let list = remote::list(store)?;
     if json {
@@ -1882,7 +1866,8 @@ pub fn remote_list(store: &Store, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn fetch_cmd(store: &Store, all: bool, dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn fetch_cmd(store: &Store, all: bool, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     if dry_run {
         let remotes = remote::plan_fetch(store, all)?;
@@ -1916,8 +1901,8 @@ pub fn pull_cmd(
     mode: remote::PullMode,
     action: Option<&str>,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     if dry_run {
         let plan = remote::plan_pull(store, from, mode)?;
@@ -1996,7 +1981,8 @@ pub fn pull_cmd(
     })
 }
 
-pub fn log_cmd(store: &Store, path: Option<&str>, count: usize, json: bool) -> Result<ExitCode> {
+pub fn log_cmd(store: &Store, path: Option<&str>, count: usize) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let commits = crate::history::log(store, path, 0, count)?;
     if json {
@@ -2015,8 +2001,9 @@ pub fn log_cmd(store: &Store, path: Option<&str>, count: usize, json: bool) -> R
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd, json: bool) -> Result<ExitCode> {
+pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd) -> Result<ExitCode> {
     use crate::cli::BranchCmd;
+    let json = json();
     require_initialised(store)?;
     let create = matches!(action, BranchCmd::Create { .. });
     match action {
@@ -2075,7 +2062,7 @@ pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd, json: bool) -> R
         } => {
             use crate::operation::repo_items;
             let plan = repo_items::plan_branch_delete(store, &name, force)?;
-            return repo_item(store, plan, yes, dry_run, json);
+            return repo_item(store, plan, yes, dry_run);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -2116,8 +2103,9 @@ fn git_step(
     }
 }
 
-fn confirm_stash(s: &crate::stashes::Stash, yes: bool, json: bool) -> Result<()> {
+fn confirm_stash(s: &crate::stashes::Stash, yes: bool) -> Result<()> {
     use std::io::IsTerminal;
+    let json = json();
     if yes {
         return Ok(());
     }
@@ -2141,8 +2129,9 @@ fn confirm_stash(s: &crate::stashes::Stash, yes: bool, json: bool) -> Result<()>
     }
     Ok(())
 }
-pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Result<ExitCode> {
+pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd) -> Result<ExitCode> {
     use crate::cli::StashCmd;
+    let json = json();
     require_initialised(store)?;
     match action {
         StashCmd::List => {
@@ -2163,7 +2152,7 @@ pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Res
         StashCmd::Push { dry_run, yes } => {
             use crate::operation::git::{Done, Step};
             let confirm = |d: &Done| match d {
-                Done::Stashed(s) => confirm_stash(s, yes, json),
+                Done::Stashed(s) => confirm_stash(s, yes),
                 _ => Ok(()),
             };
             let (Done::Stashed(s) | Done::Popped(s)) =
@@ -2186,7 +2175,7 @@ pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Res
         StashCmd::Pop { id, dry_run, yes } => {
             use crate::operation::git::{Done, Step};
             let confirm = |d: &Done| match d {
-                Done::Popped(s) => confirm_stash(s, yes, json),
+                Done::Popped(s) => confirm_stash(s, yes),
                 _ => Ok(()),
             };
             let (Done::Stashed(s) | Done::Popped(s)) =
@@ -2209,7 +2198,7 @@ pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Res
         StashCmd::Drop { id, dry_run, yes } => {
             use crate::operation::repo_items;
             let plan = repo_items::plan_stash_drop(store, id.as_deref())?;
-            return repo_item(store, plan, yes, dry_run, json);
+            return repo_item(store, plan, yes, dry_run);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -2221,18 +2210,17 @@ fn repo_item(
     plan: crate::operation::repo_items::Plan,
     yes: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::operation::repo_items::{self, Done, Plan};
+    let json = json();
     let (Plan::BranchDelete { item, .. } | Plan::StashDrop { item, .. }) = &plan;
     if dry_run {
-        return submit(store, vec![item.clone()], false, true, json);
+        return submit(store, vec![item.clone()], false, true);
     }
-    let agreed = agreed(store, std::slice::from_ref(item), yes, json)?;
+    let agreed = agreed(store, std::slice::from_ref(item), yes)?;
     decided(
         store,
         &repo_items::run(store, plan, agreed)?,
-        json,
         |done, _| match (json, done) {
             (true, Done::Deleted(name)) => print_json(&json!({"deleted": name})),
             (true, Done::Dropped(id)) => print_json(&json!({"dropped": id})),
@@ -2252,8 +2240,8 @@ pub fn restore_at_cmd(
     all: bool,
     clear: bool,
     dry: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let sel = home_selectors(store, paths, all, "restore")?;
     let result = if clear {
@@ -2290,8 +2278,9 @@ pub fn restore_at_cmd(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn show_cmd(store: &Store, commit: &str, path: Option<&str>, json: bool) -> Result<ExitCode> {
+pub fn show_cmd(store: &Store, commit: &str, path: Option<&str>) -> Result<ExitCode> {
     use std::io::IsTerminal;
+    let json = json();
     require_initialised(store)?;
     let c = crate::history::commit_info(store, commit)?;
     let diff = crate::history::diff(store, &c.hash, path)?;
@@ -2311,7 +2300,8 @@ pub fn show_cmd(store: &Store, commit: &str, path: Option<&str>, json: bool) -> 
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn revert_cmd(store: &Store, commit: &str, dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn revert_cmd(store: &Store, commit: &str, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     if dry_run {
         let (c, files) = crate::history::plan_revert(store, commit)?;
@@ -2341,13 +2331,8 @@ pub fn revert_cmd(store: &Store, commit: &str, dry_run: bool, json: bool) -> Res
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn apply_cmd(
-    store: &Store,
-    paths: &[String],
-    all: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn apply_cmd(store: &Store, paths: &[String], all: bool, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     let sel = home_selectors(store, paths, all, "apply")?;
     let a = if dry_run {
         crate::operation::apply::plan(store, sel.as_deref())?
@@ -2432,7 +2417,6 @@ pub fn push_cmd(
     all: bool,
     yes: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::operation::{self, push};
     require_initialised(store)?;
@@ -2444,9 +2428,9 @@ pub fn push_cmd(
     let plan = push::plan(store, &targets)?;
     let agreed = match &plan {
         push::Plan::Push { item, .. } if dry_run => {
-            return submit(store, vec![(**item).clone()], false, true, json);
+            return submit(store, vec![(**item).clone()], false, true);
         }
-        push::Plan::Push { item, .. } => agreed(store, std::slice::from_ref(&**item), yes, json)?,
+        push::Plan::Push { item, .. } => agreed(store, std::slice::from_ref(&**item), yes)?,
         push::Plan::UpToDate { .. } if dry_run => {
             let push::Plan::UpToDate { remotes, branch } = plan else {
                 unreachable!()
@@ -2464,19 +2448,19 @@ pub fn push_cmd(
                     advice: Vec::new(),
                     touched: operation::Touched::default(),
                 },
-                json,
             );
         }
         push::Plan::UpToDate { .. } => yes,
     };
     let outcome = push::run(store, plan, agreed)?;
-    print_push(store, &outcome, json)
+    print_push(store, &outcome)
 }
 
 /// Whether a human saw `items` and said yes: `--yes`, or a yes on a
 /// terminal. An agent is never asked; a human who says no stops here.
-fn agreed(store: &Store, items: &[Item], yes: bool, json: bool) -> Result<bool> {
+fn agreed(store: &Store, items: &[Item], yes: bool) -> Result<bool> {
     use std::io::IsTerminal;
+    let json = json();
     let needing: Vec<&Item> = items
         .iter()
         .filter(|i| i.request.needs_approval())
@@ -2494,12 +2478,12 @@ fn agreed(store: &Store, items: &[Item], yes: bool, json: bool) -> Result<bool> 
 fn print_push(
     store: &Store,
     outcome: &crate::operation::Outcome<crate::operation::push::Done>,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::operation::{What, push::Done};
+    let json = json();
     match &outcome.what {
         What::Pending { added, why } => {
-            return print_pending(store, added, &outcome.advice, why.as_deref(), json);
+            return print_pending(store, added, &outcome.advice, why.as_deref());
         }
         What::Ran(done) if json => print_json(&match done {
             Done::Pushed { pushed, satisfied } => {
@@ -2521,11 +2505,11 @@ pub fn sync_cmd(
     opts: crate::sync::Opts,
     yes: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::operation::sync::{Done, Planned};
     use crate::operation::{What, sync as op};
     use std::io::{BufRead, IsTerminal, Write};
+    let json = json();
     require_initialised(store)?;
     let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let agent = changes::agent(store).is_some();
@@ -2678,7 +2662,6 @@ pub fn assign_cmd(
     args: &AssignArgs,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     use crate::assign::Side;
     require_initialised(store)?;
@@ -2713,7 +2696,7 @@ pub fn assign_cmd(
         args.clear,
         &pending::requester(store),
     )?;
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
 pub fn variant_edit(
@@ -2723,7 +2706,6 @@ pub fn variant_edit(
     target: &str,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let hp = crate::home_paths::resolve_home_path(store, path, &cwd()?)?;
@@ -2734,10 +2716,11 @@ pub fn variant_edit(
     } else {
         crate::variants::plan_remove(store, &ctx, &hp, target, &requester)?
     };
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
-pub fn variant_list(store: &Store, path: Option<&str>, json: bool) -> Result<ExitCode> {
+pub fn variant_list(store: &Store, path: Option<&str>) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let only = match path {
         Some(p) => Some(crate::home_paths::resolve_home_path(store, p, &cwd()?)?.rel),
@@ -2786,13 +2769,12 @@ pub fn values_set(
     target: Option<&str>,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item =
         crate::values::plan_set(store, &ctx, name, target, value, &pending::requester(store))?;
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
 pub fn values_unset(
@@ -2801,12 +2783,11 @@ pub fn values_unset(
     target: Option<&str>,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::values::plan_unset(store, &ctx, name, target, &pending::requester(store))?;
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
 pub fn values_remove(
@@ -2815,17 +2796,16 @@ pub fn values_remove(
     force: bool,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::values::plan_remove(store, &ctx, name, force, &pending::requester(store))?;
-    let agreed = apply && !dry_run && agreed(store, std::slice::from_ref(&item), false, json)?;
+    let agreed = apply && !dry_run && agreed(store, std::slice::from_ref(&item), false)?;
     let extras = Extras {
         agreed,
         ..Extras::default()
     };
-    submit_with(store, vec![item], &[], extras, apply, dry_run, json)
+    submit_with(store, vec![item], &[], extras, apply, dry_run)
 }
 
 pub fn values_wire(
@@ -2835,7 +2815,6 @@ pub fn values_wire(
     literal: Option<&str>,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let hp = crate::home_paths::resolve_home_path(store, path, &cwd()?)?;
@@ -2848,10 +2827,11 @@ pub fn values_wire(
         literal,
         &pending::requester(store),
     )?;
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
-pub fn values_list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn values_list(store: &Store) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let rows = crate::values::list(store)?;
     if json {
@@ -2883,7 +2863,8 @@ pub fn values_list(store: &Store, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn values_show(store: &Store, name: &str, json: bool) -> Result<ExitCode> {
+pub fn values_show(store: &Store, name: &str) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let rows = crate::values::list(store)?;
     let Some(r) = rows.iter().find(|r| r.name == name) else {
@@ -2910,7 +2891,8 @@ pub fn values_show(store: &Store, name: &str, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn machine_list(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn machine_list(store: &Store) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let machines = crate::machines::list(store)?;
     if json {
@@ -2941,12 +2923,11 @@ pub fn machine_add(
     machine: crate::machine::Machine,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::machines::plan_add(store, &ctx, machine, &pending::requester(store))?;
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
 pub fn machine_rename(
@@ -2955,38 +2936,32 @@ pub fn machine_rename(
     new: &str,
     apply: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::machines::plan_rename(store, &ctx, old, new, &pending::requester(store))?;
-    submit(store, vec![item], apply, dry_run, json)
+    submit(store, vec![item], apply, dry_run)
 }
 
-pub fn machine_retire(
-    store: &Store,
-    name: &str,
-    yes: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn machine_retire(store: &Store, name: &str, yes: bool, dry_run: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = Ctx::load(store)?;
     let item = crate::machines::plan_retire(store, &ctx, name, &pending::requester(store))?;
     if dry_run {
-        return submit(store, vec![item], false, true, json);
+        return submit(store, vec![item], false, true);
     }
-    let agreed = agreed(store, std::slice::from_ref(&item), yes, json)?;
+    let agreed = agreed(store, std::slice::from_ref(&item), yes)?;
     let outcome = crate::operation::items::run(
         store,
         vec![item],
         crate::operation::items::Mode::Apply,
         agreed,
     )?;
-    print_items(store, &outcome, json)
+    print_items(store, &outcome)
 }
 
-pub fn machine_preview(store: &Store, name: &str, diff: bool, json: bool) -> Result<ExitCode> {
+pub fn machine_preview(store: &Store, name: &str, diff: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     let p = crate::machines::preview_as(store, name, diff)?;
     if json {
@@ -3012,7 +2987,8 @@ pub fn machine_preview(store: &Store, name: &str, diff: bool, json: bool) -> Res
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn machine_use(store: &Store, name: &str, dry_run: bool, json: bool) -> Result<ExitCode> {
+pub fn machine_use(store: &Store, name: &str, dry_run: bool) -> Result<ExitCode> {
+    let json = json();
     require_initialised(store)?;
     if changes::agent(store).is_some() {
         return Err(DwError::new(
@@ -3034,12 +3010,8 @@ pub fn machine_use(store: &Store, name: &str, dry_run: bool, json: bool) -> Resu
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn activity_cmd(
-    store: &Store,
-    count: usize,
-    actor: Option<&str>,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn activity_cmd(store: &Store, count: usize, actor: Option<&str>) -> Result<ExitCode> {
+    let json = json();
     let entries = crate::agent::read(&store.dirs, count, actor)?;
     if json {
         print_json(&entries)?;
@@ -3089,7 +3061,8 @@ pub fn completions_cmd(
 /// The agent skill shipped inside the binary.
 pub const SKILL: &str = include_str!("../skills/dotwarden/SKILL.md");
 
-pub fn skill_cmd(install: Option<&std::path::Path>, force: bool, json: bool) -> Result<ExitCode> {
+pub fn skill_cmd(install: Option<&std::path::Path>, force: bool) -> Result<ExitCode> {
+    let json = json();
     let Some(dir) = install else {
         if json {
             print_json(&json!({"name": "dotwarden", "content": SKILL}))?;

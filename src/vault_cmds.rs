@@ -15,7 +15,8 @@ fn human_only(store: &Store, what: &str) -> Result<()> {
     vault::require_human(store, what)
 }
 
-pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn init(store: &Store) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     require_initialised(store)?;
     human_only(store, "creating the vault")?;
     if vault::exists(store) {
@@ -71,16 +72,17 @@ pub fn confirm_saved() -> Result<bool> {
     }
 }
 
-pub fn unlock(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn unlock(store: &Store) -> Result<ExitCode> {
     require_initialised(store)?;
     human_only(store, "unlocking the vault")?;
     vault::recipient(store)?;
     let pass = vault::read_secret(store, Prompt::Passphrase, "Vault passphrase")?;
     crate::operation::vault::unlock(store, &pass)?;
-    status(store, json)
+    status(store)
 }
 
-pub fn lock(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn lock(store: &Store) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     crate::operation::vault::lock(store)?;
     if json {
         print_json(&json!({"vault": "locked"}))?;
@@ -90,7 +92,8 @@ pub fn lock(store: &Store, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn status(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn status(store: &Store) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     let exists = vault::exists(store);
     let s = vault::session::status(store);
     if json {
@@ -105,7 +108,7 @@ pub fn status(store: &Store, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn passwd(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn passwd(store: &Store) -> Result<ExitCode> {
     require_initialised(store)?;
     human_only(store, "changing the passphrase")?;
     vault::recipient(store)?;
@@ -114,12 +117,11 @@ pub fn passwd(store: &Store, json: bool) -> Result<ExitCode> {
     vault::passwd(store, &old, &new)?;
     staged_identity(
         store,
-        json,
         "Passphrase changed on this machine (identity.age rewritten and staged).",
     )
 }
 
-pub fn recover(store: &Store, json: bool) -> Result<ExitCode> {
+pub fn recover(store: &Store) -> Result<ExitCode> {
     require_initialised(store)?;
     human_only(store, "recovering the vault")?;
     vault::recipient(store)?;
@@ -128,13 +130,13 @@ pub fn recover(store: &Store, json: bool) -> Result<ExitCode> {
     vault::recover(store, &code, &new)?;
     staged_identity(
         store,
-        json,
         "New passphrase set from the recovery code; vault unlocked (identity.age rewritten and staged).",
     )
 }
 
 /// The output of a passphrase change, which is only staged (R1).
-fn staged_identity(store: &Store, json: bool, msg: &str) -> Result<ExitCode> {
+fn staged_identity(store: &Store, msg: &str) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     let note = "Other machines and new clones keep using the old passphrase until this \
                 change is backed up.";
     let next = crate::next::Step::new(store, "dw sync", false);
@@ -147,7 +149,8 @@ fn staged_identity(store: &Store, json: bool, msg: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn done(json: bool, msg: &str) -> Result<ExitCode> {
+fn done(msg: &str) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     if json {
         print_json(&json!({"ok": true, "message": msg}))?;
     } else {
@@ -162,8 +165,8 @@ pub fn add_secret(
     target: Option<&str>,
     placeholder: bool,
     dry_run: bool,
-    json: bool,
 ) -> Result<ExitCode> {
+    let json = crate::cmds::json();
     require_initialised(store)?;
     if placeholder && target.is_some() {
         return Err(DwError::usage("a placeholder has no target").into());
@@ -188,27 +191,18 @@ pub fn add_secret(
     }
     if placeholder {
         crate::secrets::add_placeholder(store, name)?;
-        return done(
-            json,
-            &format!(
-                "placeholder {name} added (staged); a human sets its value with `dw values add-secret {name}`"
-            ),
-        );
+        return done(&format!(
+            "placeholder {name} added (staged); a human sets its value with `dw values add-secret {name}`"
+        ));
     }
     human_only(store, "setting a secret value")?;
     vault::recipient(store)?;
     let value = vault::read_secret(store, Prompt::SecretValue, &format!("Value of {name}"))?;
     crate::operation::vault::store_secret(store, name, target, &value)?;
-    done(json, &format!("secret {name} stored in the vault (staged)"))
+    done(&format!("secret {name} stored in the vault (staged)"))
 }
 
-pub fn unset_secret(
-    store: &Store,
-    name: &str,
-    target: &str,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn unset_secret(store: &Store, name: &str, target: &str, dry_run: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     if dry_run {
         let meta = crate::secrets::read_meta(&store.repo());
@@ -220,42 +214,27 @@ pub fn unset_secret(
                 "secret {name} has no override for {target}"
             )));
         }
-        return done(
-            json,
-            &format!("dry run: would remove the override of {name} for {target}"),
-        );
+        return done(&format!(
+            "dry run: would remove the override of {name} for {target}"
+        ));
     }
     crate::secrets::unset_target(store, name, target)?;
-    done(
-        json,
-        &format!("override of {name} for {target} removed (staged)"),
-    )
+    done(&format!("override of {name} for {target} removed (staged)"))
 }
 
-pub fn upgrade_templates(
-    store: &Store,
-    apply: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn upgrade_templates(store: &Store, apply: bool, dry_run: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     let ctx = crate::plan::Ctx::load(store)?;
     let item = crate::encfile::plan_upgrade(store, &ctx, &crate::pending::requester(store))?;
-    crate::cmds::submit(store, vec![item], apply, dry_run, json)
+    crate::cmds::submit(store, vec![item], apply, dry_run)
 }
 
-pub fn encrypt(
-    store: &Store,
-    path: &str,
-    apply: bool,
-    dry_run: bool,
-    json: bool,
-) -> Result<ExitCode> {
+pub fn encrypt(store: &Store, path: &str, apply: bool, dry_run: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     let hp = crate::home_paths::resolve_home_path(store, path, &std::env::current_dir()?)?;
     let ctx = crate::plan::Ctx::load(store)?;
     let item = crate::encfile::plan(store, &ctx, &hp, &crate::pending::requester(store))?;
-    crate::cmds::submit(store, vec![item], apply, dry_run, json)
+    crate::cmds::submit(store, vec![item], apply, dry_run)
 }
 
 /// Hidden helper `dw __secret NAME TARGETS`: prints the raw value for chezmoi.
