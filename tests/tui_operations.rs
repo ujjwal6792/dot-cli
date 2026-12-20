@@ -116,10 +116,8 @@ fn retiring_this_machine_is_refused_as_the_cli_refuses() {
         .next()
         .unwrap_or_default()
         .trim_start_matches("error: ");
-    assert!(
-        said.contains(first) || !first.is_empty() && said.contains("alpha"),
-        "{said} / {err}"
-    );
+    assert!(!first.is_empty(), "the CLI refuses: {err}");
+    assert!(said.contains(first), "{said} / {err}");
     assert!(!tui.t.dw_ok(&["machine", "list"]).contains("(retired)"));
 }
 
@@ -357,6 +355,7 @@ fn fill(tui: &mut Tui, steps: &[&str]) {
 #[test]
 fn changing_and_recovering_the_passphrase_end_as_vault_passwd_and_recover_do() {
     let (t, code) = with_vault();
+    let (mut cli, cli_code) = with_vault();
     let mut tui = Tui::start(t);
     tui.press('V');
     assert!(tui.screen().contains("vault: unlocked"), "{}", tui.screen());
@@ -376,8 +375,18 @@ fn changing_and_recovering_the_passphrase_end_as_vault_passwd_and_recover_do() {
     );
     confirm(&mut tui);
     assert!(tui.said().contains("Passphrase changed"), "{}", tui.said());
+    cli.set("DOTWARDEN_TEST_PASSPHRASE", PASS);
+    cli.set("DOTWARDEN_TEST_NEW_PASSPHRASE", NEW_PASS);
+    cli.dw_ok(&["vault", "passwd"]);
+    assert_eq!(staged(&tui.t), staged(&cli));
+    assert_eq!(
+        staged(&tui.t).trim(),
+        "M  home/.dotwarden/vault/identity.age",
+        "only identity.age"
+    );
     assert!(!unlocks_with(&mut tui.t, PASS));
     assert!(unlocks_with(&mut tui.t, NEW_PASS));
+    unlocks_with(&mut cli, NEW_PASS);
 
     tui.t.dw_ok(&["vault", "lock"]);
     tui.press('R');
@@ -385,7 +394,21 @@ fn changing_and_recovering_the_passphrase_end_as_vault_passwd_and_recover_do() {
     confirm(&mut tui);
     assert!(tui.said().contains("unlocked"), "{}", tui.said());
     assert!(tui.t.dw_ok(&["vault", "status"]).contains("unlocked"));
+    cli.dw_ok(&["vault", "lock"]);
+    cli.set("DOTWARDEN_TEST_RECOVERY_CODE", cli_code.to_lowercase());
+    cli.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+    cli.dw_ok(&["vault", "recover"]);
+    assert_eq!(staged(&tui.t), staged(&cli));
+    assert_eq!(
+        tui.t.dw_ok(&["vault", "status"]),
+        cli.dw_ok(&["vault", "status"])
+    );
     assert!(unlocks_with(&mut tui.t, PASS));
+}
+
+/// What is staged in the repository, as `git status --porcelain` says.
+fn staged(t: &TestEnv) -> String {
+    t.git(&t.dirs().repo(), &["status", "--porcelain"])
 }
 
 #[test]
@@ -398,6 +421,7 @@ fn a_refused_passphrase_reopens_the_first_step_empty_and_shows_nothing_typed() {
     confirm(&mut tui);
     assert!(tui.said().contains("wrong passphrase"), "{}", tui.said());
     let s = tui.screen();
+    assert!(s.contains("wrong passphrase"), "the reason is drawn: {s}");
     assert!(
         tui.app.scope() == dotwarden::tui::actions::Scope::Ask && s.contains("Current passphrase:"),
         "{s}"
