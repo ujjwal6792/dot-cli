@@ -1753,6 +1753,7 @@ impl App {
             Act::Focus(Panel::Machines) if self.registry.is_some() => self.focus = Panel::Machines,
             Act::Focus(p) if self.cycle().contains(&p) => self.focus = p,
             Act::Browse => self.open_browser(),
+            Act::Focus(Panel::Machines) => self.message = Some("The machines are loading".into()),
             Act::Focus(_) => self.message = Some("No pending items".into()),
             Act::Review => self.open_review(),
             Act::Values => {

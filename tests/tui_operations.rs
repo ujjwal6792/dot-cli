@@ -543,3 +543,15 @@ fn an_agent_is_refused_an_archive_export_and_nothing_is_written() {
     );
     assert!(!file.exists());
 }
+
+#[test]
+fn focusing_machines_before_the_registry_loads_says_so() {
+    let t = alpha();
+    let store = t.store();
+    let mut tui = Tui::launch(t, store);
+    tui.press('4');
+    assert_eq!(tui.said(), "The machines are loading");
+    tui.settle();
+    tui.press('4');
+    assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Machines);
+}
