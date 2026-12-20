@@ -534,10 +534,19 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
     let (title, detail) = match s.selected_row() {
         Some(SettingRow::Entry(i)) => {
             let e = &s.entries[i];
+            let no_colour = matches!(e.key, "theme.background" | "theme.colors.background")
+                && app.prefs.theme() == prefs::Theme::Terminal;
             (
                 format!(" {} ", e.key),
                 vec![
-                    Line::from(e.about.to_string()),
+                    if no_colour {
+                        Line::styled(
+                            "The terminal theme has no background colour: theme and terminal look the same",
+                            Style::default().fg(pal().warning),
+                        )
+                    } else {
+                        Line::from(e.about.to_string())
+                    },
                     Line::from(format!(
                         "Default: {} · allowed: {}",
                         e.default.unwrap_or("(not set)"),
