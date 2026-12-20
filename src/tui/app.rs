@@ -2744,8 +2744,10 @@ mod tests {
     use super::super::layer::git::{NewBranch, NewRemote};
     use super::*;
     use crate::paths::Dirs;
+    use crate::prefs::Theme;
     use crate::toolchain::Toolchain;
     use crossterm::event::KeyEventState;
+    use ratatui::style::Color;
     use std::collections::BTreeMap;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
@@ -3585,5 +3587,146 @@ mod tests {
         let (mut a, _rx, _h) = app();
         a.handle_event(Event::Input(TermEvent::Resize(45, 14)));
         assert_eq!(a.size, (45, 14));
+    }
+
+    fn drawn(a: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        a.handle_event(Event::Input(TermEvent::Resize(w, h)));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| crate::tui::ui::draw(f, a)).unwrap();
+        term.backend().buffer().clone()
+    }
+
+    fn with_look(a: &mut App, theme: &str, background: &str) {
+        a.apply_prefs(crate::prefs::Prefs::parse(&format!(
+            "[theme]\nname = \"{theme}\"\nbackground = \"{background}\"\n"
+        )));
+    }
+
+    /// A diff as delta writes it: styled spans, resets between them and at
+    /// line ends, and one line with a background of its own.
+    fn delta_diff() -> ratatui::text::Text<'static> {
+        use ansi_to_tui::IntoText;
+        "\x1b[1;33mfile.txt\x1b[0m\n\x1b[31m-old\x1b[0m line\x1b[0m\n\x1b[48;2;0;40;0m\x1b[32m+new\x1b[0m \x1b[0m\n \x1b[0m\n"
+            .into_text()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_solid_background_leaves_no_cell_of_the_terminals_colour() {
+        let own = Color::Rgb(0, 40, 0);
+        for (theme, bg, fg) in [
+            ("dark", (0x1c, 0x1c, 0x1c), (0xe5, 0xe5, 0xe5)),
+            ("light", (0xfa, 0xfa, 0xfa), (0x38, 0x3a, 0x42)),
+        ] {
+            let bg = Color::Rgb(bg.0, bg.1, bg.2);
+            let fg = Color::Rgb(fg.0, fg.1, fg.2);
+            for scope in Scope::ALL {
+                let (mut a, _rx, _h) = app();
+                put_in(&mut a, scope);
+                if matches!(scope, Scope::Global) {
+                    a.focus = Panel::Changes;
+                    a.diff = Load::Ready(delta_diff());
+                }
+                with_look(&mut a, theme, "theme");
+                let buf = drawn(&mut a, 100, 30);
+                for (i, c) in buf.content.iter().enumerate() {
+                    let at = (i % 100, i / 100);
+                    assert_ne!(c.bg, Color::Reset, "{theme} {scope:?} bg at {at:?}");
+                    assert_ne!(c.fg, Color::Reset, "{theme} {scope:?} fg at {at:?}");
+                }
+                assert!(
+                    buf.content.iter().filter(|c| c.bg == bg).count() > 100 * 30 / 2,
+                    "{theme} {scope:?}: the theme's background fills most of the screen"
+                );
+                assert!(buf.content.iter().any(|c| c.fg == fg));
+                if scope == Scope::Global {
+                    assert!(
+                        buf.content.iter().any(|c| c.bg == own),
+                        "delta's own background colour is kept"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_terminal_value_and_the_terminal_theme_paint_nothing() {
+        for (theme, background) in [
+            ("dark", "terminal"),
+            ("light", "terminal"),
+            ("terminal", "theme"),
+        ] {
+            for scope in [Scope::Global, Scope::Help, Scope::Settings] {
+                let (mut a, _rx, _h) = app();
+                put_in(&mut a, scope);
+                a.focus = Panel::Changes;
+                a.diff = Load::Ready(delta_diff());
+                with_look(&mut a, theme, background);
+                let buf = drawn(&mut a, 100, 30);
+                for p in [Theme::Dark, Theme::Light] {
+                    let pal = super::super::theme::Palette::of(p);
+                    assert!(
+                        buf.content
+                            .iter()
+                            .all(|c| c.bg != pal.background && c.fg != pal.text),
+                        "{theme}/{background} {scope:?} painted"
+                    );
+                }
+                assert!(buf.content.iter().any(|c| c.bg == Color::Reset));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_theme_background_in_settings_shows_in_the_next_draw() {
+        let (mut a, _rx, _h) = app();
+        put_in(&mut a, Scope::Settings);
+        a.apply_setting("theme", Some("light".into()));
+        assert_eq!(drawn(&mut a, 100, 30)[(0, 0)].bg, Color::Reset);
+        a.apply_setting("theme.background", Some("theme".into()));
+        assert_eq!(a.prefs.text("theme.background").as_deref(), Some("theme"));
+        assert_eq!(
+            drawn(&mut a, 100, 30)[(0, 0)].bg,
+            Color::Rgb(0xfa, 0xfa, 0xfa)
+        );
+        a.apply_setting("theme.background", None);
+        assert_eq!(drawn(&mut a, 100, 30)[(0, 0)].bg, Color::Reset);
+    }
+
+    #[test]
+    fn a_colour_override_of_the_background_role_applies() {
+        let (mut a, _rx, _h) = app();
+        a.apply_prefs(crate::prefs::Prefs::parse(
+            "[theme]\nname = \"dark\"\nbackground = \"theme\"\n[theme.colors]\nbackground = \"#102030\"\n",
+        ));
+        assert_eq!(
+            drawn(&mut a, 40, 10)[(0, 0)].bg,
+            Color::Rgb(0x10, 0x20, 0x30)
+        );
+    }
+
+    #[test]
+    fn settings_says_the_terminal_theme_has_no_background_colour() {
+        let (mut a, rx, _h) = app();
+        put_in(&mut a, Scope::Settings);
+        a.apply_setting("theme", Some("terminal".into()));
+        while a
+            .layers
+            .find::<SettingsScreen>()
+            .is_some_and(|s| s.entries.is_empty())
+        {
+            let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            a.handle_event(ev);
+        }
+        let text = |a: &mut App| -> String {
+            let buf = drawn(a, 140, 40);
+            buf.content.iter().map(|c| c.symbol()).collect()
+        };
+        a.layers.find_mut::<SettingsScreen>().unwrap().filter =
+            crate::tui::input::TextInput::new("theme.background");
+        let t = text(&mut a);
+        assert!(t.contains("terminal theme has no background colour"));
+        a.apply_setting("theme", Some("dark".into()));
+        assert!(!text(&mut a).contains("terminal theme has no background colour"));
     }
 }
