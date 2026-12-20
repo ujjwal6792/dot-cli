@@ -45,13 +45,16 @@ impl Kind for MachineRetire {
         true
     }
 
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
+        Ok(Guard {
+            repo: machines::guard(store, &[&self.name], true)?,
+            ..Guard::default()
+        })
+    }
+
     fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard: Guard {
-                repo: machines::guard(store, &[&self.name], true)?,
-                ..Guard::default()
-            },
             said: machines::retire_words(store, ctx, &self.name)?,
             step: Some(Arc::new(self.clone())),
         })
@@ -81,10 +84,11 @@ mod tests {
             name: "laptop".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(
             plan.said.data,
             ["machine registry: laptop is marked retired and kept"]
         );
-        assert!(plan.guard.repo.contains_key("data:file"));
+        assert!(guard.repo.contains_key("data:file"));
     }
 }

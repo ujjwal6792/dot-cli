@@ -48,22 +48,28 @@ impl Kind for Discard {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let home = &store.dirs.home;
         let mut guard = Guard::default();
-        let mut files = Vec::new();
         for f in &self.files {
             guard
                 .home
                 .insert(f.clone(), home_fingerprint(&home.join(f)));
-            files.push(FileChange::file("overwrite", f, ""));
         }
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        let files = self
+            .files
+            .iter()
+            .map(|f| FileChange::file("overwrite", f, ""))
+            .collect();
         Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
             },
-            guard,
             said: Said {
                 notes: vec![
                     "a snapshot of the current files is taken first (`dw snapshot list`)".into(),
@@ -104,8 +110,9 @@ mod tests {
             files: vec![".a".into()],
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].action, "overwrite");
-        assert!(plan.guard.home[".a"].starts_with("file:1:"));
+        assert!(guard.home[".a"].starts_with("file:1:"));
         assert!(plan.step.is_some());
     }
 }

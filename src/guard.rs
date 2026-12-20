@@ -113,9 +113,9 @@ pub(crate) fn yes_no(b: bool) -> String {
     if b { "yes" } else { "no" }.to_string()
 }
 
-/// Everything the outcome of `action` depends on, as it is right now.
-pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard> {
-    Ok(action.kind().plan(store, ctx)?.guard)
+/// Everything the outcome of `request` depends on, as it is right now.
+pub fn compute_guard(store: &Store, ctx: &Ctx, request: &Request) -> Result<Guard> {
+    request.kind().guard(store, ctx)
 }
 
 fn describe_key(home_side: bool, key: &str) -> String {
@@ -153,10 +153,18 @@ fn differences(
         .collect()
 }
 
-/// `None` when `item` still applies as previewed; otherwise why not.
-pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Result<Option<String>> {
-    let now = compute_guard(store, ctx, &item.request)?;
-    Ok(stale_text(&item.guard, &now))
+/// `None` when `item` still applies as previewed; otherwise why not. A guard
+/// that cannot be taken now makes the item stale, with the error as its reason.
+pub fn stale_reason(store: &Store, ctx: &Ctx, item: &Item) -> Option<String> {
+    stale_against(&item.guard, compute_guard(store, ctx, &item.request))
+}
+
+/// [`stale_text`] against a guard taken now, or the error taking it.
+pub fn stale_against(then: &Guard, now: Result<Guard>) -> Option<String> {
+    match now {
+        Ok(now) => stale_text(then, &now),
+        Err(e) => Some(format!("could not be checked: {e:#}")),
+    }
 }
 
 /// `None` when the guard taken `then` still holds `now`; otherwise what changed.
@@ -177,14 +185,14 @@ pub fn stale_text(then: &Guard, now: &Guard) -> Option<String> {
 
 /// The stale test used when adding: a pending item replaced by a fresh request.
 pub fn stale_checker<'a>(store: &'a Store, ctx: &'a Ctx) -> impl Fn(&Item) -> bool + 'a {
-    move |i| stale_reason(store, ctx, i).ok().flatten().is_some()
+    move |i| stale_reason(store, ctx, i).is_some()
 }
 /// Before taking the lock, items were planned from a snapshot; under the lock
 /// they must still describe the world.
 pub fn recheck(store: &Store, _lock: &Lock, items: &[Item]) -> Result<()> {
     let ctx = Ctx::load(store)?;
     for i in items {
-        if let Some(reason) = stale_reason(store, &ctx, i)? {
+        if let Some(reason) = stale_reason(store, &ctx, i) {
             return Err(DwError::new(
                 Kind::Stale,
                 format!("{reason} while the request was being planned; run the command again"),

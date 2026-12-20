@@ -44,15 +44,18 @@ impl Kind for RemoteAdd {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("remote:{}", self.name),
             crate::remote::state(store, &self.name),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard,
             said: Said {
                 notes: crate::remote::add_notes(&self.url),
                 ..Said::default()
@@ -86,7 +89,8 @@ mod tests {
             url: "/srv/dots.git".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.said.notes, ["a local path: never public"]);
-        assert_eq!(plan.guard.repo["remote:backup"], "-");
+        assert_eq!(guard.repo["remote:backup"], "-");
     }
 }

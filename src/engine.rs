@@ -14,7 +14,7 @@ use std::fs;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::guard::stale_text;
+use crate::guard::stale_against;
 use crate::hide;
 use crate::kinds::plural;
 use crate::kinds::{Kind, Words};
@@ -87,11 +87,23 @@ impl Entry<'_> {
         }
     }
 
-    /// Its plan as things are now, and why it is stale when it is.
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<(Plan, Option<String>)> {
-        let plan = self.kind.plan(store, ctx)?;
-        let stale = stale_text(self.guard, &plan.guard);
-        Ok((plan, stale))
+    /// Its plan as things are now, or its result when it is stale or cannot
+    /// be planned. Only the guard is taken for a stale check.
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan, Box<ItemResult>> {
+        if let Some(reason) = stale_against(self.guard, self.kind.guard(store, ctx)) {
+            return Err(Box::new(self.result(Outcome::Stale, Some(reason), vec![])));
+        }
+        let plan = self
+            .kind
+            .plan(store, ctx)
+            .map_err(|e| Box::new(self.result(Outcome::Failed, Some(e.to_string()), vec![])))?;
+        debug_assert_eq!(
+            plan.step.is_some(),
+            self.kind.alone(),
+            "{} items run alone exactly when their plan carries a step",
+            self.kind.name()
+        );
+        Ok(plan)
     }
 }
 
@@ -106,13 +118,14 @@ pub(crate) fn not_applied(entry: &Entry) -> ItemResult {
 
 /// Apply `entries` in order under `lock` and journal what applied as one
 /// entry. Results are appended to `out` as they are known, so a caller can act
-/// on them after an error.
+/// on them after an error. `false` when the review stopped because a run could
+/// not be put back.
 pub fn apply(
     store: &Store,
     lock: &Lock,
     entries: &[Entry],
     out: &mut Vec<ItemResult>,
-) -> Result<()> {
+) -> Result<bool> {
     let first = out.len();
     let mark = crate::undo::mark(store);
     let outcome = apply_runs(store, lock, entries, out);
@@ -149,7 +162,7 @@ fn apply_runs(
     lock: &Lock,
     entries: &[Entry],
     out: &mut Vec<ItemResult>,
-) -> Result<()> {
+) -> Result<bool> {
     let mut i = 0;
     while i < entries.len() {
         let len = entries[i..]
@@ -157,14 +170,14 @@ fn apply_runs(
             .take_while(|e| !e.kind.alone())
             .count()
             .max(1);
-        let going = apply_run(store, lock, &entries[i..i + len], true, out)?;
+        let going = apply_run(store, lock, entries, &entries[i..i + len], true, out)?;
         i += len;
         if !going {
             out.extend(entries[i..].iter().map(not_applied));
-            break;
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Apply `entries` in order, each in a transaction of its own. A stale item is
@@ -177,40 +190,39 @@ pub fn apply_each(
     entries: &[Entry],
     out: &mut Vec<ItemResult>,
 ) -> Result<bool> {
-    apply_run(store, lock, entries, false, out)
+    apply_run(store, lock, entries, entries, false, out)
 }
 
-/// Apply a run of items; with `together`, their plans as one transaction when
-/// they do not clash. `false` when the run stopped.
+/// Apply a run of the items of `review`; with `together`, their plans as one
+/// transaction when they do not clash. `false` when the run stopped.
 fn apply_run(
     store: &Store,
     lock: &Lock,
+    review: &[Entry],
     run: &[Entry],
     together: bool,
     out: &mut Vec<ItemResult>,
 ) -> Result<bool> {
     ensure_repo_clean(store)?;
+    let review: Vec<u64> = review.iter().filter_map(|e| e.id).collect();
     let mut slots: Vec<Option<ItemResult>> = vec![None; run.len()];
     let mut tracked_now: Vec<String> = Vec::new();
     if together && run.len() >= 2 {
         let ctx = Ctx::load(store)?;
         let mut live: Vec<(usize, Plan)> = Vec::new();
         for (n, entry) in run.iter().enumerate() {
-            match entry.plan(store, &ctx)? {
-                (_, Some(reason)) => {
-                    slots[n] = Some(entry.result(Outcome::Stale, Some(reason), vec![]));
-                }
-                (plan, None) => live.push((n, plan)),
+            match entry.plan(store, &ctx) {
+                Err(result) => slots[n] = Some(*result),
+                Ok(plan) => live.push((n, plan)),
             }
         }
-        if live.len() >= 2
-            && live.iter().all(|(_, p)| p.step.is_none())
-            && !clash(store, live.iter().map(|(_, p)| &p.change))?
-        {
+        // A run holds only kinds that do not run alone, whose plans carry no
+        // step: their typed changes merge.
+        if live.len() >= 2 && !clash(store, live.iter().map(|(_, p)| &p.change))? {
             let parts: Vec<(&Plan, &Preview)> =
                 live.iter().map(|(n, p)| (p, run[*n].preview)).collect();
             let txn = Txn::already_clean(store, lock, scope(parts.iter().map(|(p, _)| *p)))?;
-            match txn.run(|| carry_out(store, lock, &ctx, &parts, run[0].requester)) {
+            match txn.run(|| carry_out(store, lock, &ctx, &parts, run[0].requester, &review)) {
                 Ok(done) => {
                     for ((n, plan), done) in live.iter().zip(done) {
                         slots[*n] = Some(applied(&run[*n], &plan.change, done, &mut tracked_now));
@@ -239,12 +251,12 @@ fn apply_run(
             continue;
         }
         let ctx = Ctx::load(store)?;
-        slots[n] = Some(match entry.plan(store, &ctx)? {
-            (_, Some(reason)) => entry.result(Outcome::Stale, Some(reason), vec![]),
-            (plan, None) => {
+        slots[n] = Some(match entry.plan(store, &ctx) {
+            Err(result) => *result,
+            Ok(plan) => {
                 let parts = [(&plan, entry.preview)];
                 let txn = Txn::already_clean(store, lock, scope([&plan]))?;
-                match txn.run(|| carry_out(store, lock, &ctx, &parts, entry.requester)) {
+                match txn.run(|| carry_out(store, lock, &ctx, &parts, entry.requester, &review)) {
                     Ok(mut done) => applied(
                         entry,
                         &plan.change,
@@ -304,12 +316,14 @@ fn expected_sources(preview: &Preview) -> BTreeSet<String> {
 /// change: one chezmoi `add` run, one write of the data file, the kinds' own
 /// steps and one `git add`. Returns the repository paths staged and the note
 /// for each part. Any error leaves a partial state for the caller to put back.
+/// `review` holds the ids of the items being applied.
 fn carry_out(
     store: &Store,
     lock: &Lock,
     ctx: &Ctx,
     plans: &[(&Plan, &Preview)],
     requester: &str,
+    review: &[u64],
 ) -> Result<Vec<(Vec<String>, Option<String>)>> {
     let parts: Vec<(&Change, &Preview)> = plans.iter().map(|(p, v)| (&p.change, *v)).collect();
     let repo = store.repo();
@@ -416,10 +430,16 @@ fn carry_out(
     }
 
     // A step's own files replace what its preview lists: the preview may name
-    // HOME files and files the step does not write as such.
+    // HOME files and files the step does not write as such. A step states what
+    // else it may touch; nothing else may change.
     let mut notes: Vec<Option<String>> = vec![None; parts.len()];
-    let mut stages = !plans.iter().any(|(p, _)| p.step.is_some());
-    let mut optional: Vec<&str> = vec![DATA_FILE];
+    let has_step = plans.iter().any(|(p, _)| p.step.is_some());
+    let mut stages = !has_step;
+    let mut optional: Vec<&str> = if has_step {
+        Vec::new()
+    } else {
+        vec![DATA_FILE]
+    };
     for (n, (plan, _)) in plans.iter().enumerate() {
         if let Some(step) = &plan.step {
             let done = step.run(store, lock, requester)?;
@@ -442,7 +462,7 @@ fn carry_out(
     };
     for (n, (plan, _)) in plans.iter().enumerate() {
         let Some(step) = &plan.step else { continue };
-        if let Some(more) = step.after(store, lock)? {
+        if let Some(more) = step.after(store, lock, review)? {
             notes[n] = Some(match notes[n].take() {
                 Some(note) => format!("{note}; {more}"),
                 None => more,

@@ -327,11 +327,11 @@ pub fn not_found(id: u64) -> anyhow::Error {
 pub fn marks(list: &List) -> BTreeMap<String, &'static str> {
     let mut m = BTreeMap::new();
     for i in &list.items {
-        match &i.request {
-            Request::Track(kinds::Track { path, .. }) => m.insert(path.clone(), "track"),
-            Request::Untrack(kinds::Untrack { path, .. }) => m.insert(path.clone(), "untrack"),
-            _ => None,
-        };
+        if let Request::Track(kinds::Track { path, .. })
+        | Request::Untrack(kinds::Untrack { path, .. }) = &i.request
+        {
+            m.insert(path.clone(), i.request.kind_name());
+        }
     }
     m
 }
@@ -645,6 +645,25 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn a_kind_runs_alone_exactly_when_its_plan_carries_a_step() {
+        let (_home, store) = crate::kinds::git_sandbox();
+        let ctx = crate::plan::Ctx::load(&store).unwrap();
+        for mut request in one_of_each() {
+            // Values these two check before they plan.
+            match &mut request {
+                Request::VariantAdd(v) => v.target = "platform:linux".into(),
+                Request::SettingSet(v) => v.name = "diff_tool".into(),
+                _ => {}
+            }
+            let kind = request.kind();
+            let plan = kind
+                .plan(&store, &ctx)
+                .unwrap_or_else(|e| panic!("{}: {e:#}", kind.name()));
+            assert_eq!(plan.step.is_some(), kind.alone(), "{}", kind.name());
+        }
     }
 
     #[test]

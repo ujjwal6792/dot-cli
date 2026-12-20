@@ -44,15 +44,18 @@ impl Kind for StashDrop {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("stash:{}", self.stash),
             crate::stashes::get(store, Some(&self.stash)).map_or("-".into(), |s| s.index_commit),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard,
             said: Said::default(),
             step: Some(Arc::new(self.clone())),
         })
@@ -79,7 +82,8 @@ mod tests {
         let ctx = Ctx::load(&store).unwrap();
         let req = StashDrop { stash: "s1".into() };
         let plan = req.plan(&store, &ctx).unwrap();
-        assert_eq!(plan.guard.repo["stash:s1"], "-");
+        let guard = req.guard(&store, &ctx).unwrap();
+        assert_eq!(guard.repo["stash:s1"], "-");
         assert!(plan.said.notes.is_empty());
         assert!(plan.step.is_some());
     }

@@ -43,15 +43,18 @@ impl Kind for RemoteRemove {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("remote:{}", self.name),
             crate::remote::state(store, &self.name),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard,
             said: Said::default(),
             step: Some(Arc::new(self.clone())),
         })
@@ -83,7 +86,8 @@ mod tests {
             name: "backup".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
-        assert_eq!(plan.guard.repo["remote:backup"], "/srv/dots.git");
+        let guard = req.guard(&store, &ctx).unwrap();
+        assert_eq!(guard.repo["remote:backup"], "/srv/dots.git");
         assert!(plan.said.notes.is_empty());
     }
 }

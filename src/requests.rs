@@ -13,7 +13,7 @@ use crate::guard::assignments;
 use crate::hide;
 use crate::home_paths::{HomePath, resolve_home_path, tilde, walk_folder};
 use crate::kinds::{self, plural};
-use crate::pending::{Item, Request, TrackFile};
+use crate::pending::{Guard, Item, Request, TrackFile};
 use crate::plan::{Ctx, item, new_item, planned};
 use crate::store::Store;
 
@@ -46,27 +46,27 @@ pub fn plan_track_many(
     hps: &[&HomePath],
     requester: &str,
 ) -> Vec<Result<Item>> {
-    let preps: Vec<Result<(TrackPrep, crate::plan::Plan)>> = hps
+    let preps: Vec<Result<(TrackPrep, Guard, crate::plan::Plan)>> = hps
         .iter()
         .map(|hp| {
             let prep = prepare_track(store, ctx, hp)?;
-            let plan = planned(store, ctx, &prep.request)?;
-            Ok((prep, plan))
+            let (guard, plan) = planned(store, ctx, &prep.request)?;
+            Ok((prep, guard, plan))
         })
         .collect();
-    let plans: Vec<&crate::plan::Plan> = preps.iter().flatten().map(|(_, p)| p).collect();
+    let plans: Vec<&crate::plan::Plan> = preps.iter().flatten().map(|(_, _, p)| p).collect();
     let mut previews = crate::preview::draw_many(store, ctx, &plans).into_iter();
     preps
         .into_iter()
         .map(|prep| {
-            let (prep, plan) = prep?;
+            let (prep, guard, _) = prep?;
             let preview = previews.next().context("no preview drawn")??;
             Ok(item(
                 requester,
                 prep.request,
                 prep.summary,
                 prep.notes,
-                plan,
+                guard,
                 preview,
             ))
         })

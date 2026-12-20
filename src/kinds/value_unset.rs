@@ -7,7 +7,7 @@ use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
 use crate::plan::Ctx;
-use crate::plan::{Change, Done, Plan, Step};
+use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
 use crate::values;
 
@@ -46,20 +46,26 @@ impl Kind for ValueUnset {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
-        let target = self.target.as_deref();
-        let (files, said) = values::unset_words(store, ctx, &self.name, target)?;
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("value:{}", self.name),
             repo_fingerprint(&store.repo(), &values::file_of(&self.name)),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+        let target = self.target.as_deref();
+        // Words that cannot be drawn now become a note; the step says why
+        // it cannot apply.
+        let (files, said) = values::unset_words(store, ctx, &self.name, target)
+            .unwrap_or_else(|e| (Vec::new(), Said::unread(&e)));
         Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
             },
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -91,8 +97,9 @@ mod tests {
             target: None,
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].action, "remove");
         assert_eq!(plan.said.data, ["remove variable EDITOR and its overrides"]);
-        assert_ne!(plan.guard.repo["value:EDITOR"], "-");
+        assert_ne!(guard.repo["value:EDITOR"], "-");
     }
 }

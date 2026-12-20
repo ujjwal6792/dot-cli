@@ -48,13 +48,16 @@ impl Kind for Assign {
         true
     }
 
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
+        Ok(Guard {
+            repo: machines::assign_guard(store, self)?,
+            ..Guard::default()
+        })
+    }
+
     fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard: Guard {
-                repo: machines::assign_guard(store, self)?,
-                ..Guard::default()
-            },
             said: machines::assign_words(store, ctx, self)?,
             step: Some(Arc::new(self.clone())),
         })
@@ -96,9 +99,10 @@ mod tests {
             }],
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.said.data.len(), 1);
         assert!(plan.said.data[0].starts_with("~/.a: "));
-        assert_eq!(plan.guard.repo["assigned:.a"], "-");
-        assert_eq!(plan.guard.repo["registry:laptop"], "-");
+        assert_eq!(guard.repo["assigned:.a"], "-");
+        assert_eq!(guard.repo["registry:laptop"], "-");
     }
 }

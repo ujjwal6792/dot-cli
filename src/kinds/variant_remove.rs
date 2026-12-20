@@ -48,18 +48,20 @@ impl Kind for VariantRemove {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
-        let guard = Guard {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
+        Ok(Guard {
             repo: variants::guard(store, &self.path, &self.source)?,
             ..Guard::default()
-        };
+        })
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let (files, said) = variants::remove_words(store, self)?;
         Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
             },
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -92,6 +94,7 @@ mod tests {
             source: "home/dot_a.tmpl".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         let files: Vec<(&str, &str)> = plan
             .change
             .files
@@ -101,6 +104,6 @@ mod tests {
         assert_eq!(files[0], ("remove", "home/dot_a.tmpl"));
         assert_eq!(files[2], ("add", "home/dot_a"));
         assert_eq!(plan.said.data, ["remove variant platform:darwin of ~/.a"]);
-        assert!(plan.guard.repo.contains_key("tracked:.a"));
+        assert!(guard.repo.contains_key("tracked:.a"));
     }
 }

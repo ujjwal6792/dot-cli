@@ -48,18 +48,21 @@ impl Kind for Resolve {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.home.insert(
             self.path.clone(),
             home_fingerprint(&store.dirs.home.join(&self.path)),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change {
                 files: vec![FileChange::file("overwrite", &self.path, "")],
                 ..Change::default()
             },
-            guard,
             said: Said {
                 notes: vec![
                     "a snapshot of the current file is taken first (`dw snapshot list`)".into(),
@@ -103,8 +106,9 @@ mod tests {
             merge: false,
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].target, ".a");
-        assert_eq!(plan.guard.home[".a"], "missing");
+        assert_eq!(guard.home[".a"], "missing");
         assert!(plan.step.is_some());
     }
 }

@@ -51,7 +51,7 @@ impl Kind for Encrypt {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, ctx: &Ctx) -> Result<Guard> {
         let repo = store.repo();
         let path = &self.path;
         let mut guard = Guard::default();
@@ -64,6 +64,11 @@ impl Kind for Encrypt {
                 repo_fingerprint(&repo, &e.source),
             );
         }
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        let path = &self.path;
         let mut notes = vec![
             format!(
                 "the content of ~/{path} is encrypted to the vault recipient (no unlock needed); the repository keeps a stub template"
@@ -92,7 +97,6 @@ impl Kind for Encrypt {
         };
         Ok(Plan {
             change,
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -129,7 +133,7 @@ impl Step for Encrypt {
     }
 
     /// The plaintext blob must not linger as a loose object.
-    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+    fn after(&self, store: &Store, _lock: &Lock, _review: &[u64]) -> Result<Option<String>> {
         crate::detect::prune(store)?;
         Ok(None)
     }
@@ -151,6 +155,7 @@ mod tests {
             source: "home/dot_a".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         let files: Vec<(&str, &str)> = plan
             .change
             .files
@@ -165,7 +170,7 @@ mod tests {
                 ("add", age_file("f1").as_str())
             ]
         );
-        assert!(plan.guard.home[".a"].starts_with("file:1:"));
+        assert!(guard.home[".a"].starts_with("file:1:"));
         assert!(plan.step.is_some());
     }
 }

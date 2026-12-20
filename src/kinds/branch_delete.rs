@@ -44,7 +44,7 @@ impl Kind for BranchDelete {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let name = &self.name;
         let mut guard = Guard::default();
         guard.repo.insert(
@@ -61,9 +61,12 @@ impl Kind for BranchDelete {
             "branch:head".into(),
             crate::history::resolve(store, "HEAD")?,
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard,
             said: Said {
                 notes: vec![
                     "HOME is unchanged; the branch tip is checked again at approval".into(),
@@ -99,10 +102,11 @@ mod tests {
             force: false,
         };
         let plan = req.plan(&store, &ctx).unwrap();
-        assert_eq!(plan.guard.repo["branch:current"], "main");
+        let guard = req.guard(&store, &ctx).unwrap();
+        assert_eq!(guard.repo["branch:current"], "main");
         assert_eq!(
-            plan.guard.repo["branch:old"].trim_end(),
-            plan.guard.repo["branch:head"]
+            guard.repo["branch:old"].trim_end(),
+            guard.repo["branch:head"]
         );
         assert!(plan.step.is_some());
     }

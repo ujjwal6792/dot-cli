@@ -50,7 +50,7 @@ impl Kind for SecretMove {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, ctx: &Ctx) -> Result<Guard> {
         let repo = store.repo();
         let (path, name) = (&self.path, &self.name);
         let entry = ctx.tracked.files.get(path);
@@ -68,6 +68,12 @@ impl Kind for SecretMove {
                 repo_fingerprint(&repo, &e.source),
             );
         }
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, ctx: &Ctx) -> Result<Plan> {
+        let (path, name) = (&self.path, &self.name);
+        let entry = ctx.tracked.files.get(path);
         let change = Change {
             files: vec![
                 FileChange::file("change", path, entry.map_or("", |e| e.source.as_str())),
@@ -89,7 +95,6 @@ impl Kind for SecretMove {
         };
         Ok(Plan {
             change,
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -108,7 +113,7 @@ impl Step for SecretMove {
     }
 
     /// The plaintext blob must not linger as a loose object.
-    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+    fn after(&self, store: &Store, _lock: &Lock, _review: &[u64]) -> Result<Option<String>> {
         crate::detect::prune(store)?;
         Ok(None)
     }
@@ -132,9 +137,10 @@ mod tests {
             end: 14,
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.change.files.len(), 3);
-        assert!(plan.guard.home[".a"].starts_with("file:"));
-        assert_eq!(plan.guard.repo["value:token"], "-");
+        assert!(guard.home[".a"].starts_with("file:"));
+        assert_eq!(guard.repo["value:token"], "-");
         assert!(plan.said.notes[0].starts_with("line 1 of ~/.a"));
         assert!(!format!("{plan:?}").contains("s3cr3t"));
     }

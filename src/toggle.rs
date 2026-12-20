@@ -6,7 +6,7 @@ use std::fs;
 use anyhow::Result;
 
 use crate::error::refuse;
-use crate::guard::{recheck, stale_checker, stale_reason};
+use crate::guard::{compute_guard, recheck, stale_checker};
 use crate::hide;
 use crate::home_paths::HomePath;
 use crate::kinds;
@@ -180,10 +180,10 @@ pub fn toggle_many(
                         results[i] = Some(Err(overlap_error(hp, o)));
                         continue;
                     }
-                    match stale_reason(store, &ctx, &item) {
+                    match compute_guard(store, &ctx, &item.request) {
                         Err(e) => results[i] = Some(Err(e)),
-                        Ok(Some(_)) => retry.push(i), // the world moved while planning
-                        Ok(None) => {
+                        Ok(now) if now != item.guard => retry.push(i), // the world moved while planning
+                        Ok(_) => {
                             live.push((*item).clone());
                             adds.push((i, *item));
                         }

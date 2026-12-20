@@ -49,7 +49,7 @@ impl Kind for ValueWire {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, ctx: &Ctx) -> Result<Guard> {
         let repo = store.repo();
         let (path, name) = (&self.path, &self.name);
         let mut guard = Guard::default();
@@ -68,13 +68,17 @@ impl Kind for ValueWire {
                 .repo
                 .insert(format!("variant:{f}"), repo_fingerprint(&repo, &f));
         }
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+        let (path, name) = (&self.path, &self.name);
         let (files, said) = values::wire_words(store, ctx, path, name, self.literal.as_deref());
         Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
             },
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -93,7 +97,7 @@ impl Step for ValueWire {
     }
 
     /// A value moved behind a reference must not linger as a loose blob.
-    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+    fn after(&self, store: &Store, _lock: &Lock, _review: &[u64]) -> Result<Option<String>> {
         crate::detect::prune(store)?;
         Ok(None)
     }
@@ -114,9 +118,10 @@ mod tests {
             literal: None,
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert!(plan.change.files.is_empty());
         assert!(plan.said.notes.is_empty());
-        assert_eq!(plan.guard.repo["value:EDITOR"], "-");
+        assert_eq!(guard.repo["value:EDITOR"], "-");
         assert!(plan.step.is_some());
     }
 }

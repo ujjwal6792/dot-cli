@@ -39,7 +39,7 @@ fn apply_review(
 ) -> Result<()> {
     let first = out.len();
     let entries: Vec<Entry> = items.iter().map(Entry::from).collect();
-    let outcome = engine::apply(store, lock, &entries, out);
+    let outcome = engine::apply(store, lock, &entries, out).map(|_| ());
     let imported = items
         .iter()
         .zip(&out[first..])
@@ -104,7 +104,7 @@ pub fn cleanup_state(store: &Store, results: &[ItemResult]) -> Vec<String> {
 
 /// Apply stored items by id (all when `ids` is `None`), removing those that
 /// applied from the list. The lock is held once for the whole review, which
-/// applies the selected items as one transaction (see [`apply_run`]).
+/// applies the selected items in runs (see [`engine::apply`]).
 pub fn apply_pending(store: &Store, ids: Option<&[u64]>) -> Result<Vec<ItemResult>> {
     let list = pending::load(store)?;
     let chosen: Vec<u64> = match ids {

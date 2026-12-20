@@ -46,7 +46,7 @@ impl Kind for Track {
         false
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, ctx: &Ctx) -> Result<Guard> {
         let home = &store.dirs.home;
         let mut guard = Guard::default();
         for f in &self.files {
@@ -65,14 +65,21 @@ impl Kind for Track {
                 yes_no(ctx.rules.is_hidden(&home.join(&f.path), false)),
             );
         }
-        let mut record_folders = Vec::new();
         if self.record_folder {
             guard.repo.insert(
                 format!("folder:{}", self.path),
                 yes_no(ctx.tracked.folders.contains(&self.path)),
             );
-            record_folders.push(self.path.clone());
         }
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        let record_folders = if self.record_folder {
+            vec![self.path.clone()]
+        } else {
+            Vec::new()
+        };
         let change = Change {
             add: self.files.clone(),
             record_folders,
@@ -80,7 +87,6 @@ impl Kind for Track {
         };
         Ok(Plan {
             change,
-            guard,
             ..Plan::default()
         })
     }
@@ -112,18 +118,16 @@ mod tests {
             }],
         };
         let plan = track.plan(&store, &ctx).unwrap();
+        let guard = track.guard(&store, &ctx).unwrap();
         let change = Change {
             add: track.files.clone(),
             record_folders: vec![".config/x".into()],
             ..Change::default()
         };
         assert_eq!(plan.change, change);
-        assert_eq!(plan.guard.repo["folder:.config/x"], "no");
+        assert_eq!(guard.repo["folder:.config/x"], "no");
         std::fs::write(home.join(".config/x/a"), "changed").unwrap();
-        let later = track.plan(&store, &ctx).unwrap();
-        assert_ne!(
-            later.guard, plan.guard,
-            "a changed file makes the item stale"
-        );
+        let later = track.guard(&store, &ctx).unwrap();
+        assert_ne!(later, guard, "a changed file makes the item stale");
     }
 }

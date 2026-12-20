@@ -584,7 +584,7 @@ pub fn pending_list(store: &Store, json: bool) -> Result<ExitCode> {
     let mut listed = Vec::new();
     for item in &list.items {
         listed.push(Listed {
-            stale: crate::guard::stale_reason(store, &ctx, item)?,
+            stale: crate::guard::stale_reason(store, &ctx, item),
             item,
             now: None,
         });
@@ -612,7 +612,7 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
     let list = pending::load(store)?;
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
     let ctx = Ctx::load(store)?;
-    let stale = crate::guard::stale_reason(store, &ctx, item)?;
+    let stale = crate::guard::stale_reason(store, &ctx, item);
     let now = match item.request {
         pending::Request::Push(_) => Some(approve::preview(store, item)?),
         _ => None,
@@ -724,7 +724,7 @@ pub fn pending_apply(
         let mut plan = Vec::new();
         for i in chosen {
             plan.push(Listed {
-                stale: crate::guard::stale_reason(store, &ctx, i)?,
+                stale: crate::guard::stale_reason(store, &ctx, i),
                 item: i,
                 now: None,
             });

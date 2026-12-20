@@ -49,7 +49,7 @@ impl Kind for SettingSet {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let d = settings::find(&self.name)?;
         let before = settings::repo_value(&store.repo(), d);
         let mut guard = Guard::default();
@@ -57,6 +57,12 @@ impl Kind for SettingSet {
             format!("setting:{}", self.name),
             before.clone().unwrap_or_else(|| "-".into()),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        let d = settings::find(&self.name)?;
+        let before = settings::repo_value(&store.repo(), d);
         let shown = |v: Option<&str>| v.unwrap_or("(not set)").to_string();
         let mut notes =
             vec!["Repository-wide: every machine gets it with the next sync".to_string()];
@@ -84,7 +90,6 @@ impl Kind for SettingSet {
         };
         Ok(Plan {
             change,
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -128,9 +133,10 @@ mod tests {
             value: Some("dev".into()),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].source, REPO_FILE);
         assert!(plan.step.is_some());
         assert_eq!(plan.said.data, ["default_branch: (not set) → dev"]);
-        assert_eq!(plan.guard.repo["setting:default_branch"], "-");
+        assert_eq!(guard.repo["setting:default_branch"], "-");
     }
 }

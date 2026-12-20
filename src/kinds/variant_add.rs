@@ -54,7 +54,7 @@ impl Kind for VariantAdd {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.home.insert(
             self.path.clone(),
@@ -63,13 +63,16 @@ impl Kind for VariantAdd {
         guard
             .repo
             .extend(variants::guard(store, &self.path, &self.source)?);
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let (files, said) = variants::add_words(store, self)?;
         Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
             },
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -85,7 +88,7 @@ impl Step for VariantAdd {
         })
     }
 
-    fn after(&self, store: &Store, _lock: &Lock) -> Result<Option<String>> {
+    fn after(&self, store: &Store, _lock: &Lock, _review: &[u64]) -> Result<Option<String>> {
         variants::after_add(store, &self.path, &self.target)?;
         Ok(None)
     }
@@ -112,6 +115,7 @@ mod tests {
             source: "home/dot_a".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         let files: Vec<(&str, &str)> = plan
             .change
             .files
@@ -124,6 +128,6 @@ mod tests {
         );
         assert_eq!(files.len(), 4);
         assert_eq!(plan.said.data, ["add variant platform:darwin for ~/.a"]);
-        assert!(plan.guard.repo.contains_key("variants:.a"));
+        assert!(guard.repo.contains_key("variants:.a"));
     }
 }

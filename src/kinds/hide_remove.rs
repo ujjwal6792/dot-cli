@@ -39,19 +39,22 @@ impl Kind for HideRemove {
         false
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("rule:{}", self.pattern),
             yes_no(crate::hide::has_rule(&store.repo(), &self.pattern)?),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let change = Change {
             remove_rules: vec![self.pattern.clone()],
             ..Change::default()
         };
         Ok(Plan {
             change,
-            guard,
             ..Plan::default()
         })
     }
@@ -75,14 +78,15 @@ mod tests {
             pattern: ".cache/".into(),
         };
         let plan = request.plan(&store, &ctx).unwrap();
+        let guard = request.guard(&store, &ctx).unwrap();
         let change = Change {
             remove_rules: vec![".cache/".into()],
             ..Change::default()
         };
         assert_eq!(plan.change, change);
-        assert_eq!(plan.guard.repo["rule:.cache/"], "yes");
+        assert_eq!(guard.repo["rule:.cache/"], "yes");
         std::fs::write(store.repo().join(HIDE_FILE), "").unwrap();
-        let later = request.plan(&store, &ctx).unwrap();
-        assert_eq!(later.guard.repo["rule:.cache/"], "no");
+        let later = request.guard(&store, &ctx).unwrap();
+        assert_eq!(later.repo["rule:.cache/"], "no");
     }
 }

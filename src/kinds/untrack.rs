@@ -50,7 +50,7 @@ impl Kind for Untrack {
         false
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, ctx: &Ctx) -> Result<Guard> {
         let repo = store.repo();
         let mut guard = Guard::default();
         let assigned = assignments(&repo)?;
@@ -80,6 +80,10 @@ impl Kind for Untrack {
                 yes_no(ctx.tracked.folders.contains(f)),
             );
         }
+        Ok(guard)
+    }
+
+    fn plan(&self, _store: &Store, ctx: &Ctx) -> Result<Plan> {
         let change = Change {
             remove: self.files.clone(),
             drop_variants: self.variants.clone(),
@@ -100,7 +104,6 @@ impl Kind for Untrack {
         };
         Ok(Plan {
             change,
-            guard,
             said,
             ..Plan::default()
         })
@@ -139,6 +142,7 @@ mod tests {
             variants: vec![".a".into()],
         };
         let plan = untrack.plan(&store, &ctx).unwrap();
+        let guard = untrack.guard(&store, &ctx).unwrap();
         let change = Change {
             remove: vec![".a".into()],
             drop_variants: vec![".a".into()],
@@ -146,12 +150,9 @@ mod tests {
             ..Change::default()
         };
         assert_eq!(plan.change, change);
-        assert_eq!(plan.guard.repo["assignment:.a"], "no");
+        assert_eq!(guard.repo["assignment:.a"], "no");
         std::fs::write(&source, "changed").unwrap();
-        let later = untrack.plan(&store, &ctx).unwrap();
-        assert_ne!(
-            later.guard, plan.guard,
-            "a changed source makes the item stale"
-        );
+        let later = untrack.guard(&store, &ctx).unwrap();
+        assert_ne!(later, guard, "a changed source makes the item stale");
     }
 }

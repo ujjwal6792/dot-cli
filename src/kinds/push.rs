@@ -46,9 +46,7 @@ impl Kind for Push {
         true
     }
 
-    /// A push pushes what is there at approval (spec §6): a moved HEAD does
-    /// not make it stale, another branch or remote does.
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         for r in &self.remotes {
             guard
@@ -59,9 +57,14 @@ impl Kind for Push {
             "branch:current".into(),
             crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
         );
+        Ok(guard)
+    }
+
+    /// A push pushes what is there at approval (spec §6): a moved HEAD does
+    /// not make it stale, another branch or remote does.
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         Ok(Plan {
             change: Change::default(),
-            guard,
             said: Said {
                 notes: crate::remote::push_notes(store, &self.remotes),
                 ..Said::default()
@@ -79,16 +82,27 @@ impl Step for Push {
         })
     }
 
-    /// Other pending pushes this one satisfied are removed.
-    fn after(&self, store: &Store, lock: &Lock) -> Result<Option<String>> {
-        let remotes = if self.remotes.is_empty() {
-            crate::remote::names(store)?
-        } else {
-            self.remotes.clone()
-        };
-        let gone = crate::remote::drop_satisfied(store, lock, &self.branch, &remotes, Some(self))?;
-        let lines: Vec<String> = gone.iter().map(crate::remote::satisfied_line).collect();
-        Ok((!lines.is_empty()).then(|| lines.join("; ")))
+    /// Other pending pushes this one satisfied are removed, except those of
+    /// the review being applied: each of those reports for itself. The push
+    /// already went out, so a failure here is only a note.
+    fn after(&self, store: &Store, lock: &Lock, review: &[u64]) -> Result<Option<String>> {
+        let dropped = (|| {
+            let remotes = if self.remotes.is_empty() {
+                crate::remote::names(store)?
+            } else {
+                self.remotes.clone()
+            };
+            crate::remote::drop_satisfied(store, lock, &self.branch, &remotes, review)
+        })();
+        Ok(match dropped {
+            Ok(gone) => {
+                let lines: Vec<String> = gone.iter().map(crate::remote::satisfied_line).collect();
+                (!lines.is_empty()).then(|| lines.join("; "))
+            }
+            Err(e) => Some(format!(
+                "pending pushes it satisfied could not be removed: {e:#}"
+            )),
+        })
     }
 }
 
@@ -126,11 +140,12 @@ mod tests {
             branch: "main".into(),
         };
         let plan = push.plan(&store, &ctx).unwrap();
-        assert_eq!(plan.guard.repo["branch:current"], "main");
-        assert_eq!(plan.guard.repo["remote:origin"], "/srv/dots.git");
+        let guard = push.guard(&store, &ctx).unwrap();
+        assert_eq!(guard.repo["branch:current"], "main");
+        assert_eq!(guard.repo["remote:origin"], "/srv/dots.git");
 
-        // The item being applied stays (the review removes it); another push
-        // of the same branch goes, one of another branch stays.
+        // Items of the review being applied stay (each reports for itself);
+        // another push of the same branch goes, one of another branch stays.
         let other = Push {
             remotes: Vec::new(),
             branch: "main".into(),
@@ -142,14 +157,14 @@ mod tests {
         let lock = store.lock().unwrap();
         stored(&store, &lock, &[push.clone(), other, elsewhere]);
         let step = plan.step.unwrap();
-        let note = step.after(&store, &lock).unwrap().unwrap();
+        let left = || -> Vec<Option<u64>> {
+            let list = crate::pending::load(&store).unwrap();
+            list.items.iter().map(|i| i.id).collect()
+        };
+        assert_eq!(step.after(&store, &lock, &[1, 2]).unwrap(), None);
+        assert_eq!(left(), [Some(1), Some(2), Some(3)]);
+        let note = step.after(&store, &lock, &[1]).unwrap().unwrap();
         assert!(note.contains("push 1"), "{note}");
-        let left: Vec<Option<u64>> = crate::pending::load(&store)
-            .unwrap()
-            .items
-            .iter()
-            .map(|i| i.id)
-            .collect();
-        assert_eq!(left, [Some(1), Some(3)]);
+        assert_eq!(left(), [Some(1), Some(3)]);
     }
 }

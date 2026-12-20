@@ -19,7 +19,6 @@ use crate::store::Store;
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub change: Change,
-    pub guard: Guard,
     pub said: Said,
     /// The kind's own step, for what the typed change does not express.
     pub step: Option<Arc<dyn Step>>,
@@ -51,13 +50,15 @@ pub(crate) fn new_item(
     left_out: Vec<String>,
     ctx: &Ctx,
 ) -> Result<Item> {
-    let plan = planned(store, ctx, &request)?;
+    let (guard, plan) = planned(store, ctx, &request)?;
     let preview = crate::preview::draw(store, ctx, &plan)?;
-    Ok(item(requester, request, summary, left_out, plan, preview))
+    Ok(item(requester, request, summary, left_out, guard, preview))
 }
 
-pub(crate) fn planned(store: &Store, ctx: &Ctx, request: &Request) -> Result<Plan> {
-    request.kind().plan(store, ctx)
+/// The guard and the plan of `request` as things are now.
+pub(crate) fn planned(store: &Store, ctx: &Ctx, request: &Request) -> Result<(Guard, Plan)> {
+    let kind = request.kind();
+    Ok((kind.guard(store, ctx)?, kind.plan(store, ctx)?))
 }
 
 pub(crate) fn item(
@@ -65,7 +66,7 @@ pub(crate) fn item(
     request: Request,
     summary: String,
     left_out: Vec<String>,
-    plan: Plan,
+    guard: Guard,
     mut preview: Preview,
 ) -> Item {
     preview.notes.splice(0..0, left_out);
@@ -76,7 +77,7 @@ pub(crate) fn item(
         created: now_rfc3339(),
         summary,
         preview,
-        guard: plan.guard,
+        guard,
         import: None,
     }
 }
@@ -90,8 +91,9 @@ pub trait Step: std::fmt::Debug {
     fn run(&self, store: &Store, lock: &Lock, requester: &str) -> Result<Done>;
 
     /// Runs after the step's files are staged, still in the transaction;
-    /// returns a note to add to the item's.
-    fn after(&self, _store: &Store, _lock: &Lock) -> Result<Option<String>> {
+    /// returns a note to add to the item's. `review` holds the ids of the
+    /// items being applied.
+    fn after(&self, _store: &Store, _lock: &Lock, _review: &[u64]) -> Result<Option<String>> {
         Ok(None)
     }
 
@@ -121,6 +123,16 @@ pub struct Said {
     pub notes: Vec<String>,
     /// Tracked files that start or stop applying on registry machines.
     pub effects: Vec<String>,
+}
+
+impl Said {
+    /// Words for a plan whose facts could not be read: the error, as a note.
+    pub fn unread(e: &anyhow::Error) -> Self {
+        Self {
+            notes: vec![format!("what this changes could not be read: {e:#}")],
+            ..Self::default()
+        }
+    }
 }
 
 /// A change to the repository. Changes of several items merge by putting their

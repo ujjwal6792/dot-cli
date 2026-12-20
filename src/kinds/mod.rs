@@ -4,6 +4,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::pending::Guard;
 use crate::plan::Ctx;
 use crate::plan::Plan;
 use crate::store::Store;
@@ -106,8 +107,12 @@ pub trait Kind {
     /// Whether it applies in a transaction of its own rather than together
     /// with the items next to it in a review.
     fn alone(&self) -> bool;
-    /// The plan for this request as things are now: what applying it changes,
-    /// its guard and its words.
+    /// What its outcome depends on as things are now: taken when the item is
+    /// queued and compared before it is applied. Cheap: it reads only what it
+    /// guards.
+    fn guard(&self, store: &Store, ctx: &Ctx) -> Result<Guard>;
+    /// The plan for this request as things are now: what applying it changes
+    /// and its words.
     fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan>;
 }
 

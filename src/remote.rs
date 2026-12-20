@@ -1152,21 +1152,20 @@ pub fn push(store: &Store, targets: &[String]) -> Result<Vec<Pushed>> {
 
 /// Remove the pending push items that a push of `branch` to `remotes` satisfied
 /// (same branch, every remote the item names covered, or all remotes when it
-/// names none), except one asking for `except`. The caller holds the lock;
+/// names none), except the items in `keep`. The caller holds the lock;
 /// returns the removed items.
 pub fn drop_satisfied(
     store: &Store,
     lock: &crate::lock::Lock,
     branch: &str,
     remotes: &[String],
-    except: Option<&kinds::Push>,
+    keep: &[u64],
 ) -> Result<Vec<Item>> {
     let all = names(store)?;
     let ids: Vec<u64> = crate::pending::load(store)?
         .items
         .iter()
         .filter(|i| match &i.request {
-            Request::Push(p) if Some(p) == except => false,
             Request::Push(kinds::Push {
                 remotes: wanted,
                 branch: b,
@@ -1177,6 +1176,7 @@ pub fn drop_satisfied(
             _ => false,
         })
         .filter_map(|i| i.id)
+        .filter(|id| !keep.contains(id))
         .collect();
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -1217,7 +1217,7 @@ pub fn forget_satisfied(store: &Store, pushed: &[Pushed]) -> Vec<String> {
     let remotes: Vec<String> = pushed.iter().map(|p| p.remote.clone()).collect();
     let dropped = store
         .lock()
-        .and_then(|lock| drop_satisfied(store, &lock, &first.branch, &remotes, None));
+        .and_then(|lock| drop_satisfied(store, &lock, &first.branch, &remotes, &[]));
     match dropped {
         Ok(items) => items.iter().map(satisfied_line).collect(),
         Err(e) => vec![format!("could not remove satisfied pending pushes: {e:#}")],

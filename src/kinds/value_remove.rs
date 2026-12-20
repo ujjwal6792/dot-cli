@@ -7,7 +7,7 @@ use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
 use crate::plan::Ctx;
-use crate::plan::{Change, Done, Plan, Step};
+use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
 use crate::values;
 
@@ -54,19 +54,25 @@ impl Kind for ValueRemove {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
-        let (files, said) = values::remove_words(store, ctx, &self.name, self.secret)?;
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("value:{}", self.name),
             repo_fingerprint(&store.repo(), &values::file_of(&self.name)),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+        // Words that cannot be drawn now become a note; the step says why
+        // it cannot apply.
+        let (files, said) = values::remove_words(store, ctx, &self.name, self.secret)
+            .unwrap_or_else(|e| (Vec::new(), Said::unread(&e)));
         Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
             },
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })

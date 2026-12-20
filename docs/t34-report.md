@@ -2,58 +2,58 @@
 
 ## Built
 - `src/kinds/`: one file per kind (25) holding its request struct, its facts
-  (`Kind`: name, key, `human()`, `words()`, `alone()`) and `plan()`, which turns
-  the request into a `Plan`: the typed `Change`, the guard, the kind's own words
-  (`Said`) and, for kinds with their own writes or outside effects, a `Step`.
-  `Request` is a closed enum; `Request::kind()` is its one dispatching match.
+  (`Kind`: name, key, `human()`, `words()`, `alone()`), `guard()` and `plan()`:
+  the typed `Change`, the kind's own words (`Said`) and, for kinds that run
+  alone, a `Step`. `Request::kind()` is the one dispatching match.
 - `src/engine.rs`: one engine carries out any plan and names no kind. A run's
   plans share one transaction and one journal entry; clashing plans apply one
-  by one; a failed batch is put back (`txn.rs`) and retried one by one; a batch
-  that cannot be put back fails its items and leaves the rest "not applied".
-- `src/preview.rs` draws every preview from the plan carried out;
-  `pending.json` stores request, guard and preview only.
-- Approval, yes-by-default and batchable lists and the journal table are read
-  from the kinds. Pushes stored before T26 are no longer read.
+  by one; a failed run is put back and retried one by one; a run that cannot
+  be put back fails its items, the rest are "not applied" and `apply` is false.
+- `src/preview.rs` draws every preview from the plan; `pending.json` stores
+  request, guard and preview only. Pushes stored before T26 are not read.
 - `src/track.rs` is dissolved into `home_paths`, `guard`, `staging`, `review`,
-  `toggle`, `ls`, `requests`, `plan` and `error`; no re-exports remain.
+  `toggle`, `ls`, `requests`, `plan` and `error`.
 
 ## Decisions
-- The engine never merges plans that carry a step: typed `Change` is for kinds
-  that share a transaction, a `Step` is for kinds that run alone. So the `Step`
-  trait object does not undercut "one engine knows no kind by name".
-- A step stages its own file list (`Done.expected`), not the preview's.
-  A plan whose request can no longer be carried out still returns its guard.
-- `Step::after` runs after staging and may add a note; a push's removes the
-  other pending pushes it satisfied (not itself) and says so.
-- `upgrade_templates` and `setting_set` keep the "pending items applied"
-  journal fallback, stated in their `words()`.
-- A hide rule plus a track of a file it hides now apply one by one (`c902086`).
+- One `guard()` per kind, used when an item is queued and when it is checked;
+  stale checks take only the guard. A guard that cannot be taken makes the item
+  stale with the error as its reason. A plan error fails only its own item.
+- Value set, unset and remove take their guard first; words that cannot be
+  drawn become a note.
+- Plans with a step never merge; `alone()` and a step must agree (a debug
+  assertion in the engine and a test over every kind).
+- A step stages its own files (`Done.expected`); only what `Done.optional`
+  states may also change (data file for assign, machine and variant kinds).
+- A push's `after` drops other satisfied pushes, never items of the review
+  being applied; its failure is a note on the push, which already went out.
+- `upgrade_templates` and `setting_set` keep the journal fallback.
 
-## Tests (fmt, clippy, disk-guard clean; 50 binaries, 677 passed, 0 failed, no flakes)
-- Fake-kind engine tests (`tests/engine.rs`): one commit and one journal entry
-  per run; a failed run put back and retried one by one; a stale item skipped
-  while the others apply; a clash applied one by one; hide plus track; stored
-  preview equals the one drawn from the plan carried out. A batch that cannot
-  be put back: `tests/txn.rs` (T32), passing.
-- Round trip of every kind through `pending.json` (`pending.rs`, `one_of_each`;
-  its exhaustive match forces a new kind into it).
-- A plan test that applies nothing in every kind file (25). Push's test checks
-  the guard holds `branch:current` and that `after` drops the satisfied pushes
-  but not the item itself; breaking the self-exclusion by hand fails it.
-- `tests/approvals.rs` is unchanged from `v2` and passes.
-- Speed, `dw pending apply --all` of a 150-file folder with a detected secret,
-  7 runs each, fastest compared, load 4.9–5.6: t34 2.810 s, v2 2.765 s (+1.6%).
+## Tests (fmt, clippy, disk-guard clean; 50 binaries, 681 passed, 0 failed)
+- `tests/engine.rs` (fake kind): one commit and journal entry per run; a failed
+  run put back (its rule left once) and retried one by one; stale skipped; an
+  unplannable middle item Failed with its message while the other two apply; a
+  clash one by one; a run that cannot be put back (unreadable `chezmoi.lock`);
+  a value set whose run also changes the data file is refused (allowing it by
+  hand fails the test); a stored preview equals the drawn one, and applying it
+  stages its sources plus the data file recording the folder.
+- `pending.rs`: every kind round-trips `pending.json`; every kind plans with a
+  step exactly when it runs alone. A plan test in each kind file (25); push's
+  checks that `after` keeps the review's items.
+- `tests/approvals.rs` unchanged from `v2` and passing.
+- Speed, `dw pending apply --all` of a 150-file folder with a secret, 7 runs,
+  fastest: t34 2.789 s vs v2 2.762 s (+1.0%, load 6.4–7.1).
 
-## Adding a kind (checked by adding a throwaway kind and building)
-- One file in `src/kinds/` (`stash_drop.rs`: 86 lines with its test).
-- `src/kinds/mod.rs`: `pub mod`, `pub use` (droppable), the enum variant and
-  the `kind()` arm: 4 lines.
-- `src/pending.rs` test: an exhaustive-match arm and a `one_of_each` value.
-- "One file and three match arms" holds only if the enum variant counts as an
-  arm; strictly it is one file and 6 lines elsewhere, of which `pub mod` and
-  the test value are beyond the three arms.
+## Adding a kind (checked with a throwaway kind)
+- One file in `src/kinds/`, 4 lines in `src/kinds/mod.rs` (`pub mod`,
+  `pub use`, the variant, the `kind()` arm) and two lines in the `pending.rs`
+  test: one file and 6 lines elsewhere.
 
 ## Gaps
-- `*_words` stays in `values.rs`, `variants.rs` and `machines.rs`; moving it
-  into the kind files is a later move.
-- Only the push kind test covers the "satisfied by this push" note.
+- A preview lists the files of the plan's change; a step's own writes are
+  checked at staging but not listed beside them.
+- Per-kind code outside `src/kinds/`, for T35/T36: `approve.rs` push/discard
+  previews, `cmds.rs` discard result line and push "now", `tui/app.rs` push and
+  discard review lines, big tracks and untrack counts, `tui/ui.rs` discard
+  heights, `toggle.rs` track/untrack overlap and hide matches. `pending::marks`
+  now takes the kind's name from the kind.
+- `*_words` stays in `values.rs`, `variants.rs` and `machines.rs`.

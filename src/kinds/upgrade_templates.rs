@@ -47,7 +47,7 @@ impl Kind for UpgradeTemplates {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+    fn guard(&self, store: &Store, _ctx: &Ctx) -> Result<Guard> {
         let repo = store.repo();
         let mut guard = Guard::default();
         for (rel, _) in templates::FILES {
@@ -59,6 +59,11 @@ impl Kind for UpgradeTemplates {
             "templates:version".into(),
             templates::recorded(&repo).to_string(),
         );
+        Ok(guard)
+    }
+
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        let repo = store.repo();
         let files = templates::outdated(&repo)
             .into_iter()
             .map(|f| {
@@ -87,7 +92,6 @@ impl Kind for UpgradeTemplates {
                 files,
                 ..Change::default()
             },
-            guard,
             said,
             step: Some(Arc::new(self.clone())),
         })
@@ -128,11 +132,12 @@ mod tests {
             key: "templates".into(),
         };
         let plan = req.plan(&store, &ctx).unwrap();
+        let guard = req.guard(&store, &ctx).unwrap();
         let last = plan.change.files.last().unwrap();
         assert_eq!(last.source, "dotwarden.toml");
         assert_eq!(plan.change.files.len(), templates::FILES.len() + 1);
         assert!(plan.change.files[0].action == "add");
-        assert!(plan.guard.repo.contains_key("templates:version"));
+        assert!(guard.repo.contains_key("templates:version"));
         assert!(plan.step.is_some());
     }
 }
