@@ -382,12 +382,12 @@ fn resize_switches_between_layouts() {
     let (_d, mut app, _rx, _tx) = started(80);
     app.handle_event(ch('2'));
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    term.draw(|f| ui::draw(f, &app)).unwrap();
     assert!(text(term.backend().buffer()).contains("[3] Git"));
 
     term.backend_mut().resize(45, 14);
     app.handle_event(Event::Input(TermEvent::Resize(45, 14)));
-    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    term.draw(|f| ui::draw(f, &app)).unwrap();
     let narrow = text(term.backend().buffer());
     assert!(
         narrow.contains("[2] Changes") && !narrow.contains("[3] Git"),
@@ -396,7 +396,7 @@ fn resize_switches_between_layouts() {
 
     term.backend_mut().resize(120, 40);
     app.handle_event(Event::Input(TermEvent::Resize(120, 40)));
-    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    term.draw(|f| ui::draw(f, &app)).unwrap();
     let wide = text(term.backend().buffer());
     assert!(
         wide.contains("[3] Git") && wide.contains("[2] Changes"),

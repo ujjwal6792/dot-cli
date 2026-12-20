@@ -36,6 +36,11 @@ pub fn run_loop<B: Backend>(
     rx: &Receiver<Event>,
 ) -> Result<()> {
     app.start();
+    let size = terminal.size().map_err(|e| anyhow!("{e}"))?;
+    app.handle_event(Event::Input(crossterm::event::Event::Resize(
+        size.width,
+        size.height,
+    )));
     loop {
         terminal
             .draw(|f| ui::draw(f, app))

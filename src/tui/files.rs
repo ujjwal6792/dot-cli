@@ -5,8 +5,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ratatui::widgets::ListState;
-
 use crate::exec::CancelToken;
 use crate::hide::HideRules;
 
@@ -112,7 +110,9 @@ pub struct FilesState {
     pub error: Option<String>,
     /// Name to select once the next listing arrives.
     reselect: Option<OsString>,
-    pub list_state: ListState,
+    /// The first row the list shows; kept so the selection stays in view as
+    /// it moves (`keep_in_view`), never written while drawing.
+    pub offset: usize,
     /// The `/` filter as typed, and lowercased for matching.
     pub filter: String,
     needle: String,
@@ -123,6 +123,21 @@ pub struct FilesState {
 }
 
 impl FilesState {
+    /// Scroll the list just enough that the selection shows in `rows` rows,
+    /// as ratatui's list does.
+    pub fn keep_in_view(&mut self, rows: usize) {
+        if rows == 0 {
+            return;
+        }
+        let at = self.selected;
+        let first = self.offset.min(self.visible().len().saturating_sub(1));
+        self.offset = if at >= first + rows {
+            at + 1 - rows
+        } else {
+            first.min(at)
+        };
+    }
+
     pub fn new(root: PathBuf) -> Self {
         Self {
             cwd: root.clone(),
@@ -133,7 +148,7 @@ impl FilesState {
             loading: true,
             error: None,
             reselect: None,
-            list_state: ListState::default(),
+            offset: 0,
             filter: String::new(),
             needle: String::new(),
             cache: HashMap::new(),

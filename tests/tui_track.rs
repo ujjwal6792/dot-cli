@@ -500,7 +500,7 @@ fn enter_on_a_commit_drills_into_its_files_and_the_diff_scrolls() {
     tui.press('j');
     assert_eq!(tui.app.main_scroll, 2);
     assert_eq!(tui.app.commit_selected, commit);
-    let page = tui.app.main_page - 1;
+    let page = tui.app.main_page() - 1;
     assert!(page > 1, "a page is the height of the main view");
     tui.press_key(KeyCode::PageDown);
     assert_eq!(tui.app.main_scroll, 2 + page);

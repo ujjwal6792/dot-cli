@@ -409,8 +409,17 @@ fn key_text(keys: &[super::actions::Key]) -> String {
 
 /// The `@` log: a tab line, then the commands of this session or the
 /// activity records (newest last), scrolled like the main view.
-fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
-    let Some(l) = &app.log else { return };
+fn draw_log(f: &mut Frame, app: &App, a: &Areas) {
+    let (tabs, block, text) = log_view(app);
+    f.render_widget(Paragraph::new(tabs), a.log_bar);
+    draw_scrolled(f, app, block, a.log, text);
+}
+
+/// The log's tab bar, frame and text.
+fn log_view(app: &App) -> (Line<'static>, Block<'static>, Text<'static>) {
+    let Some(l) = &app.log else {
+        return (Line::default(), Block::default(), Text::default());
+    };
     let mut tabs: Vec<Span> = Vec::new();
     for (i, name) in super::app::LOG_TABS.iter().enumerate() {
         if i > 0 {
@@ -467,10 +476,8 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect) {
             }
         }
     }
-    let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    f.render_widget(Paragraph::new(Line::from(tabs)), bar);
     let block = Block::default().borders(Borders::ALL).title(" Log ");
-    draw_scrolled(f, app, block, rest, Text::from(lines));
+    (Line::from(tabs), block, Text::from(lines))
 }
 
 /// How a conflict's file is named on screen: `~/path`, or what the repository
@@ -637,28 +644,134 @@ fn draw_staging(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-pub fn draw(f: &mut Frame, app: &mut App) {
-    let area = f.area();
-    app.size = (area.width, area.height);
-    PALETTE.set(app.palette);
-    if let Some(o) = &app.onboarding {
-        return super::onboarding::draw(f, o, &app.keymap);
+/// Where each part of the screen goes. Drawing and the key handlers use the
+/// same [`layout`], so a page or a list's first row is known without drawing.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Areas {
+    pub banner: Rect,
+    /// Below the banners and above the footer: where a full screen goes.
+    pub body: Rect,
+    pub footer: Rect,
+    /// The panel column, or the focused panel alone (`single`).
+    pub left: Rect,
+    pub single: bool,
+    /// The main view with its border; the browser's preview column.
+    pub main: Rect,
+    pub pending: Rect,
+    /// The browser's parent column and its list.
+    pub parent: Rect,
+    pub files: Rect,
+    /// The log's tab bar and its text with the border.
+    pub log_bar: Rect,
+    pub log: Rect,
+}
+
+impl Areas {
+    /// The rows a scrolled view shows: the log's when it is open, else the
+    /// main view's (inside the border).
+    pub fn scrolled(&self, app: &App) -> Rect {
+        inside(if app.log.is_some() {
+            self.log
+        } else {
+            self.main
+        })
     }
-    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
-    let banners: Vec<String> = [
+}
+
+/// `r` without its border.
+fn inside(r: Rect) -> Rect {
+    Block::default().borders(Borders::ALL).inner(r)
+}
+
+/// The banners above the panels: who waits for the human, then the backup.
+fn banners(app: &App) -> Vec<String> {
+    [
         crate::pending::waiting_who(&crate::pending::waiting(&app.pending))
             .map(|who| format!(" Waiting for you: {who} — W review")),
         backup_warning(app).map(|t| format!(" ⚠ {t} — S sync")),
     ]
     .into_iter()
     .flatten()
-    .collect();
-    let body = if banners.is_empty() {
+    .collect()
+}
+
+/// The areas of `app` on a screen of `area`. Panels and the browser are laid
+/// out even under a full screen: their sizes hold once it closes.
+pub fn layout(app: &App, area: Rect) -> Areas {
+    let mut a = Areas::default();
+    if app.onboarding.is_some() {
+        return a;
+    }
+    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    a.footer = footer;
+    let shown = banners(app).len() as u16;
+    a.body = if shown == 0 {
         body
     } else {
         let [banner, rest] =
-            Layout::vertical([Constraint::Length(banners.len() as u16), Constraint::Min(1)])
-                .areas(body);
+            Layout::vertical([Constraint::Length(shown), Constraint::Min(1)]).areas(body);
+        a.banner = banner;
+        rest
+    };
+    let body = a.body;
+    [a.log_bar, a.log] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(body);
+    if app.focus == Panel::Files {
+        let at_root = app.files.cwd == app.files.root;
+        let (parent, list, preview) = match (body.width >= NARROW_WIDTH, at_root) {
+            (false, _) => (0, 1, 0),
+            (true, true) => (0, 1, 1),
+            (true, false) => (1, 4, 3),
+        };
+        let [p, l, v] = Layout::horizontal([
+            Constraint::Fill(parent),
+            Constraint::Fill(list),
+            Constraint::Fill(preview),
+        ])
+        .areas(body);
+        a.parent = if parent > 0 { p } else { Rect::default() };
+        a.files = l;
+        a.main = if preview > 0 { v } else { Rect::default() };
+    } else if app.screen_mode == ScreenMode::Full {
+        a.main = body;
+    } else if app.screen_mode == ScreenMode::Half || is_single_panel(area) {
+        // The focused panel on top and the main view below it, so that a diff
+        // can be read and scrolled in a small terminal.
+        a.single = true;
+        if body.height >= 9 {
+            let panel_rows = if app.screen_mode == ScreenMode::Half {
+                body.height / 2
+            } else {
+                (body.height * 2 / 5).max(4)
+            };
+            [a.left, a.main] =
+                Layout::vertical([Constraint::Length(panel_rows), Constraint::Min(4)]).areas(body);
+        } else {
+            a.left = body;
+        }
+    } else {
+        let left_w = (area.width / 3).clamp(28, 44);
+        let [left, right] =
+            Layout::horizontal([Constraint::Length(left_w), Constraint::Min(10)]).areas(body);
+        a.left = left;
+        if app.shows_pending() {
+            [a.main, a.pending] =
+                Layout::vertical([Constraint::Min(5), Constraint::Length(6)]).areas(right);
+        } else {
+            a.main = right;
+        }
+    }
+    a
+}
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let area = f.area();
+    PALETTE.set(app.palette);
+    if let Some(o) = &app.onboarding {
+        return super::onboarding::draw(f, o, &app.keymap);
+    }
+    let a = layout(app, area);
+    let banners = banners(app);
+    if !banners.is_empty() {
         let lines: Vec<Line> = banners.into_iter().map(Line::from).collect();
         f.render_widget(
             Paragraph::new(lines).style(
@@ -666,53 +779,34 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                     .fg(pal().warning)
                     .add_modifier(Modifier::BOLD),
             ),
-            banner,
+            a.banner,
         );
-        rest
-    };
+    }
+    let (body, footer) = (a.body, a.footer);
 
     if app.staging.is_some() {
         draw_staging(f, app, body);
     } else if app.conflict.is_some() {
         draw_conflict(f, app, body);
     } else if app.log.is_some() {
-        draw_log(f, app, body);
+        draw_log(f, app, &a);
     } else if app.settings.is_some() {
         draw_settings(f, app, body);
     } else if app.values.is_some() {
         draw_values(f, app, body);
     } else if app.focus == Panel::Files {
-        draw_browser(f, app, body);
-    } else if app.screen_mode == ScreenMode::Full {
-        draw_main(f, app, body);
-    } else if app.screen_mode == ScreenMode::Half || is_single_panel(area) {
-        // The focused panel on top and the main view below it, so that a diff
-        // can be read and scrolled in a small terminal.
-        if body.height >= 9 {
-            let panel_rows = if app.screen_mode == ScreenMode::Half {
-                body.height / 2
-            } else {
-                (body.height * 2 / 5).max(4)
-            };
-            let [top, main] =
-                Layout::vertical([Constraint::Length(panel_rows), Constraint::Min(4)]).areas(body);
-            draw_panel(f, app, app.focus, top, true);
-            draw_main(f, app, main);
-        } else {
-            draw_panel(f, app, app.focus, body, true);
-        }
+        draw_browser(f, app, &a);
     } else {
-        let left_w = (area.width / 3).clamp(28, 44);
-        let [left, right] =
-            Layout::horizontal([Constraint::Length(left_w), Constraint::Min(10)]).areas(body);
-        draw_left(f, app, left);
-        if app.shows_pending() {
-            let [main, pending] =
-                Layout::vertical([Constraint::Min(5), Constraint::Length(6)]).areas(right);
-            draw_main(f, app, main);
-            draw_pending(f, app, pending);
-        } else {
-            draw_main(f, app, right);
+        if a.single {
+            draw_panel(f, app, app.focus, a.left, true);
+        } else if !a.left.is_empty() {
+            draw_left(f, app, a.left);
+        }
+        if !a.main.is_empty() {
+            draw_main(f, app, a.main);
+        }
+        if !a.pending.is_empty() {
+            draw_pending(f, app, a.pending);
         }
     }
 
@@ -865,7 +959,7 @@ fn backup_warning(app: &App) -> Option<String> {
     }
 }
 
-fn draw_left(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_left(f: &mut Frame, app: &App, area: Rect) {
     let width = usize::from(area.width.saturating_sub(2));
     // The others keep their rows; Status gets what is left, its last lines
     // (the backup state, which a banner repeats when it matters) going first.
@@ -896,7 +990,7 @@ fn draw_left(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: bool) {
+fn draw_panel(f: &mut Frame, app: &App, panel: Panel, area: Rect, expanded: bool) {
     let block = panel_block(app, panel);
     match panel {
         Panel::Files if expanded => draw_files(f, app, block, area),
@@ -1016,7 +1110,7 @@ fn draw_panel(f: &mut Frame, app: &mut App, panel: Panel, area: Rect, expanded: 
     }
 }
 
-fn draw_machines(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect, expanded: bool) {
+fn draw_machines(f: &mut Frame, app: &App, block: Block<'static>, area: Rect, expanded: bool) {
     let Some(reg) = app.registry.clone() else {
         return f.render_widget(Paragraph::new("loading…").block(block), area);
     };
@@ -1350,7 +1444,7 @@ fn filter_line(
     ])
 }
 
-fn draw_changes(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect, expanded: bool) {
+fn draw_changes(f: &mut Frame, app: &App, block: Block<'static>, area: Rect, expanded: bool) {
     let counts = app.change_counts();
     // The old rows stay while the status is read again; this marks it.
     let block = if app.status_running && !matches!(app.status, Load::Loading) {
@@ -1495,27 +1589,24 @@ fn empty_changes(app: &App) -> String {
 /// The file browser over the whole screen, as yazi lays it out: the parent
 /// folder, the folder with its tracking markers, and the preview. Narrow
 /// terminals keep the folder only.
-fn draw_browser(f: &mut Frame, app: &mut App, area: Rect) {
-    let at_root = app.files.cwd == app.files.root;
-    let (parent, list, preview) = match (area.width >= NARROW_WIDTH, at_root) {
-        (false, _) => (0, 1, 0),
-        (true, true) => (0, 1, 1),
-        (true, false) => (1, 4, 3),
-    };
-    let [p, l, v] = Layout::horizontal([
-        Constraint::Fill(parent),
-        Constraint::Fill(list),
-        Constraint::Fill(preview),
-    ])
-    .areas(area);
-    if parent > 0 {
-        draw_parent(f, app, p);
+fn draw_browser(f: &mut Frame, app: &App, a: &Areas) {
+    if !a.parent.is_empty() {
+        draw_parent(f, app, a.parent);
     }
     let block = panel_block(app, Panel::Files);
-    draw_files(f, app, block, l);
-    if preview > 0 {
-        draw_main(f, app, v);
+    draw_files(f, app, block, a.files);
+    if !a.main.is_empty() {
+        draw_main(f, app, a.main);
     }
+}
+
+/// The browser list's filter line and its rows, inside `area`'s border.
+pub fn files_rows(app: &App, area: Rect) -> (Rect, Rect) {
+    let filtered = (app.filtering && app.focus == Panel::Files) || !app.files.filter.is_empty();
+    let [head, body] =
+        Layout::vertical([Constraint::Length(u16::from(filtered)), Constraint::Min(1)])
+            .areas(inside(area));
+    (head, body)
 }
 
 /// The browser's parent column: the folder above, the current one marked.
@@ -1558,7 +1649,7 @@ fn draw_parent(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
+fn draw_files(f: &mut Frame, app: &App, block: Block<'static>, area: Rect) {
     if app.files.loading {
         return f.render_widget(Paragraph::new("loading…").block(block), area);
     }
@@ -1624,13 +1715,10 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
         })
         .collect();
     let filtering = app.filtering && app.focus == Panel::Files;
-    let filtered = filtering || !app.files.filter.is_empty();
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let [head, body] =
-        Layout::vertical([Constraint::Length(u16::from(filtered)), Constraint::Min(1)])
-            .areas(inner);
-    if filtered {
+    let (head, body) = files_rows(app, area);
+    if head.height > 0 {
         let line = filter_line(
             &app.files.filter,
             filtering,
@@ -1658,8 +1746,10 @@ fn draw_files(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
         );
     }
     let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    app.files.list_state.select(Some(app.files.selected));
-    f.render_stateful_widget(list, body, &mut app.files.list_state);
+    let mut state = ListState::default()
+        .with_offset(app.files.offset)
+        .with_selected(Some(app.files.selected));
+    f.render_stateful_widget(list, body, &mut state);
 }
 
 fn marker_for(app: &App, e: &super::files::Entry, rel: &str) -> (&'static str, Style) {
@@ -1780,23 +1870,14 @@ fn rows_of(
     (window, total)
 }
 
-/// Draw `text` in the main view, scrolled by `app.main_scroll` (bounded here),
-/// with the position in the bottom border when it does not fit.
-fn draw_scrolled(
-    f: &mut Frame,
-    app: &mut App,
-    block: Block<'static>,
-    area: Rect,
-    text: Text<'static>,
-) {
+/// Draw `text` in the main view, scrolled by `app.main_scroll` bounded to the
+/// text, with the position in the bottom border when it does not fit.
+fn draw_scrolled(f: &mut Frame, app: &App, block: Block<'static>, area: Rect, text: Text<'static>) {
     let inner = block.inner(area);
     let width = usize::from(inner.width).max(1);
     let height = usize::from(inner.height);
-    app.main_page = inner.height;
-    app.main_width = inner.width;
     let (_, total) = rows_of(&text, width, 0, 0);
     let scroll = usize::from(app.main_scroll).min(total.saturating_sub(height));
-    app.main_scroll = scroll as u16;
     let (window, _) = rows_of(&text, width, scroll, height);
     let block = if total > height {
         let last = (scroll + height).min(total);
@@ -1854,7 +1935,13 @@ fn main_block(title: String, mode: ScreenMode) -> Block<'static> {
     }
 }
 
-fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_main(f: &mut Frame, app: &App, area: Rect) {
+    let (block, text) = main_view(app);
+    draw_scrolled(f, app, block, area, text);
+}
+
+/// The main view's frame and text for the focused panel and its selection.
+fn main_view(app: &App) -> (Block<'static>, Text<'static>) {
     let title = match (app.focus, app.files.selected_entry(), app.selected_item()) {
         (Panel::Files, Some(e), _) => format!(" {} ", e.display()),
         (Panel::Pending, _, Some(i)) => format!(" Pending {} ", i.label()),
@@ -1889,7 +1976,7 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
                 |s| format!("HOME: {}\nIndex: {}", s.paths.join(", "), s.index_paths.join(", ")),
             ),
         };
-        return draw_scrolled(f, app, block, area, Text::from(text));
+        return (block, Text::from(text));
     }
     if app.focus == Panel::Changes || app.focus == Panel::Git {
         let empty = if app.focus == Panel::Git {
@@ -1928,7 +2015,7 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
             _ => title,
         };
         let block = main_block(title, app.screen_mode);
-        return draw_scrolled(f, app, block, area, body);
+        return (block, body);
     }
     let text: String = match app.focus {
         Panel::Files => {
@@ -1958,15 +2045,15 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
             None => "No preview yet · Enter previews what the selected machine receives".into(),
         },
     };
-    draw_scrolled(f, app, block, area, Text::from(text));
+    (block, Text::from(text))
 }
 
-fn draw_pending(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_pending(f: &mut Frame, app: &App, area: Rect) {
     let block = panel_block(app, Panel::Pending);
     draw_pending_list(f, app, block, area);
 }
 
-fn draw_pending_list(f: &mut Frame, app: &mut App, block: Block<'static>, area: Rect) {
+fn draw_pending_list(f: &mut Frame, app: &App, block: Block<'static>, area: Rect) {
     if app.pending.items.is_empty() {
         return f.render_widget(
             Paragraph::new("No pending items")
@@ -2654,7 +2741,7 @@ fn help_row(keys: &str, text: &str) -> Line<'static> {
     ])
 }
 
-fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(4).min(90);
     let h = area.height.saturating_sub(1);
     let rect = Rect {
@@ -2669,14 +2756,40 @@ fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
         usize::from(w.saturating_sub(2)),
     );
     let last = lines.len().saturating_sub(usize::from(h.saturating_sub(2)));
-    app.help_scroll = app.help_scroll.min(last as u16);
     f.render_widget(Clear, rect);
     f.render_widget(
         Paragraph::new(lines)
-            .scroll((app.help_scroll, 0))
+            .scroll((app.help_scroll.min(last as u16), 0))
             .block(Block::default().borders(Borders::ALL).title(" Help ")),
         rect,
     );
+}
+
+/// The furthest the scrolled view (the log or the main view) scrolls: its
+/// rows less those shown.
+pub fn scroll_max(app: &App, a: &Areas) -> u16 {
+    let rows = a.scrolled(app);
+    let text = if app.log.is_some() {
+        log_view(app).2
+    } else {
+        main_view(app).1
+    };
+    let (_, total) = rows_of(&text, usize::from(rows.width).max(1), 0, 0);
+    total
+        .saturating_sub(usize::from(rows.height))
+        .min(usize::from(u16::MAX)) as u16
+}
+
+/// The furthest help scrolls on a screen of `area`.
+pub fn help_max(app: &App, area: Rect) -> u16 {
+    let w = area.width.saturating_sub(4).min(90);
+    let h = area.height.saturating_sub(1);
+    let lines = help_lines(
+        &app.keymap,
+        app.base_scope(),
+        usize::from(w.saturating_sub(2)),
+    );
+    lines.len().saturating_sub(usize::from(h.saturating_sub(2))) as u16
 }
 
 /// The `x` menu: the focused panel's actions; Enter runs the selected one.

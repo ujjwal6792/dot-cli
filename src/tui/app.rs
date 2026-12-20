@@ -757,10 +757,6 @@ pub struct App {
     /// First row shown of the main view (diffs, previews, status); reset when the
     /// selection or the focus changes and bounded when drawn.
     pub main_scroll: u16,
-    /// Rows the main view shows, for page scrolling (set when drawn).
-    pub main_page: u16,
-    /// Columns the main view shows (set when drawn); diffs are laid out for it.
-    pub main_width: u16,
     /// The width the current diff was asked for, and whether one was asked.
     diff_width: u16,
     diff_asked: bool,
@@ -869,8 +865,6 @@ impl App {
             commit_files: Vec::new(),
             commit_file_selected: 0,
             main_scroll: 0,
-            main_page: 0,
-            main_width: 0,
             diff_width: 0,
             diff_asked: false,
             filtering: false,
@@ -1316,6 +1310,7 @@ impl App {
                 self.refresh_hide();
             }
         }
+        self.keep_files_in_view();
     }
 
     fn handle_job(&mut self, done: Done) {
@@ -2560,14 +2555,15 @@ impl App {
     /// laid out for (`None` before the first draw).
     fn diff_asked_at(&mut self) -> Option<u16> {
         self.diff_asked = true;
-        self.diff_width = self.main_width;
-        (self.main_width > 0).then_some(self.main_width)
+        self.diff_width = self.main_width();
+        (self.diff_width > 0).then_some(self.diff_width)
     }
 
     /// Ask again for the diff when the pane it is shown in changed width (the
     /// terminal was resized, or the screen mode changed); called after a draw.
     pub fn fit_diff(&mut self) {
-        if !self.diff_asked || self.main_width == 0 || self.main_width == self.diff_width {
+        let width = self.main_width();
+        if !self.diff_asked || width == 0 || width == self.diff_width {
             return;
         }
         match self.focus {
@@ -2575,7 +2571,7 @@ impl App {
             Panel::Git => self.ask_commit_diff(true),
             _ => {}
         }
-        self.diff_width = self.main_width;
+        self.diff_width = width;
     }
 
     /// Keys on a folder row: Enter opens or closes it, Space stages everything
@@ -2992,10 +2988,10 @@ impl App {
     fn help_act(&mut self, act: Act) -> bool {
         match act {
             Act::Close => self.show_help = false,
-            Act::Down => self.help_scroll = self.help_scroll.saturating_add(1),
-            Act::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
-            Act::PageDown => self.help_scroll = self.help_scroll.saturating_add(10),
-            Act::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
+            Act::Down => self.scroll_help(1),
+            Act::Up => self.scroll_help(-1),
+            Act::PageDown => self.scroll_help(10),
+            Act::PageUp => self.scroll_help(-10),
             _ => return false,
         }
         true
@@ -3135,18 +3131,58 @@ impl App {
 
     /// A page of the main view, less one row of overlap.
     fn page(&self) -> isize {
-        self.main_page.saturating_sub(1).max(1) as isize
+        self.main_page().saturating_sub(1).max(1) as isize
     }
 
     fn half_page(&self) -> isize {
         (self.page() / 2).max(1)
     }
 
-    /// Scroll the main view; drawing bounds the position to its content.
+    /// Scroll the main view (or the log), within its content.
     pub fn scroll_main(&mut self, delta: isize) {
+        let last = super::ui::scroll_max(self, &self.areas());
         self.main_scroll = self
             .main_scroll
-            .saturating_add_signed(delta.clamp(-i16::MAX as isize, i16::MAX as isize) as i16);
+            .min(last)
+            .saturating_add_signed(delta.clamp(-i16::MAX as isize, i16::MAX as isize) as i16)
+            .min(last);
+    }
+
+    fn scroll_help(&mut self, delta: i16) {
+        let last = super::ui::help_max(self, self.screen());
+        self.help_scroll = self
+            .help_scroll
+            .min(last)
+            .saturating_add_signed(delta)
+            .min(last);
+    }
+
+    /// The whole terminal, as last resized.
+    fn screen(&self) -> ratatui::layout::Rect {
+        ratatui::layout::Rect::new(0, 0, self.size.0, self.size.1)
+    }
+
+    /// Where things are on the terminal now, as drawing lays them out.
+    pub fn areas(&self) -> super::ui::Areas {
+        super::ui::layout(self, self.screen())
+    }
+
+    /// Rows the scrolled view (the log or the main view) shows: a page.
+    pub fn main_page(&self) -> u16 {
+        self.areas().scrolled(self).height
+    }
+
+    /// Columns of the main view, which diffs are laid out for.
+    fn main_width(&self) -> u16 {
+        ratatui::widgets::Block::bordered()
+            .inner(self.areas().main)
+            .width
+    }
+
+    /// Keep the browser's selection in view, as drawing will show it.
+    fn keep_files_in_view(&mut self) {
+        let rows = super::ui::files_rows(self, self.areas().files).1.height;
+        self.files.keep_in_view(usize::from(rows));
     }
 
     /// The diff of a commit file has focus.
@@ -5321,6 +5357,7 @@ mod tests {
     }
 
     fn screen(a: &mut App, w: u16, h: u16) -> Vec<String> {
+        a.handle_event(Event::Input(TermEvent::Resize(w, h)));
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         term.draw(|f| crate::tui::ui::draw(f, a)).unwrap();
         let buf = term.backend().buffer().clone();
