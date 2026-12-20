@@ -21,13 +21,6 @@ Built
 7. `gh` (with its time limits), `hostname` and the probe hook go through the seam; opener,
    clipboard and version probes already did.
 
-Recount (step 0), non-test source
-- `Command::new`: 26. Callers of the run helpers: 30 `exec::run*`, 94
-  `store.git`/`git_cancellable`/`chezmoi` calls, 23 command builders. The ticket's 101
-  matches none of these cuts.
-- Direct spawns left: `changes.rs:1486` (editor), `cmds.rs:1107` (delta pipe), both wait for
-  T35; `vault.rs:423` (OS credential tool; not in the ticket's list).
-
 Decisions
 - The scripted adapter is thread-local; TUI jobs run on other threads and keep the real one.
 - The git check of a local remote runs at add time, not at request time: an agent's queued
@@ -35,19 +28,9 @@ Decisions
 - `./` is where the command runs (review): `expand_local` stores it absolute, like `~`, and
   `plan_add_item` does it too, so a queued agent request carries the absolute path. A
   re-ask for a new pane width keeps the scroll and the old diff (`ask_diff(refit)`).
-- `diffview::styled` duplicates the body of `changes::through_delta` (that file is off
-  limits): the last part of T37 should make the old one call the new one.
 
-Tests (48 binaries, 630 passed, 0 failed)
-- `exec`: a failing tool is a typed error; a slow tool times out, a cancelled one stops (scripted).
-- `tool`: table of captured git output (nothing spawned); the message keeps the fetch-first
-  line, drops the command line and git's advice lines; chezmoi is named by its subcommand.
-- `remote`: the probe's three answers (public, not public, unreachable) with no network.
-- `tests/remote.rs`: `nonsense` and a non-repository path are refused (exit 2); `~/r.git` and
-  `./r.git` are stored absolute, a queued agent request too; a rejected push keeps `(fetch first)`.
-- `tests/tui_changes.rs`: a width change keeps the scroll (fails without `refit`); `diffview`:
-  delta gets `--width` only when a width is known.
-- No existing test changed, but one unit test in `remote.rs` asserts `Failure`, not `is_auth_failure`.
+Tests (first parts): exec/tool/remote/diffview units on the scripted adapter; tests/remote.rs;
+tests/tui_changes.rs (a width change keeps the scroll). No existing test changed.
 
 Changed messages
 - Every failed tool: "`git push -- origin main` failed (exit status: 1): <last line>" is now
@@ -55,5 +38,20 @@ Changed messages
 - New refusals: "... is neither a URL nor a local path: ..."; "<path> is not a git repository: ...".
 
 Gaps
-- `changes.rs`/`cmds.rs` direct spawns and `changes::through_delta` (T35); `vault.rs` credential
-  tool still spawns directly.
+- See "Last part".
+
+Last part
+- One body for delta: `changes::styled(store, plain, width, cancel)`; `through_delta` is it with no
+  width, `diffview::styled` delegates (library code does not depend on `tui`).
+- The commit editor runs through `exec::hand_off`. `vault::run_tool` runs through the seam
+  (`exec::run_within_input`: stdin plus a 5 s limit); its own poll loop is gone.
+- `dw diff`'s delta pipe (terminal, delta's pager) is `exec::hand_off_with_input`: same command,
+  environment and gitconfig; only spawn, stdin write and wait moved. A missing delta fails as before.
+- Tests: `through_delta` answered by the scripted adapter; a failing delta gives `None`, so
+  callers show the plain diff; `run_tool` gives a scripted tool's stdout and errors on a failing
+  one (the 5 s time-out is not scripted: it would sleep). Suite 52 binaries, 735 passed.
+- Recount of `Command::new` outside `exec`/`scripted`: builders feeding the seam or a hand-off
+  (`store.rs`, `tool.rs`, `changes/commit.rs`, `changes/diff.rs` `diff_tool` shell, `diffview.rs`,
+  `conflicts.rs` merge command, `onboard.rs`, `remote.rs` probe hook, `vault.rs`, `cmds.rs` delta
+  command); the TUI's `ext.rs` hand-offs and openers; the doctor's version probes.
+- Gap: none known. The seam does not trace or record the credential tool's stdin (the secret).

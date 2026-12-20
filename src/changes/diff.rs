@@ -188,18 +188,31 @@ fn diffs(store: &Store, wanted: impl Fn(&Change) -> bool) -> Result<Vec<(Change,
     Ok(out)
 }
 
-/// Run a plain unified diff through the `diff_tool` preference (a filter that
-/// reads the diff on stdin) or else the bundled delta, returning ANSI-styled
-/// text, or `None` when neither is available or both fail.
+/// [`styled`] at the tool's own width.
 pub fn through_delta(
     store: &Store,
     plain: &str,
+    cancel: Option<&exec::CancelToken>,
+) -> Option<String> {
+    styled(store, plain, None, cancel)
+}
+
+/// `plain` as ANSI-styled text, from the `diff_tool` preference (a filter that
+/// reads the diff on stdin) or else the bundled delta, laid out for `width` columns (`None`: the
+/// tool's own default), or `None` when no tool is available or both fail.
+pub fn styled(
+    store: &Store,
+    plain: &str,
+    width: Option<u16>,
     cancel: Option<&exec::CancelToken>,
 ) -> Option<String> {
     let prefs = crate::prefs::Prefs::load(store);
     if let Some(tool) = prefs.text("diff_tool") {
         let mut cmd = std::process::Command::new("sh");
         cmd.arg("-c").arg(tool).env_clear().envs(store.env());
+        if let Some(w) = width {
+            cmd.env("COLUMNS", w.to_string());
+        }
         let shown = exec::run_with_input(cmd, Some(plain.as_bytes().to_vec()), cancel).ok();
         if let Some(out) = shown.filter(|o| o.success() && !o.stdout.trim().is_empty()) {
             return Some(out.stdout);
@@ -214,6 +227,9 @@ pub fn through_delta(
         } else {
             "--dark"
         });
+    if let Some(w) = width {
+        cmd.arg(format!("--width={w}"));
+    }
     let terminal = theme == crate::prefs::Theme::Terminal;
     if terminal {
         cmd.args([
@@ -287,6 +303,31 @@ pub fn ansi16(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scripted::{Reply, Script};
+
+    fn bare_store() -> Store {
+        let home = tempfile::tempdir().unwrap().keep();
+        let env = [("HOME", home.to_str().unwrap())]
+            .iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let dirs = crate::paths::Dirs::from_env(&env).unwrap();
+        Store::new(dirs, crate::toolchain::Toolchain::at("/nonexistent"), env)
+    }
+
+    #[test]
+    fn the_delta_pipe_runs_through_the_seam() {
+        let script = Script::new().on(&["--paging=never"], Reply::ok("\x1b[32mstyled\x1b[0m\n"));
+        let shown = exec::with_runner(script, || through_delta(&bare_store(), "-a\n+b\n", None));
+        assert_eq!(shown.as_deref(), Some("\x1b[32mstyled\x1b[0m\n"));
+    }
+
+    #[test]
+    fn a_failing_delta_leaves_the_diff_unstyled() {
+        let script = Script::new().on(&["--paging=never"], Reply::fail(2, "boom"));
+        let shown = exec::with_runner(script, || through_delta(&bare_store(), "-a\n+b\n", None));
+        assert_eq!(shown, None, "callers show the plain diff on None");
+    }
 
     #[test]
     fn ansi16_keeps_the_terminals_colours_and_drops_the_rest() {

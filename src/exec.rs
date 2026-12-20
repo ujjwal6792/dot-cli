@@ -229,6 +229,21 @@ pub fn run_within(cmd: Command, limit: Duration, cancel: Option<&CancelToken>) -
     })
 }
 
+/// [`run_within`] with `input` on the child's stdin.
+pub fn run_within_input(
+    cmd: Command,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<Output> {
+    dispatch(Call {
+        cmd,
+        input,
+        cancel,
+        timeout: Some(limit),
+    })
+}
+
 /// The real adapter: starts the program.
 pub struct Process;
 
@@ -301,6 +316,17 @@ pub fn run_ok(cmd: Command, cancel: Option<&CancelToken>) -> Result<Output> {
 /// terminal itself, not captured pipes.
 pub fn hand_off(mut cmd: Command) -> std::io::Result<ExitStatus> {
     cmd.status()
+}
+
+/// [`hand_off`] with `input` written to the program's stdin, which is closed
+/// after the write: delta's pager reading a diff, the terminal as its stdout.
+pub fn hand_off_with_input(mut cmd: Command, input: &[u8]) -> std::io::Result<ExitStatus> {
+    use std::io::Write;
+    let mut child = cmd.stdin(Stdio::piped()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    child.wait()
 }
 
 pub fn describe(cmd: &Command) -> String {

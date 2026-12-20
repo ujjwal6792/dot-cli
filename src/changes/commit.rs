@@ -38,7 +38,7 @@ fn edit_message(store: &Store, initial: &str) -> Result<String> {
     script.push(" \"$1\"");
     cmd.arg("-c").arg(script).arg("sh").arg(&file);
     cmd.env_clear().envs(store.env());
-    let status = cmd.status().context("starting the editor")?;
+    let status = crate::exec::hand_off(cmd).context("starting the editor")?;
     let text = fs::read_to_string(&file).unwrap_or_default();
     let _ = fs::remove_file(&file);
     if !status.success() {
