@@ -332,13 +332,14 @@ fn changing_and_recovering_the_passphrase_end_as_vault_passwd_and_recover_do() {
     tui.press('V');
     assert!(tui.screen().contains("vault: unlocked"), "{}", tui.screen());
     tui.press('p');
-    fill(&mut tui, &[PASS, NEW_PASS]);
+    fill(&mut tui, &[PASS]);
+    tui.typed(NEW_PASS);
     assert!(
         !tui.screen().contains(NEW_PASS),
         "typed secrets stay masked"
     );
-    tui.typed(NEW_PASS);
     tui.enter();
+    fill(&mut tui, &[NEW_PASS]);
     assert!(
         tui.screen().contains("identity.age is rewritten"),
         "{}",
@@ -439,4 +440,33 @@ fn exporting_an_archive_ends_as_archive_export_does_and_import_restores_it() {
         tui.t.git(&tui.t.dirs().repo(), &["rev-parse", "HEAD"]),
         head
     );
+}
+
+#[test]
+fn every_masked_ask_draws_bullets_while_typing() {
+    let (t, _) = with_vault();
+    let mut tui = Tui::start(t);
+    let masked = |tui: &mut Tui, what: &str| {
+        tui.typed(PASS);
+        let s = tui.screen();
+        assert!(!s.contains(PASS), "{what} drew the secret: {s}");
+        assert!(s.contains(&"•".repeat(PASS.len())), "{what}: {s}");
+        tui.esc();
+    };
+    tui.press('V');
+    tui.press('p');
+    masked(&mut tui, "the current passphrase");
+    tui.press('p');
+    fill(&mut tui, &[PASS]);
+    masked(&mut tui, "the new passphrase");
+    tui.press('R');
+    masked(&mut tui, "the recovery code");
+    tui.esc();
+    tui.press('1');
+    tui.press('B');
+    fill(&mut tui, &["x.archive"]);
+    masked(&mut tui, "the export passphrase");
+    tui.press('Z');
+    tui.press('u');
+    masked(&mut tui, "the snapshots unlock");
 }

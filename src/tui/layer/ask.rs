@@ -94,7 +94,7 @@ impl Layer for Ask {
 
     fn draw(&self, f: &mut Frame, area: Rect, look: &Look) {
         let cursor = Style::default().fg(pal().warning);
-        let shown = self.text.shown();
+        let shown = self.text.with_cursor(&self.text.drawn('•'));
         let field = match shown.split_once(CURSOR) {
             Some((before, after)) => Line::from(vec![
                 Span::raw(before.to_string()),
