@@ -66,11 +66,24 @@ fn failed(e: &anyhow::Error) -> Got {
     (kind.name(), kind.code())
 }
 
+/// An item's error: when stale, it shows the plan as things are now, whether
+/// the item was to apply or to wait in the pending list.
+fn item_failed(e: &anyhow::Error) -> Got {
+    let (kind, message) = error::classify(e);
+    if kind == error::Kind::Stale {
+        assert!(
+            message.contains("the plan is now:"),
+            "a stale item comes with its plan now: {message}"
+        );
+    }
+    failed(e)
+}
+
 /// What items did: applied, stale, failed, added or pending.
 fn items_got(r: anyhow::Result<Outcome<items::Done>>) -> Got {
     let o = match r {
         Ok(o) => o,
-        Err(e) => return failed(&e),
+        Err(e) => return item_failed(&e),
     };
     let what = match &o.what {
         What::Pending { .. } => "pending",
@@ -572,6 +585,40 @@ fn pending_apply() {
         assert_eq!(pending(&t).is_empty(), got.0 == "applied");
         got
     });
+}
+
+#[test]
+fn pending_apply_checks_the_rule_on_the_list_it_applies() {
+    use dotwarden::operation::{items::apply_pending, push};
+    // An agent applies all pending items while a push is queued: the rule is
+    // checked on the list as it is applied, so the push is seen and waits;
+    // nothing is applied unchecked.
+    let (t, url) = with_origin();
+    write(&t, ".c", "c\n");
+    t.dw_ok(&["track", ".c", "--apply"]);
+    t.dw_ok(&["commit", "-m", "local"]);
+    let human = t.store();
+    let track = plan_track(&t, &human, Ready).unwrap();
+    let lock = human.lock().unwrap();
+    dotwarden::pending::add(&human, &lock, vec![track], &|_| false).unwrap();
+    let agent = Agent.store(&t);
+    let applying = std::thread::spawn(move || apply_pending(&agent, None, false));
+    // The agent's apply waits for the lock while the push is queued.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let push::Plan::Push { item, .. } = push::plan(&human, &["origin".into()]).unwrap() else {
+        panic!("a commit to push");
+    };
+    dotwarden::pending::add(&human, &lock, vec![*item], &|_| false).unwrap();
+    drop(lock);
+    let got = items_got(applying.join().unwrap());
+    assert_eq!(got, ("pending", 3));
+    assert_eq!(pending(&t), ["track", "push"]);
+    assert!(!tracks_b(&t));
+    let remote = t.git(
+        &t.home,
+        &["--git-dir", url.to_str().unwrap(), "rev-parse", "main"],
+    );
+    assert_ne!(remote.trim(), head(&t));
 }
 
 #[test]

@@ -120,7 +120,6 @@ pub fn apply_pending(store: &Store, ids: Option<&[u64]>) -> Result<Vec<ItemResul
             v
         }
     };
-    let mut results = Vec::new();
     let lock = store.lock()?;
     let list = pending::load(store)?;
     // Items someone else dropped meanwhile are skipped.
@@ -128,7 +127,15 @@ pub fn apply_pending(store: &Store, ids: Option<&[u64]>) -> Result<Vec<ItemResul
         .iter()
         .filter_map(|id| list.get(*id).cloned())
         .collect();
-    let outcome = apply_review(store, &lock, &items, &mut results);
+    apply_listed(store, lock, &items)
+}
+
+/// Apply `items`, stored ones just read under `lock`, removing those that
+/// applied from the list; the lock is released before chezmoi's state is
+/// cleaned.
+pub fn apply_listed(store: &Store, lock: Lock, items: &[Item]) -> Result<Vec<ItemResult>> {
+    let mut results = Vec::new();
+    let outcome = apply_review(store, &lock, items, &mut results);
     let applied: Vec<u64> = results
         .iter()
         .filter(|r| r.status == Outcome::Applied)

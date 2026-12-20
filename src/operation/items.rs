@@ -75,7 +75,9 @@ pub fn run(store: &Store, items: Vec<Item>, mode: Mode, agreed: bool) -> Result<
         });
     }
     let lock = store.lock()?;
-    crate::guard::recheck(store, &lock, &items)?;
+    for i in &items {
+        super::recheck(store, &lock, i, || plan_now(store, i))?;
+    }
     let added = super::queue(store, &lock, items)?;
     drop(lock);
     if mode == Mode::AtOnce {
@@ -155,16 +157,22 @@ pub fn at_once(store: &Store, added: Vec<Item>) -> Result<Outcome<Done>> {
 
 /// Apply pending items, `ids` or all of them; `agreed`: a human saw them and
 /// said yes. When one needs a human who did not agree, none is applied and
-/// they wait.
+/// they wait. The rule is checked under the lock on the list that is applied,
+/// so an item queued meanwhile is not applied unchecked.
 pub fn apply_pending(store: &Store, ids: Option<&[u64]>, agreed: bool) -> Result<Outcome<Done>> {
     let asker = Asker::of(store);
+    let lock = store.lock()?;
     let list = crate::pending::load(store)?;
     let chosen: Vec<&Item> = match ids {
         None => list.items.iter().collect(),
-        Some(ids) => ids
-            .iter()
-            .map(|id| list.get(*id).ok_or_else(|| crate::pending::not_found(*id)))
-            .collect::<Result<_>>()?,
+        Some(ids) => {
+            let mut ids = ids.to_vec();
+            ids.sort();
+            ids.dedup();
+            ids.iter()
+                .map(|id| list.get(*id).ok_or_else(|| crate::pending::not_found(*id)))
+                .collect::<Result<_>>()?
+        }
     };
     let waits: Vec<Added> = chosen
         .iter()
@@ -186,7 +194,7 @@ pub fn apply_pending(store: &Store, ids: Option<&[u64]>, agreed: bool) -> Result
         });
     }
     let items: Vec<Item> = chosen.into_iter().cloned().collect();
-    let results = crate::review::apply_pending(store, ids)?;
+    let results = crate::review::apply_listed(store, lock, &items)?;
     let fresh = fresh(store, &items, &results);
     let touched = items.iter().fold(
         Touched {
@@ -251,17 +259,21 @@ fn queued(added: &[Added]) -> Vec<Advice> {
 
 /// What each stale item would do now.
 fn fresh(store: &Store, items: &[Item], results: &[ItemResult]) -> Vec<String> {
-    let mut out = Vec::new();
-    for (item, r) in items.iter().zip(results) {
-        if r.status != Status::Stale {
-            continue;
-        }
-        if let Ok(p) = crate::approve::preview(store, item) {
-            out.push(p.question.trim_end_matches('?').to_string());
-            out.extend(p.lines);
-        }
-    }
-    out
+    items
+        .iter()
+        .zip(results)
+        .filter(|(_, r)| r.status == Status::Stale)
+        .filter_map(|(item, _)| plan_now(store, item).ok())
+        .flatten()
+        .collect()
+}
+
+/// `item`'s plan as things are now, one line each.
+fn plan_now(store: &Store, item: &Item) -> Result<Vec<String>> {
+    let p = crate::approve::preview(store, item)?;
+    let mut out = vec![p.question.trim_end_matches('?').to_string()];
+    out.extend(p.lines);
+    Ok(out)
 }
 
 impl Outcome<Done> {
