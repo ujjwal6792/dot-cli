@@ -248,7 +248,7 @@ values · down · j / ↓ · help · Move down
 values · up · k / ↑ · help · Move up
 value_input · save · Enter · footer · Save what was typed
 value_input · cancel · Esc · footer · Close without doing anything
-value_input · delete · Backspace · help · Delete the last character
+value_input · delete · Backspace · help · Delete the character before the cursor
 conflict · local · l · footer · Keep this machine's side of the hunk
 conflict · incoming · i · footer · Take the incoming side of the hunk
 conflict · both · b · footer · Keep both sides
@@ -287,7 +287,7 @@ menu · down · j / ↓ · help · Move down
 menu · up · k / ↑ · help · Move up
 filter · keep · Enter · footer · Keep the filter and return to the list
 filter · clear · Esc · footer · Clear the filter and return to the list
-filter · delete · Backspace · help · Delete the last character
+filter · delete · Backspace · help · Delete the character before the cursor
 filter · down · ↓ · help · Move down in the list
 filter · up · ↑ · help · Move up in the list
 review · check · Space · footer · Check or uncheck the selected item
@@ -304,7 +304,7 @@ details · page up · PgUp · help · Move up a page
 commit · commit · Enter · footer · Commit with this message
 commit · new line · Ctrl-J / Alt-Enter / Shift-Enter · footer · Start a new line
 commit · cancel · Esc · footer · Close without doing anything
-commit · delete · Backspace · help · Delete the last character
+commit · delete · Backspace · help · Delete the character before the cursor
 confirm_discard · discard · y · footer · Overwrite the file (snapshot first)
 confirm_discard · cancel · n / Esc · footer · Close without doing anything
 confirm_untrack · untrack · y · footer · Stop tracking these entries (z undoes)
@@ -324,16 +324,16 @@ sync_locked · unlock · u · footer · Unlock the vault and make the plan again
 sync_locked · cancel · n / Esc · footer · Close without doing anything
 sync_unlock · unlock · Enter · footer · Unlock and make the plan again
 sync_unlock · back · Esc · footer · Back to the plan
-sync_unlock · delete · Backspace · help · Delete the last character
+sync_unlock · delete · Backspace · help · Delete the character before the cursor
 new_branch · preview · Enter · footer · Show what will happen
 new_branch · cancel · Esc · footer · Close without doing anything
-new_branch · delete · Backspace · help · Delete the last character
+new_branch · delete · Backspace · help · Delete the character before the cursor
 remote_name · next · Enter · footer · Go on to the URL
 remote_name · cancel · Esc · footer · Close without doing anything
-remote_name · delete · Backspace · help · Delete the last character
+remote_name · delete · Backspace · help · Delete the character before the cursor
 remote_url · preview · Enter · footer · Show what will happen
 remote_url · cancel · Esc · footer · Close without doing anything
-remote_url · delete · Backspace · help · Delete the last character
+remote_url · delete · Backspace · help · Delete the character before the cursor
 assign · cycle · Space · footer · Cycle the target: include, exclude, none
 assign · include · i · footer · Include the target
 assign · exclude · x · footer · Exclude the target
@@ -370,7 +370,7 @@ value_unset · up · k / ↑ · help · Move up
 wire_path · wire · Enter · footer · Wire the variable into the selected file now; z undoes
 wire_path · literal · Tab · footer · Switch between every occurrence of the value and the stand-in text of a placeholder secret
 wire_path · back · Esc · footer · Back to the Values screen
-wire_path · delete · Backspace · help · Delete the last character
+wire_path · delete · Backspace · help · Delete the character before the cursor
 wire_path · down · ↓ · help · Move down in the list
 wire_path · up · ↑ · help · Move up in the list
 onboard_menu · down · j / ↓ · footer · Move down
@@ -379,11 +379,11 @@ onboard_menu · choose · Enter · footer · Start the highlighted path
 onboard_menu · quit · q · footer · Quit dotwarden
 onboard_input · continue · Enter · footer · Use the answer and show what the step will do
 onboard_input · back · Esc · footer · Back one step; nothing is written
-onboard_input · delete · Backspace · help · Delete the last character
+onboard_input · delete · Backspace · help · Delete the character before the cursor
 onboard_gh · continue · Enter · footer · Show what creating the repository with gh will do
 onboard_gh · type a URL · Tab · footer · Use an SSH URL instead of creating a repository with gh
 onboard_gh · back · Esc · footer · Back one step; nothing is written
-onboard_gh · delete · Backspace · help · Delete the last character
+onboard_gh · delete · Backspace · help · Delete the character before the cursor
 onboard_ask · yes · Enter · footer · Answer yes and go on to the passphrase
 onboard_ask · skip · s · footer · Skip this step; it can be done later
 onboard_ask · back · Esc · footer · Back one step; nothing is written
@@ -410,7 +410,7 @@ settings · down · j / ↓ · help · Move down
 settings · up · k / ↑ · help · Move up
 settings_filter · keep · Enter · footer · Keep the filter and return to the list
 settings_filter · clear · Esc · footer · Clear the filter and show every row
-settings_filter · delete · Backspace · help · Delete the last character
+settings_filter · delete · Backspace · help · Delete the character before the cursor
 settings_filter · down · ↓ · help · Move down
 settings_filter · up · ↑ · help · Move up
 setting_pick · set · Enter · footer · Set the setting to the selected value
@@ -419,7 +419,7 @@ setting_pick · move · j / ↓ · footer · Move down
 setting_pick · up · k / ↑ · help · Move up
 setting_input · set · Enter · footer · Set the setting to what was typed
 setting_input · cancel · Esc · footer · Close without doing anything
-setting_input · delete · Backspace · help · Delete the last character
+setting_input · delete · Backspace · help · Delete the character before the cursor
 setting_confirm · add to pending · y · footer · Add the change to the pending list (apply it from there)
 setting_confirm · cancel · n / Esc · footer · Close without doing anything
 key_capture · cancel · Esc · footer · Keep the current key; Esc and Ctrl-C cannot be bound here

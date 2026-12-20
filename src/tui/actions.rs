@@ -760,7 +760,7 @@ const DELETE_CHAR: Action = a!(
     Act::DeleteChar,
     &[code(KeyCode::Backspace)],
     "delete",
-    "Delete the last character",
+    "Delete the character before the cursor",
     H,
 );
 

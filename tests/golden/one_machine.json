@@ -4521,7 +4521,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -4997,7 +4997,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         },
         {
@@ -5209,7 +5209,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -5479,7 +5479,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -5515,7 +5515,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -5551,7 +5551,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -5587,7 +5587,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -6019,7 +6019,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         },
         {
@@ -6125,7 +6125,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -6171,7 +6171,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
@@ -6506,7 +6506,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         },
         {
@@ -6612,7 +6612,7 @@ exit 0
           "default": [
             "Backspace"
           ],
-          "help": "Delete the last character",
+          "help": "Delete the character before the cursor",
           "name": "delete"
         }
       ],
