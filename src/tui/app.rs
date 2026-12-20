@@ -3138,36 +3138,124 @@ mod tests {
     #[test]
     fn every_key_a_footer_or_help_offers_is_handled_there() {
         let keymap = actions::Keymap::builtin();
+        // A label is pressed as a key of the row that offers it, and must
+        // reach that row, not only some handler.
+        let reaches = |scope: Scope, owner: Scope, row: &actions::Action, label: &str| {
+            let k = row
+                .keys
+                .iter()
+                .find(|k| k.label() == label)
+                .unwrap_or_else(|| panic!("{scope:?}: {label:?} is no key of {}", row.name));
+            let ev = KeyEvent::new(k.code, k.mods);
+            let (mut a, _rx, _h) = app();
+            put_in(&mut a, scope);
+            // Global rows are pressed in Status, whose own row of the same
+            // action may answer first.
+            let got = a.keymap.resolve(a.scope(), &ev);
+            assert!(
+                matches!(got, Some((s, act)) if act == row.act && (s == owner || s == a.scope())),
+                "{scope:?}: {label} is offered by {} but reaches {got:?}",
+                row.name
+            );
+            assert!(
+                a.handle_key_inner(ev),
+                "{scope:?}: {label} is offered but nothing takes it"
+            );
+        };
         for scope in Scope::ALL {
             let footer = keymap.footer(scope, 10_000);
-            let mut offered: Vec<String> = footer
-                .trim_start()
-                .split(" · ")
-                .filter_map(|e| e.split_once(' ').map(|(k, _)| k))
-                .flat_map(|k| {
-                    if k == "/" {
-                        vec![k]
-                    } else {
-                        k.split('/').collect()
-                    }
-                })
-                .map(str::to_string)
-                .collect();
-            for (keys, _) in &keymap.help(scope)[0].1 {
-                offered.extend(keys.split(" / ").map(str::to_string));
+            for entry in footer.trim_start().split(" · ") {
+                let Some((k, name)) = entry.split_once(' ') else {
+                    continue;
+                };
+                let labels: Vec<&str> = if k == "/" {
+                    vec![k]
+                } else {
+                    k.split('/').collect()
+                };
+                let (owner, row) = [scope, Scope::Global]
+                    .into_iter()
+                    .flat_map(|s| keymap.table(s).iter().map(move |r| (s, r)))
+                    .find(|(_, r)| {
+                        r.name == name
+                            && labels
+                                .iter()
+                                .all(|l| r.keys.iter().any(|k| k.label() == *l))
+                    })
+                    .unwrap_or_else(|| panic!("{scope:?}: no row offers {entry:?}"));
+                for label in labels {
+                    reaches(scope, owner, row, label);
+                }
             }
-            for label in offered {
-                let k = [scope, Scope::Global]
-                    .iter()
-                    .flat_map(|s| keymap.table(*s))
-                    .flat_map(|x| x.keys.iter())
-                    .find(|k| k.label() == label)
-                    .unwrap_or_else(|| panic!("{scope:?}: {label:?} is no key of the table"));
+            for row in keymap.table(scope).iter() {
+                for k in row.keys.iter() {
+                    reaches(scope, scope, row, &k.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_of_typing_in_a_text_field_edits_the_field_in_every_text_field() {
+        let keymap = actions::Keymap::builtin();
+        let (group, rows) = keymap.help(Scope::Commit).pop().unwrap();
+        assert_eq!(group, "Typing in a text field");
+        // "Ctrl-←/→  Alt-b/f": a modifier carries to the keys after it.
+        let mut keys = Vec::new();
+        for (label, _) in &rows {
+            for part in label.split("  ") {
+                let mut mods = KeyModifiers::NONE;
+                for name in part.split('/') {
+                    let name = if let Some(n) = name.strip_prefix("Ctrl-") {
+                        mods = KeyModifiers::CONTROL;
+                        n
+                    } else if let Some(n) = name.strip_prefix("Alt-") {
+                        mods = KeyModifiers::ALT;
+                        n
+                    } else {
+                        name
+                    };
+                    let code = match name {
+                        "←" => KeyCode::Left,
+                        "→" => KeyCode::Right,
+                        "Home" => KeyCode::Home,
+                        "End" => KeyCode::End,
+                        "Delete" => KeyCode::Delete,
+                        "Backspace" => KeyCode::Backspace,
+                        // A terminal sends Ctrl and a letter as the small letter.
+                        c if c.chars().count() == 1 => {
+                            KeyCode::Char(c.chars().next().unwrap().to_ascii_lowercase())
+                        }
+                        other => panic!("{other:?} in {label:?}"),
+                    };
+                    keys.push((label.clone(), KeyEvent::new(code, mods)));
+                }
+            }
+        }
+        assert_eq!(keys.len(), 14, "{keys:?}");
+        for scope in Scope::ALL.into_iter().filter(|s| s.is_text_input()) {
+            for (label, ev) in &keys {
                 let (mut a, _rx, _h) = app();
                 put_in(&mut a, scope);
-                assert!(
-                    a.handle_key_inner(KeyEvent::new(k.code, k.mods)),
-                    "{scope:?}: {label} is offered but nothing takes it"
+                // Some fields open holding text (a remote's name).
+                let (i, _) = a.input_mut().unwrap();
+                i.key(&KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+                while i.delete_back().text() {}
+                for c in "ab-cd-ef".chars() {
+                    a.handle_key_inner(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                }
+                for _ in 0..4 {
+                    a.handle_key_inner(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+                }
+                let shown = |a: &mut App| a.input_mut().map(|(i, _)| i.shown());
+                let before = shown(&mut a);
+                assert_eq!(before.as_deref(), Some("ab-c█d-ef"), "{scope:?}");
+                assert_eq!(a.keymap.resolve(a.scope(), ev), None, "{scope:?}: {label}");
+                assert!(a.handle_key_inner(*ev), "{scope:?}: {label}");
+                assert_ne!(
+                    shown(&mut a),
+                    before,
+                    "{scope:?}: {ev:?} of {label:?} edits nothing"
                 );
             }
         }

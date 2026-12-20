@@ -910,3 +910,24 @@ fn a_commit_refused_while_another_command_holds_the_lock_keeps_its_message() {
     }
     drop(held);
 }
+
+#[test]
+fn word_keys_edit_a_commit_message_before_it_commits() {
+    let mut tui = open(edited());
+    tui.press('a');
+    tui.press('c');
+    tui.typed("one two three four");
+    let (ctrl, alt) = (KeyModifiers::CONTROL, KeyModifiers::ALT);
+    tui.send(KeyCode::Left, ctrl);
+    tui.send(KeyCode::Backspace, alt);
+    tui.send(KeyCode::Left, ctrl);
+    tui.send(KeyCode::Char('d'), alt);
+    tui.send(KeyCode::Char('f'), alt);
+    tui.typed("!");
+    tui.send(KeyCode::Enter, KeyModifiers::NONE);
+    let repo = tui.t.dirs().repo();
+    assert_eq!(
+        tui.t.git(&repo, &["log", "-1", "--format=%s"]),
+        "one  four!"
+    );
+}
