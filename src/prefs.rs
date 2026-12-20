@@ -89,8 +89,19 @@ pub const THEMES: &[&str] = &["dark", "light", "terminal"];
 
 /// The roles `[theme.colors]` can override.
 pub const COLOUR_ROLES: &[&str] = &[
-    "accent", "border", "selected", "added", "removed", "warning", "error", "muted",
+    "accent",
+    "border",
+    "selected",
+    "added",
+    "removed",
+    "warning",
+    "error",
+    "muted",
+    "background",
 ];
+
+/// What `theme.background` can be.
+pub const BACKGROUNDS: &[&str] = &["theme", "terminal"];
 
 /// The 16 ANSI colour names, in ANSI order (0–15).
 pub const ANSI_NAMES: [&str; 16] = [
@@ -173,6 +184,12 @@ pub const SETTINGS: &[Def] = &[
         Some("dark"),
         "Colours of the TUI (terminal: only the 16 ANSI colours); delta follows light or dark",
     ),
+    pref(
+        "theme.background",
+        Ty::Choice(BACKGROUNDS),
+        Some("terminal"),
+        "Behind the TUI's text: terminal (the terminal's own) or theme (the theme's background colour)",
+    ),
     pref("theme.colors.accent", COLOUR, None, COLOUR_ABOUT),
     pref("theme.colors.border", COLOUR, None, COLOUR_ABOUT),
     pref("theme.colors.selected", COLOUR, None, COLOUR_ABOUT),
@@ -181,6 +198,7 @@ pub const SETTINGS: &[Def] = &[
     pref("theme.colors.warning", COLOUR, None, COLOUR_ABOUT),
     pref("theme.colors.error", COLOUR, None, COLOUR_ABOUT),
     pref("theme.colors.muted", COLOUR, None, COLOUR_ABOUT),
+    pref("theme.colors.background", COLOUR, None, COLOUR_ABOUT),
     repo(
         "default_branch",
         Ty::Branch,
@@ -555,6 +573,11 @@ impl Prefs {
             Some("terminal") => Theme::Terminal,
             _ => Theme::Dark,
         }
+    }
+
+    /// Whether `theme.background` asks for the theme's own background colour.
+    pub fn solid_background(&self) -> bool {
+        self.text("theme.background").as_deref() == Some("theme")
     }
 
     /// The `[theme.colors]` overrides that are valid, by role.

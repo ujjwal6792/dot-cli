@@ -1441,6 +1441,16 @@ exit 0
       "value": "dark"
     },
     {
+      "about": "Behind the TUI's text: terminal (the terminal's own) or theme (the theme's background colour)",
+      "default": "terminal",
+      "expected": "one of theme, terminal",
+      "identity": false,
+      "key": "theme.background",
+      "place": "preference",
+      "source": "default",
+      "value": "terminal"
+    },
+    {
       "about": "Colour of this role (#rrggbb or an ANSI colour name); default: the theme's",
       "default": null,
       "expected": "#rrggbb or one of black, red, green, yellow, blue, magenta, cyan, white, bright_black, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_white",
@@ -1516,6 +1526,16 @@ exit 0
       "expected": "#rrggbb or one of black, red, green, yellow, blue, magenta, cyan, white, bright_black, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_white",
       "identity": false,
       "key": "theme.colors.muted",
+      "place": "preference",
+      "source": "default",
+      "value": null
+    },
+    {
+      "about": "Colour of this role (#rrggbb or an ANSI colour name); default: the theme's",
+      "default": null,
+      "expected": "#rrggbb or one of black, red, green, yellow, blue, magenta, cyan, white, bright_black, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_white",
+      "identity": false,
+      "key": "theme.colors.background",
       "place": "preference",
       "source": "default",
       "value": null
@@ -7004,7 +7024,7 @@ exit 0
 $ [alpha] dw settings get nonsense --json
 exit 2
 --- stdout
-{"actor":"human","error":{"code":2,"kind":"usage","message":"unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)"},"next":[],"stop":{"code":2,"kind":"usage","message":"unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)"}}
+{"actor":"human","error":{"code":2,"kind":"usage","message":"unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.background, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, theme.colors.background, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)"},"next":[],"stop":{"code":2,"kind":"usage","message":"unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.background, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, theme.colors.background, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)"}}
 --- stderr
 
 $ [alpha] dw machine list --json

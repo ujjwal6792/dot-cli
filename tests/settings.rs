@@ -80,6 +80,30 @@ fn set_keeps_comments_and_order_and_unset_removes_only_that_key() {
 }
 
 #[test]
+fn theme_background_round_trips_beside_the_theme_name_and_colours() {
+    let t = TestEnv::new();
+    write_prefs(&t, "theme = \"light\"\n");
+    let v = t.dw_json(&["settings", "get", "theme.background"]);
+    assert_eq!(v["setting"]["value"], "terminal");
+    assert_eq!(v["setting"]["source"], "default");
+    t.dw_ok(&["settings", "set", "theme.background", "theme"]);
+    t.dw_ok(&["settings", "set", "theme.colors.background", "#102030"]);
+    let v = t.dw_json(&["settings", "get", "theme.background"]);
+    assert_eq!(v["setting"]["value"], "theme");
+    assert_eq!(v["setting"]["source"], "preferences");
+    assert_eq!(
+        t.dw_json(&["settings", "get", "theme"])["setting"]["value"],
+        "light"
+    );
+    t.dw_ok(&["settings", "unset", "theme.background"]);
+    let v = t.dw_json(&["settings", "get", "theme.background"]);
+    assert_eq!(v["setting"]["value"], "terminal");
+    let (code, out) = run(&t, false, &["settings", "set", "theme.background", "blue"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("one of theme, terminal"), "{out}");
+}
+
+#[test]
 fn bad_preferences_do_not_stop_status_and_doctor_names_each() {
     let t = initialised();
     write_prefs(
