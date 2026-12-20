@@ -9,9 +9,9 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use std::cell::Cell;
 
 use super::actions::{Keymap, Scope};
-use super::app::{App, Load, Panel, ScreenMode};
+use super::app::{App, Load, LogScreen, Panel, ScreenMode, SettingsScreen};
 use super::input::TextInput;
-use super::layer::{Kind, Look};
+use super::layer::Kind;
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
@@ -35,7 +35,7 @@ pub fn is_single_panel(area: Rect) -> bool {
     area.width < NARROW_WIDTH || area.height < SHORT_HEIGHT
 }
 
-fn border(focused: bool) -> Style {
+pub(crate) fn border(focused: bool) -> Style {
     if focused {
         Style::default().fg(pal().accent)
     } else {
@@ -143,513 +143,6 @@ fn panel_block(app: &App, panel: Panel) -> Block<'static> {
         })
 }
 
-fn draw_values(f: &mut Frame, app: &App, area: Rect) {
-    let Some(v) = &app.values else { return };
-    let input_h = if v.input.is_some() { 4 } else { 0 };
-    let [table, input] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(input_h)]).areas(area);
-    let mut lines = vec![Line::styled(
-        format!(
-            "{:<18} {:<9} {:<16} {:<34} {}",
-            "NAME", "KIND", "DEFAULT", "OVERRIDES", "FILES"
-        ),
-        Style::default().add_modifier(Modifier::BOLD),
-    )];
-    if v.rows.is_empty() {
-        lines.push(Line::from(
-            "No values yet · n creates a variable, s a secret",
-        ));
-    }
-    for (i, r) in v.rows.iter().enumerate() {
-        // A secret's value shows only while unlocked and only for the row Space showed.
-        let revealed = v
-            .reveal
-            .get(&r.name)
-            .filter(|_| v.shown.as_deref() == Some(r.name.as_str()));
-        let default = revealed.map_or(r.default.as_str(), |x| x.default.as_str());
-        let overrides = match revealed {
-            Some(x) => &x.overrides,
-            None => &r.overrides,
-        }
-        .iter()
-        .map(|o| format!("{}={}", o.target, o.value))
-        .collect::<Vec<_>>()
-        .join(", ");
-        let files = r
-            .files
-            .iter()
-            .map(|f| format!("~/{f}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let style = if i == v.selected {
-            Style::default().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default()
-        };
-        lines.push(Line::styled(
-            format!(
-                "{:<18} {:<9} {:<16} {:<34} {}",
-                r.name, r.kind, default, overrides, files
-            ),
-            style,
-        ));
-    }
-    f.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Values ")),
-        table,
-    );
-    if let Some(i) = &v.input {
-        let prompt = match &i.edit {
-            super::app::ValueEdit::Default(n) => format!(" {n} default "),
-            super::app::ValueEdit::Override(n) => format!(" {n} override: TARGET VALUE "),
-            super::app::ValueEdit::New => " new variable: NAME VALUE ".to_string(),
-            super::app::ValueEdit::SecretDefault(n) => format!(" {n} secret value "),
-            super::app::ValueEdit::SecretOverride(n) => {
-                format!(" {n} secret override: TARGET VALUE ")
-            }
-            super::app::ValueEdit::NewSecret => " new secret: NAME VALUE ".to_string(),
-            super::app::ValueEdit::Unlock => " vault passphrase ".to_string(),
-            super::app::ValueEdit::WireLiteral { name, path } => {
-                format!(" Wire {name} into ~/{path}: stand-in text ")
-            }
-        };
-        let keys = app.keymap.footer(
-            Scope::ValueInput,
-            usize::from(input.width.saturating_sub(2)),
-        );
-        f.render_widget(
-            Paragraph::new(vec![
-                Line::from(i.text.fit(
-                    &i.edit.shown(&i.text),
-                    usize::from(input.width.saturating_sub(2)),
-                )),
-                Line::styled(
-                    keys.trim_start().to_string(),
-                    Style::default().fg(pal().warning),
-                ),
-            ])
-            .block(Block::default().borders(Borders::ALL).title(prompt)),
-            input,
-        );
-    }
-}
-
-/// `fit` a label to `width` columns, `…` at the cut.
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return format!("{text:<width$}");
-    }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
-}
-
-/// Most problem lines the Settings screen shows; a last line counts the rest.
-const SETTINGS_PROBLEM_LINES: usize = 3;
-
-/// The Settings screen (`,`): the problems on top, every setting and key in
-/// groups, and the selected one's description, default and allowed values.
-fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
-    use super::app::{SettingRow, key_label};
-    let Some(s) = &app.settings else { return };
-    let width = usize::from(area.width);
-    let mut problems: Vec<String> = s
-        .problems
-        .iter()
-        .map(|p| clip(&format!("⚠ {p}"), width).trim_end().to_string())
-        .collect();
-    if problems.len() > SETTINGS_PROBLEM_LINES {
-        let more = problems.len() - (SETTINGS_PROBLEM_LINES - 1);
-        problems.truncate(SETTINGS_PROBLEM_LINES - 1);
-        problems.push(format!("  (and {more} more: dw doctor)"));
-    }
-    let [top, list_area, detail_area] = Layout::vertical([
-        Constraint::Length(problems.len() as u16),
-        Constraint::Min(5),
-        Constraint::Length(6),
-    ])
-    .areas(area);
-    f.render_widget(
-        Paragraph::new(problems.into_iter().map(Line::from).collect::<Vec<_>>())
-            .style(Style::default().fg(pal().warning)),
-        top,
-    );
-
-    let rows = s.rows();
-    let inner = usize::from(list_area.width.saturating_sub(2));
-    let label_w = 40.min(inner.saturating_sub(24));
-    let mut lines: Vec<Line> = Vec::new();
-    let mut selected_line = 0;
-    let mut group = None;
-    for (n, row) in rows.iter().enumerate() {
-        let g = s.group(*row);
-        if group != Some(g) {
-            group = Some(g);
-            lines.push(Line::styled(
-                clip(g.title(), inner).trim_end().to_string(),
-                Style::default()
-                    .fg(pal().accent)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-        let (label, value, changed) = match *row {
-            SettingRow::Entry(i) => {
-                let e = &s.entries[i];
-                let changed = match e.place {
-                    crate::prefs::Place::Preference => {
-                        e.source == "preferences" && e.value.as_deref() != e.default
-                    }
-                    crate::prefs::Place::Repository => e.source == "repository",
-                };
-                (
-                    e.key.to_string(),
-                    e.value.clone().unwrap_or_else(|| "(not set)".into()),
-                    changed,
-                )
-            }
-            SettingRow::Key(i) => {
-                let k = &s.keys[i];
-                (key_label(k), key_text(&k.keys), k.keys != k.default)
-            }
-        };
-        let text = format!(
-            "{} {} {}",
-            if changed { '*' } else { ' ' },
-            clip(&label, label_w),
-            value
-        );
-        let text = clip(&text, inner).trim_end().to_string();
-        if n == s.selected {
-            selected_line = lines.len();
-            lines.push(Line::styled(
-                text,
-                Style::default().add_modifier(Modifier::REVERSED),
-            ));
-        } else {
-            lines.push(Line::from(text));
-        }
-    }
-    if rows.is_empty() {
-        lines.push(Line::from(
-            "No setting or key matches · Esc clears the filter",
-        ));
-    }
-    let room = usize::from(list_area.height.saturating_sub(2)).max(1);
-    let first = selected_line
-        .saturating_sub(room / 2)
-        .min(lines.len().saturating_sub(room));
-    let title = if s.filtering || !s.filter.is_empty() {
-        format!(
-            " Settings  /{} {}/{} ",
-            if s.filtering {
-                s.filter.shown()
-            } else {
-                s.filter.to_string()
-            },
-            rows.len(),
-            s.entries.len() + s.keys.len()
-        )
-    } else {
-        format!(" Settings  {} ", s.entries.len() + s.keys.len())
-    };
-    f.render_widget(
-        Paragraph::new(lines).scroll((first as u16, 0)).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(border(true))
-                .title(title),
-        ),
-        list_area,
-    );
-
-    let (title, detail) = match s.selected_row() {
-        Some(SettingRow::Entry(i)) => {
-            let e = &s.entries[i];
-            (
-                format!(" {} ", e.key),
-                vec![
-                    Line::from(e.about.to_string()),
-                    Line::from(format!(
-                        "Default: {} · allowed: {}",
-                        e.default.unwrap_or("(not set)"),
-                        e.expected
-                    )),
-                    Line::from(format!(
-                        "Now: {} ({})",
-                        e.value.as_deref().unwrap_or("(not set)"),
-                        e.source
-                    )),
-                ],
-            )
-        }
-        Some(SettingRow::Key(i)) => {
-            let k = &s.keys[i];
-            (
-                format!(" {} ", k.key),
-                vec![
-                    Line::from(k.help.to_string()),
-                    Line::from(format!("Default: {}", key_text(&k.default))),
-                    Line::from(format!("Now: {}", key_text(&k.keys))),
-                ],
-            )
-        }
-        None => (" Settings ".to_string(), Vec::new()),
-    };
-    f.render_widget(
-        Paragraph::new(detail).wrap(Wrap { trim: false }).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(border(false))
-                .title(title),
-        ),
-        detail_area,
-    );
-}
-
-/// Keys as help writes them: `j / ↓`.
-fn key_text(keys: &[super::actions::Key]) -> String {
-    keys.iter()
-        .map(|k| k.label())
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
-/// The `@` log: a tab line, then the commands of this session or the
-/// activity records (newest last), scrolled like the main view.
-fn draw_log(f: &mut Frame, app: &App, a: &Areas) {
-    let (tabs, block, text) = log_view(app);
-    f.render_widget(Paragraph::new(tabs), a.log_bar);
-    draw_scrolled(f, app, block, a.log, text);
-}
-
-/// The log's tab bar, frame and text.
-fn log_view(app: &App) -> (Line<'static>, Block<'static>, Text<'static>) {
-    let Some(l) = &app.log else {
-        return (Line::default(), Block::default(), Text::default());
-    };
-    let mut tabs: Vec<Span> = Vec::new();
-    for (i, name) in super::app::LOG_TABS.iter().enumerate() {
-        if i > 0 {
-            tabs.push(Span::raw(" · "));
-        }
-        let style = if i == l.tab {
-            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-        } else {
-            Style::default().fg(pal().muted)
-        };
-        tabs.push(Span::styled(format!(" {name} "), style));
-    }
-    let mut lines = Vec::new();
-    if l.tab == 0 {
-        let commands = app.commands.lock().expect("command log");
-        if commands.lines.is_empty() {
-            lines.push(Line::from(
-                "No commands yet · every action here lists the commands it runs",
-            ));
-        }
-        if commands.lines.iter().any(|c| c.contains(" …")) {
-            lines.push(Line::styled(
-                super::commands::ISOLATION_NOTE,
-                Style::default().fg(pal().muted),
-            ));
-        }
-        lines.extend(commands.lines.iter().map(|c| Line::from(c.clone())));
-    } else {
-        tabs.push(Span::raw(format!(
-            "   actor: {}",
-            l.actor.as_deref().unwrap_or("all")
-        )));
-        match &l.activity {
-            Load::Loading => lines.push(Line::from("loading…")),
-            Load::Failed(e) => lines.push(Line::from(e.clone())),
-            Load::Ready(entries) => {
-                let shown: Vec<_> = entries
-                    .iter()
-                    .filter(|e| l.actor.as_ref().is_none_or(|a| *a == e.actor))
-                    .collect();
-                if shown.is_empty() {
-                    lines.push(Line::from(match &l.actor {
-                        Some(a) => format!("No activity by {a} · a picks another actor"),
-                        None => "No activity yet · every dw command, yours or an agent's, is recorded here"
-                            .to_string(),
-                    }));
-                }
-                for e in shown {
-                    lines.push(Line::from(crate::detect::redact(
-                        &format!("{}  {:<10} {}  exit {}", e.time, e.actor, e.command, e.exit),
-                        &[],
-                    )));
-                }
-            }
-        }
-    }
-    let block = Block::default().borders(Borders::ALL).title(" Log ");
-    (Line::from(tabs), block, Text::from(lines))
-}
-
-/// How a conflict's file is named on screen: `~/path`, or what the repository
-/// file is.
-fn conflict_name(c: &super::app::ConflictScreen) -> String {
-    if c.stored {
-        crate::repo::shared(&c.path)
-    } else {
-        format!("~/{}", c.path)
-    }
-}
-
-fn draw_conflict(f: &mut Frame, app: &App, area: Rect) {
-    use crate::conflicts::Pick;
-    let Some(c) = &app.conflict else { return };
-    let title = format!(" Conflict {} ", conflict_name(c));
-    let block = Block::default().borders(Borders::ALL).title(title);
-    let Load::Ready(data) = &c.data else {
-        let text = match &c.data {
-            Load::Failed(e) => e.clone(),
-            _ => "loading…".to_string(),
-        };
-        return f.render_widget(Paragraph::new(text).block(block), area);
-    };
-    let confirm_h = if c.confirm.is_some() { 5 } else { 0 };
-    let list_h = (data.shown.len() as u16 + 2).clamp(3, 8);
-    let [list, panes, confirm] = Layout::vertical([
-        Constraint::Length(list_h),
-        Constraint::Min(3),
-        Constraint::Length(confirm_h),
-    ])
-    .areas(area);
-    let mut lines = Vec::new();
-    if data.shown.is_empty() {
-        lines.push(Line::from(
-            "No overlapping hunks: the merge is clean (w writes it).",
-        ));
-    }
-    for (i, h) in data.shown.iter().enumerate() {
-        let pick = match c.picks.get(i).copied().flatten() {
-            Some(Pick::Local) => "local",
-            Some(Pick::Incoming) => "incoming",
-            Some(Pick::Both) => "both",
-            None => "undecided",
-        };
-        let at = if h.line > 0 {
-            format!("base line {}", h.line)
-        } else {
-            "no base".to_string()
-        };
-        let style = if i == c.cursor {
-            Style::default().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default()
-        };
-        lines.push(Line::styled(
-            format!("hunk {}/{}  {at}  → {pick}", i + 1, data.shown.len()),
-            style,
-        ));
-    }
-    f.render_widget(Paragraph::new(lines).block(block), list);
-    let hunk = data.shown.get(c.cursor);
-    let cols = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(panes);
-    let picked = c.picks.get(c.cursor).copied().flatten();
-    let mark = |p: Pick, name: &str| match picked {
-        Some(x) if x == p || x == Pick::Both => format!(" ✓ {name} "),
-        _ => format!(" {name} "),
-    };
-    let parts = [
-        (" base ".to_string(), hunk.map(|h| h.base.as_str())),
-        (mark(Pick::Local, "local"), hunk.map(|h| h.local.as_str())),
-        (
-            mark(Pick::Incoming, "incoming"),
-            hunk.map(|h| h.incoming.as_str()),
-        ),
-    ];
-    for (i, (name, text)) in parts.into_iter().enumerate() {
-        f.render_widget(
-            Paragraph::new(text.unwrap_or_default().to_string())
-                .block(Block::default().borders(Borders::ALL).title(name)),
-            cols[i],
-        );
-    }
-    if c.confirm.is_some() {
-        let name = conflict_name(c);
-        let lines = vec![
-            Line::from(format!("Write the result to {name} and stage it?")),
-            Line::from(if c.stored {
-                "HOME stays unchanged."
-            } else {
-                "A snapshot is taken first."
-            }),
-            Line::styled(
-                app.keymap
-                    .footer(
-                        Scope::ConflictConfirm,
-                        usize::from(confirm.width.saturating_sub(2)),
-                    )
-                    .trim_start()
-                    .to_string(),
-                Style::default().fg(pal().warning),
-            ),
-        ];
-        f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(format!(" Write {name} ")),
-            ),
-            confirm,
-        );
-    }
-}
-
-fn draw_staging(f: &mut Frame, app: &App, area: Rect) {
-    use super::app::{StagingRow, staging_rows};
-    let Some(sc) = &app.staging else { return };
-    let verb = match sc.side {
-        crate::hunks::Side::Stage => "stage",
-        crate::hunks::Side::Unstage => "unstage",
-    };
-    let title = format!(" {verb} lines of ~/{} ", sc.path);
-    let block = Block::default().borders(Borders::ALL).title(title);
-    let Load::Ready(view) = &sc.view else {
-        let text = match &sc.view {
-            Load::Failed(e) => e.clone(),
-            _ => "loading…".to_string(),
-        };
-        return f.render_widget(Paragraph::new(text).block(block), area);
-    };
-    let mut lines = Vec::new();
-    if let Some(why) = &view.readonly {
-        lines.push(Line::styled(
-            format!("read-only (masked): {why}"),
-            Style::default().fg(pal().warning),
-        ));
-    }
-    let skip = lines.len();
-    for (i, row) in staging_rows(view).into_iter().enumerate() {
-        let (text, color) = match row {
-            StagingRow::Header(h) => (view.hunks[h].header.clone(), pal().accent),
-            StagingRow::Line(h, l) => {
-                let line = &view.hunks[h].lines[l];
-                let color = match line.tag {
-                    '+' => pal().added,
-                    '-' => pal().removed,
-                    _ => Color::Reset,
-                };
-                (format!("{}{}", line.tag, line.text), color)
-            }
-        };
-        let mut style = Style::default().fg(color);
-        if i == sc.cursor {
-            style = style.add_modifier(Modifier::REVERSED);
-        }
-        lines.push(Line::styled(text, style));
-    }
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let at = sc.cursor + skip;
-    let top = at.saturating_sub(inner_h.saturating_sub(1) / 2);
-    f.render_widget(
-        Paragraph::new(lines).scroll((top as u16, 0)).block(block),
-        area,
-    );
-}
-
 /// Where each part of the screen goes. Drawing and the key handlers use the
 /// same [`layout`], so a page or a list's first row is known without drawing.
 #[derive(Debug, Default, Clone, Copy)]
@@ -676,7 +169,7 @@ impl Areas {
     /// The rows a scrolled view shows: the log's when it is open, else the
     /// main view's (inside the border).
     pub fn scrolled(&self, app: &App) -> Rect {
-        inside(if app.log.is_some() {
+        inside(if app.layers.find::<LogScreen>().is_some() {
             self.log
         } else {
             self.main
@@ -788,18 +281,10 @@ pub fn draw(f: &mut Frame, app: &App) {
             a.banner,
         );
     }
-    let (body, footer) = (a.body, a.footer);
+    let footer = a.footer;
 
-    if app.staging.is_some() {
-        draw_staging(f, app, body);
-    } else if app.conflict.is_some() {
-        draw_conflict(f, app, body);
-    } else if app.log.is_some() {
-        draw_log(f, app, &a);
-    } else if app.settings.is_some() {
-        draw_settings(f, app, body);
-    } else if app.values.is_some() {
-        draw_values(f, app, body);
+    if let Some(screen) = app.layers.screen() {
+        screen.draw_on(f, area, app);
     } else if app.focus == Panel::Files {
         draw_browser(f, app, &a);
     } else {
@@ -819,9 +304,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     // A dialog shows its keys on its own last line (R4).
     let hint = match app.layers.top() {
         Some(l) if l.kind() == Kind::Dialog => String::new(),
-        Some(_) => app.keymap.footer(app.scope(), usize::from(area.width)),
-        None if matches!(app.scope(), Scope::ConflictConfirm | Scope::ValueInput) => String::new(),
-        None => app.keymap.footer(app.scope(), usize::from(area.width)),
+        _ if matches!(app.scope(), Scope::ConflictConfirm | Scope::ValueInput) => String::new(),
+        _ => app.keymap.footer(app.scope(), usize::from(area.width)),
     };
     let (text, style) = match &app.message {
         Some(m) => (
@@ -840,13 +324,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         };
         draw_loading(f, app, above);
     }
-    let look = Look {
-        keymap: &app.keymap,
-        unchecked: &app.unchecked,
-        under: app.base_scope(),
-    };
-    for layer in app.layers.iter() {
-        layer.draw(f, area, &look);
+    for layer in app.layers.iter().filter(|l| l.kind() != Kind::Screen) {
+        layer.draw_on(f, area, app);
     }
 }
 
@@ -855,10 +334,8 @@ pub fn draw(f: &mut Frame, app: &App) {
 fn shows_loading(app: &App) -> bool {
     matches!(app.status, Load::Loading)
         && app.focus != Panel::Files
-        && app.staging.is_none()
-        && app.conflict.is_none()
-        && app.log.is_none()
-        && app.values.is_none()
+        // Settings reads no status: the loading box shows over it.
+        && app.layers.screen().is_none_or(|s| s.state().is::<SettingsScreen>())
 }
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -1882,7 +1359,13 @@ fn rows_of(
 
 /// Draw `text` in the main view, scrolled by `app.main_scroll` bounded to the
 /// text, with the position in the bottom border when it does not fit.
-fn draw_scrolled(f: &mut Frame, app: &App, block: Block<'static>, area: Rect, text: Text<'static>) {
+pub(crate) fn draw_scrolled(
+    f: &mut Frame,
+    app: &App,
+    block: Block<'static>,
+    area: Rect,
+    text: Text<'static>,
+) {
     let inner = block.inner(area);
     let width = usize::from(inner.width).max(1);
     let height = usize::from(inner.height);
@@ -2226,8 +1709,8 @@ fn help_row(keys: &str, text: &str) -> Line<'static> {
 /// rows less those shown.
 pub fn scroll_max(app: &App, a: &Areas) -> u16 {
     let rows = a.scrolled(app);
-    let text = if app.log.is_some() {
-        log_view(app).2
+    let text = if app.layers.find::<LogScreen>().is_some() {
+        super::app::log_view(app).2
     } else {
         main_view(app).1
     };

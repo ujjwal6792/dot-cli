@@ -34,6 +34,8 @@ pub enum Kind {
     Overlay,
     /// A box that asks or shows something; opening another replaces it.
     Dialog,
+    /// A full screen in place of the panels; the top one is drawn.
+    Screen,
 }
 
 /// What an action did, for the app to carry out.
@@ -88,6 +90,12 @@ pub trait Layer: Any + Debug + Send {
     /// Draw over `area` (the whole terminal); drawing changes nothing.
     fn draw(&self, f: &mut Frame, area: Rect, look: &Look);
 
+    /// Draw with the whole app to read: a full screen shows more of it than
+    /// [`Look`] holds.
+    fn draw_on(&self, f: &mut Frame, area: Rect, app: &App) {
+        self.draw(f, area, &app.look());
+    }
+
     /// What [`super::app::App::top`] shows of this layer.
     fn state(&self) -> &dyn Any;
 
@@ -139,10 +147,16 @@ impl Stack {
         })
     }
 
-    /// Put `layer` on top; a dialog replaces the dialog on top.
+    /// Put `layer` on top. A dialog replaces the dialog on top; a screen
+    /// already open comes up from under the others instead of opening twice.
     pub fn open(&mut self, layer: Box<dyn Layer>) {
-        if layer.kind() == Kind::Dialog {
-            self.close_dialog();
+        match layer.kind() {
+            Kind::Dialog => self.close_dialog(),
+            Kind::Screen => {
+                let id = (*layer.state()).type_id();
+                self.0.retain(|l| (*l.state()).type_id() != id);
+            }
+            Kind::Overlay => {}
         }
         self.0.push(layer);
     }
@@ -166,6 +180,11 @@ impl Stack {
         });
     }
 
+    /// The full screen on top of the others, if one is open.
+    pub fn screen(&self) -> Option<&dyn Layer> {
+        self.iter().filter(|l| l.kind() == Kind::Screen).last()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -180,7 +199,7 @@ impl Stack {
 mod tests {
     use super::help::Help;
     use super::*;
-    use crate::tui::app::ActionReq;
+    use crate::tui::app::{ActionReq, SettingsScreen, ValuesScreen};
 
     #[test]
     fn a_dialog_replaces_the_dialog_on_top_and_closing_it_shows_what_was_under() {
@@ -193,5 +212,15 @@ mod tests {
         assert!(matches!(top.yes(), Some(ActionReq::Revert(h)) if h == "b2"));
         stack.close_dialog();
         assert_eq!(stack.top().map(|l| l.scope()), Some(Scope::Help));
+    }
+
+    #[test]
+    fn a_screen_opened_again_comes_up_from_under_the_others_once() {
+        let mut stack = Stack::default();
+        stack.open(Box::new(ValuesScreen::default()));
+        stack.open(Box::new(SettingsScreen::default()));
+        stack.open(Box::new(ValuesScreen::default()));
+        let scopes: Vec<Scope> = stack.iter().map(|l| l.scope()).collect();
+        assert_eq!(scopes, [Scope::Settings, Scope::Values]);
     }
 }

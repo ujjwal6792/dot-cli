@@ -9,28 +9,36 @@ use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 
+mod conflict_screen;
+mod log_screen;
 mod settings_screen;
+mod staging_screen;
+mod values_screen;
 
+pub use conflict_screen::ConflictScreen;
+pub use log_screen::LogScreen;
+pub(crate) use log_screen::log_view;
 pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
+pub use staging_screen::{StagingRow, StagingScreen, staging_rows};
+pub use values_screen::{ValueEdit, ValueInput, ValuesScreen};
 
 use super::actions::{self, Act, Scope};
 use super::event::Event;
 use super::files::{self, FilesState};
 use super::input::{Edited, TextInput};
 use super::jobs::{
-    Acted, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
-    KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
-    KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, Shown, ShownHunk, ValuesView,
+    Acted, Done, Failure, Jobs, KEY_ACTION, KEY_DIFF, KEY_FETCH, KEY_HIDE, KEY_LISTING,
+    KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STATUS, KEY_TRACKED, Payload,
+    RegistryView, Shown,
 };
 use super::layer::git::{NewBranch, NewRemote};
 use super::layer::help::Help;
 use super::layer::outcome::{Details, Results};
 use super::layer::sync::SyncAsk;
-use super::layer::{Cx, Layer, Stack, Step, confirm};
+use super::layer::{Cx, Layer, Look, Stack, Step, confirm};
 use super::list;
 use crate::assign;
 use crate::changes::{self, Change, CommitOpts, Place, State};
-use crate::conflicts::Pick;
 use crate::hide::HideRules;
 use crate::pending::{self, Item, List};
 use crate::source::{self, Tracked};
@@ -315,100 +323,6 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// What the Values input box is editing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValueEdit {
-    /// The default of this variable.
-    Default(String),
-    /// "TARGET VALUE" for an override of this variable.
-    Override(String),
-    /// "NAME VALUE" for a new variable.
-    New,
-    /// The default of a secret (typed text is masked).
-    SecretDefault(String),
-    /// "TARGET VALUE" for an override of a secret (the value is masked).
-    SecretOverride(String),
-    /// "NAME VALUE" for a new secret (the value is masked).
-    NewSecret,
-    /// The vault passphrase (masked).
-    Unlock,
-    /// The stand-in text of a placeholder secret, to wire it into this file.
-    WireLiteral { name: String, path: String },
-}
-
-impl ValueEdit {
-    /// What the input box shows for `text`: secret parts as bullets.
-    pub fn shown(&self, text: &str) -> String {
-        let dots = |s: &str| "•".repeat(s.chars().count());
-        match self {
-            ValueEdit::SecretDefault(_) | ValueEdit::Unlock => dots(text),
-            ValueEdit::SecretOverride(_) | ValueEdit::NewSecret => match text.split_once(' ') {
-                Some((a, b)) => format!("{a} {}", dots(b)),
-                None => text.to_string(),
-            },
-            _ => text.to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ValueInput {
-    pub edit: ValueEdit,
-    pub text: TextInput,
-}
-
-/// The Values screen (`V`).
-#[derive(Debug, Default)]
-pub struct ValuesScreen {
-    pub rows: Vec<crate::values::Row>,
-    /// Decrypted secrets, only while unlocked.
-    pub reveal: std::collections::BTreeMap<String, crate::values::Reveal>,
-    pub selected: usize,
-    pub input: Option<ValueInput>,
-    /// The secret whose value `Space` shows; cleared when the selection moves.
-    pub shown: Option<String>,
-}
-
-/// The Conflicts screen (Enter on the Conflicts tab): hunks of one file.
-#[derive(Debug)]
-pub struct ConflictScreen {
-    pub stored: bool,
-    pub path: String,
-    pub data: Load<Box<super::jobs::ConflictData>>,
-    /// The conflicting hunk in view.
-    pub cursor: usize,
-    /// The choice per conflicting hunk.
-    pub picks: Vec<Option<Pick>>,
-    /// The finished text waiting for the y/n before it is written. Never shown.
-    pub confirm: Option<Secret>,
-}
-
-/// The staging screen (Enter on a Local or Staged change): the hunks of one file.
-#[derive(Debug)]
-pub struct StagingScreen {
-    pub path: String,
-    pub side: crate::hunks::Side,
-    pub view: Load<Box<crate::hunks::View>>,
-    /// Index into [`staging_rows`].
-    pub cursor: usize,
-}
-
-/// One row of the staging screen: a hunk header or a line of a hunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StagingRow {
-    Header(usize),
-    Line(usize, usize),
-}
-
-pub fn staging_rows(view: &crate::hunks::View) -> Vec<StagingRow> {
-    let mut rows = Vec::new();
-    for (h, hunk) in view.hunks.iter().enumerate() {
-        rows.push(StagingRow::Header(h));
-        rows.extend((0..hunk.lines.len()).map(|l| StagingRow::Line(h, l)));
-    }
-    rows
-}
-
 /// The editor waiting to be run with the terminal handed over (see `tui::run_loop`).
 pub struct Handoff {
     pub command: std::process::Command,
@@ -448,26 +362,11 @@ impl ScreenMode {
     }
 }
 
-/// The `@` log: Commands (tab 0) and Activity (tab 1).
-#[derive(Debug)]
-pub struct LogScreen {
-    pub tab: usize,
-    pub activity: Load<Vec<crate::agent::Entry>>,
-    /// Only this actor's activity records; `None` is all.
-    pub actor: Option<String>,
-}
-
-/// Tabs of the `@` log.
-pub const LOG_TABS: [&str; 2] = ["Commands", "Activity"];
-
 /// What follows a change to a text input's text.
 #[derive(Debug, Clone, Copy)]
 enum AfterEdit {
-    Nothing,
     /// The top layer's own field: [`Layer::edited`].
     Layer,
-    /// The Settings rows narrow: back to the first.
-    Settings,
     /// The focused panel's `/` filter.
     Filter,
 }
@@ -578,19 +477,10 @@ pub struct App {
     /// The machine registry and the assignments; `None` until first loaded.
     pub registry: Option<Arc<RegistryView>>,
     pub machines_selected: usize,
-    /// The Values screen, open while `Some`.
-    pub values: Option<ValuesScreen>,
-    /// The Settings screen, open while `Some`.
-    pub settings: Option<SettingsScreen>,
     /// `+` / `_`: how much of the screen the main view takes.
     pub screen_mode: ScreenMode,
-    /// The Conflicts screen, open while `Some`.
-    pub conflict: Option<ConflictScreen>,
-    /// The `@` log, open while `Some`.
-    pub log: Option<LogScreen>,
     /// The bundled tool commands of this session, masked (the log's Commands tab).
     pub commands: Arc<Mutex<super::commands::CommandLog>>,
-    pub staging: Option<StagingScreen>,
     handoff: Option<Handoff>,
     /// The preview of the machine last opened with Enter in the Machines panel.
     pub machine_preview: Option<(String, Load<String>)>,
@@ -663,13 +553,8 @@ impl App {
             select_on_status: None,
             diff: Load::Ready(ratatui::text::Text::default()),
             registry: None,
-            values: None,
-            settings: None,
             screen_mode: ScreenMode::Normal,
-            conflict: None,
-            log: None,
             commands: Arc::new(Mutex::new(super::commands::CommandLog::new())),
-            staging: None,
             handoff: None,
             machines_selected: 0,
             machine_preview: None,
@@ -1198,7 +1083,7 @@ impl App {
             Payload::SettingPlan(r) => self.setting_planned(r),
             Payload::Values(r) => match r {
                 Ok(view) => {
-                    if let Some(v) = &mut self.values {
+                    if let Some(v) = self.layers.find_mut::<ValuesScreen>() {
                         v.selected = v.selected.min(view.rows.len().saturating_sub(1));
                         v.rows = view.rows;
                         v.reveal = view.reveal;
@@ -1208,24 +1093,32 @@ impl App {
                 Err(e) => self.message = Some(e),
             },
             Payload::Conflict { path, data } => {
-                if let Some(c) = self.conflict.as_mut().filter(|c| c.path == path) {
+                if let Some(c) = self
+                    .layers
+                    .find_mut::<ConflictScreen>()
+                    .filter(|c| c.path == path)
+                {
                     match data {
                         Ok(d) => {
                             c.picks = vec![None; d.shown.len()];
                             c.data = Load::Ready(d);
                         }
                         Err(e) => {
-                            self.conflict = None;
+                            self.layers.close::<ConflictScreen>();
                             self.message = Some(e);
                         }
                     }
                 }
             }
             Payload::Staging { path, view } => {
-                if let Some(sc) = self.staging.as_mut().filter(|c| c.path == path) {
+                if let Some(sc) = self
+                    .layers
+                    .find_mut::<StagingScreen>()
+                    .filter(|c| c.path == path)
+                {
                     match view {
                         Ok(v) if v.hunks.is_empty() => {
-                            self.staging = None;
+                            self.layers.close::<StagingScreen>();
                             self.message = Some("nothing left to stage by hunk".into());
                         }
                         Ok(v) => {
@@ -1234,7 +1127,7 @@ impl App {
                             sc.view = Load::Ready(v);
                         }
                         Err(e) => {
-                            self.staging = None;
+                            self.layers.close::<StagingScreen>();
                             self.message = Some(e);
                         }
                     }
@@ -1265,7 +1158,7 @@ impl App {
             }
             Payload::ReviewPreview(r) => self.open(r),
             Payload::Log(r) => {
-                if let Some(l) = &mut self.log {
+                if let Some(l) = self.layers.find_mut::<LogScreen>() {
                     l.activity = match r {
                         Ok(entries) => Load::Ready(entries),
                         Err(e) => Load::Failed(e),
@@ -1664,19 +1557,10 @@ impl App {
         }
         let files = self.focus == Panel::Files;
         Some(
-            match (
-                scope,
-                self.layers.top_mut().and_then(|l| l.input()),
-                &mut self.values,
-                &mut self.settings,
-            ) {
-                (_, Some(input), ..) => (input, AfterEdit::Layer),
-                (Scope::ValueInput, _, Some(ValuesScreen { input: Some(i), .. }), _) => {
-                    (&mut i.text, AfterEdit::Nothing)
-                }
-                (Scope::SettingsFilter, _, _, Some(s)) => (&mut s.filter, AfterEdit::Settings),
-                (Scope::Filter, ..) if files => (&mut self.files.filter, AfterEdit::Filter),
-                (Scope::Filter, ..) => (&mut self.changes_filter, AfterEdit::Filter),
+            match (scope, self.layers.top_mut().and_then(|l| l.input())) {
+                (_, Some(input)) => (input, AfterEdit::Layer),
+                (Scope::Filter, _) if files => (&mut self.files.filter, AfterEdit::Filter),
+                (Scope::Filter, _) => (&mut self.changes_filter, AfterEdit::Filter),
                 _ => return None,
             },
         )
@@ -1689,13 +1573,7 @@ impl App {
                     l.edited();
                 }
             }
-            AfterEdit::Settings => {
-                if let Some(s) = &mut self.settings {
-                    s.selected = 0;
-                }
-            }
             AfterEdit::Filter => self.refilter(),
-            AfterEdit::Nothing => {}
         }
     }
 
@@ -2203,18 +2081,6 @@ impl App {
             &**o
         } else if let Some(l) = self.layers.top() {
             l.state()
-        } else if self.filtering {
-            return None;
-        } else if let Some(c) = &self.conflict {
-            c
-        } else if let Some(s) = &self.staging {
-            s
-        } else if let Some(l) = &self.log {
-            l
-        } else if let Some(s) = &self.settings {
-            s
-        } else if let Some(v) = &self.values {
-            v
         } else {
             return None;
         };
@@ -2223,35 +2089,8 @@ impl App {
 
     /// The scope under help and the menu: a full screen or the focused panel.
     pub fn base_scope(&self) -> Scope {
-        if let Some(c) = &self.conflict {
-            return if c.confirm.is_some() {
-                Scope::ConflictConfirm
-            } else {
-                Scope::Conflict
-            };
-        }
-        if let Some(sc) = &self.staging {
-            return match sc.side {
-                crate::hunks::Side::Stage => Scope::Staging,
-                crate::hunks::Side::Unstage => Scope::Unstaging,
-            };
-        }
-        if self.log.is_some() {
-            return Scope::Log;
-        }
-        if let Some(s) = &self.settings {
-            return if s.filtering {
-                Scope::SettingsFilter
-            } else {
-                Scope::Settings
-            };
-        }
-        if let Some(v) = &self.values {
-            return if v.input.is_some() {
-                Scope::ValueInput
-            } else {
-                Scope::Values
-            };
+        if let Some(screen) = self.layers.screen() {
+            return screen.scope();
         }
         match self.focus {
             Panel::Status => Scope::Status,
@@ -2343,7 +2182,7 @@ impl App {
             Act::Focus(_) => self.message = Some("No pending items".into()),
             Act::Review => self.open_review(),
             Act::Values => {
-                self.values = Some(ValuesScreen::default());
+                self.open(ValuesScreen::default());
                 self.reload_values();
             }
             Act::Settings => self.open_settings(),
@@ -2351,7 +2190,7 @@ impl App {
             Act::NextMode => self.screen_mode = self.screen_mode.shifted(1),
             Act::PrevMode => self.screen_mode = self.screen_mode.shifted(-1),
             Act::Log => {
-                self.log = Some(LogScreen {
+                self.open(LogScreen {
                     tab: 0,
                     activity: Load::Loading,
                     actor: None,
@@ -2421,6 +2260,15 @@ impl App {
             }
         }
         true
+    }
+
+    /// What dialogs and overlays read of the app while they draw.
+    pub fn look(&self) -> Look<'_> {
+        Look {
+            keymap: &self.keymap,
+            unchecked: &self.unchecked,
+            under: self.base_scope(),
+        }
     }
 
     /// Put a layer on top; a dialog replaces the dialog on top.
@@ -2814,7 +2662,9 @@ impl App {
             self.request_preview();
             return;
         };
-        let Some(c) = &mut self.conflict else { return };
+        let Some(c) = self.layers.find_mut::<ConflictScreen>() else {
+            return;
+        };
         match status {
             Err(e) => self.message = Some(format!("could not start the editor: {e}")),
             Ok(s) if !s.success() => {
@@ -2827,404 +2677,13 @@ impl App {
         }
     }
 
-    fn open_staging(&mut self, path: String, staged: bool) {
-        self.staging = Some(StagingScreen {
-            path,
-            side: if staged {
-                crate::hunks::Side::Unstage
-            } else {
-                crate::hunks::Side::Stage
-            },
-            view: Load::Loading,
-            cursor: 0,
-        });
-        self.reload_staging();
-    }
-
-    /// Re-read the hunks of the open staging screen (after every action).
-    fn reload_staging(&mut self) {
-        let Some(sc) = &self.staging else { return };
-        let (path, side) = (sc.path.clone(), sc.side);
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn(KEY_STAGING, move |_| {
-            let view = crate::hunks::open(&store, &path, side)
-                .map(Box::new)
-                .map_err(|e| format!("{e:#}"));
-            Payload::Staging { path, view }
-        });
-    }
-
-    fn staging_act(&mut self, act: Act) -> bool {
-        if !matches!(
-            act,
-            Act::Close
-                | Act::Down
-                | Act::Up
-                | Act::NextHunk
-                | Act::PrevHunk
-                | Act::LineAct
-                | Act::HunkAct
-        ) {
-            return false;
-        }
-        if act == Act::Close {
-            self.staging = None;
-            return true;
-        }
-        let Some(sc) = &mut self.staging else {
-            return false;
-        };
-        let Load::Ready(view) = &sc.view else {
-            return true;
-        };
-        let rows = staging_rows(view);
-        let at = rows.get(sc.cursor).copied();
-        let hunk_of = |r: StagingRow| match r {
-            StagingRow::Header(h) | StagingRow::Line(h, _) => h,
-        };
-        match act {
-            Act::Down | Act::Up => {
-                list::step(&mut sc.cursor, act, rows.len());
-            }
-            Act::NextHunk => {
-                let h = at.map_or(0, hunk_of);
-                if let Some(i) = rows.iter().position(|r| *r == StagingRow::Header(h + 1)) {
-                    sc.cursor = i;
-                }
-            }
-            Act::PrevHunk => {
-                let h = at.map_or(0, hunk_of);
-                let to = match at {
-                    Some(StagingRow::Line(..)) => h,
-                    _ => h.saturating_sub(1),
-                };
-                if let Some(i) = rows.iter().position(|r| *r == StagingRow::Header(to)) {
-                    sc.cursor = i;
-                }
-            }
-            _ => {
-                if let Some(why) = &view.readonly {
-                    self.message = Some(format!("read-only: {why}"));
-                    return true;
-                }
-                let mut sel = crate::hunks::Selection::default();
-                match at {
-                    Some(StagingRow::Line(h, _)) if act == Act::HunkAct => {
-                        sel.hunks.push(view.hunks[h].number)
-                    }
-                    Some(StagingRow::Line(h, l)) => match view.hunks[h].lines[l].id {
-                        Some(id) => sel.lines.push(id),
-                        None => {
-                            self.message =
-                                Some("that line is context; move to a + or - line".into());
-                            return true;
-                        }
-                    },
-                    Some(StagingRow::Header(h)) => sel.hunks.push(view.hunks[h].number),
-                    None => return true,
-                }
-                let req = ActionReq::Hunks {
-                    path: sc.path.clone(),
-                    side: sc.side,
-                    sel,
-                    expect: view.fingerprint.clone(),
-                };
-                self.request_action(req);
-            }
-        }
-        true
-    }
-
-    fn open_conflict(&mut self, path: String) {
-        self.conflict = Some(ConflictScreen {
-            stored: self
-                .selected_change()
-                .is_some_and(|c| c.place == Place::Repository && c.state == State::Conflict),
-            path: path.clone(),
-            data: Load::Loading,
-            cursor: 0,
-            picks: Vec::new(),
-            confirm: None,
-        });
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn(KEY_CONFLICT, move |_| {
-            let data = crate::conflicts::load(&store, &path)
-                .map(|loaded| {
-                    let shown = crate::conflicts::hunks(&loaded.chunks)
-                        .into_iter()
-                        .map(|h| ShownHunk {
-                            line: h.line,
-                            base: crate::conflicts::masked(&store, &h.base.concat()),
-                            local: crate::conflicts::masked(&store, &h.local.concat()),
-                            incoming: crate::conflicts::masked(&store, &h.incoming.concat()),
-                        })
-                        .collect();
-                    Box::new(super::jobs::ConflictData { loaded, shown })
-                })
-                .map_err(|e| format!("{e:#}"));
-            Payload::Conflict { path, data }
-        });
-    }
-
-    fn conflict_act(&mut self, act: Act) -> bool {
-        let Some(c) = &mut self.conflict else {
-            return false;
-        };
-        if c.confirm.is_some() {
-            match act {
-                Act::Yes => {
-                    let text = c.confirm.take().expect("checked");
-                    let path = c.path.clone();
-                    self.conflict = None;
-                    self.request_action(ActionReq::Resolve(path, text));
-                }
-                Act::Cancel => c.confirm = None,
-                _ => return false,
-            }
-            return true;
-        }
-        if act == Act::Close {
-            self.conflict = None;
-            return true;
-        }
-        if !matches!(
-            act,
-            Act::Down
-                | Act::Up
-                | Act::PickLocal
-                | Act::PickIncoming
-                | Act::PickBoth
-                | Act::Editor
-                | Act::Write
-        ) {
-            return false;
-        }
-        let Load::Ready(data) = &c.data else {
-            return true;
-        };
-        let n = data.shown.len();
-        match act {
-            Act::Down | Act::Up => {
-                list::step(&mut c.cursor, act, n);
-            }
-            Act::PickLocal | Act::PickIncoming | Act::PickBoth if n > 0 => {
-                c.picks[c.cursor] = Some(match act {
-                    Act::PickLocal => Pick::Local,
-                    Act::PickIncoming => Pick::Incoming,
-                    _ => Pick::Both,
-                });
-                if let Some(next) = (0..n)
-                    .map(|k| (c.cursor + 1 + k) % n)
-                    .find(|k| c.picks[*k].is_none())
-                {
-                    c.cursor = next;
-                }
-            }
-            Act::Editor => {
-                match crate::conflicts::EditSession::new(&self.store, &data.loaded, &c.picks) {
-                    Ok(session) => {
-                        let command = session.command(&self.store);
-                        self.handoff = Some(Handoff {
-                            command,
-                            session: Some(session),
-                            lazygit: false,
-                        });
-                    }
-                    Err(e) => self.message = Some(format!("{e:#}")),
-                }
-            }
-            Act::Write => match crate::conflicts::result(&data.loaded.chunks, &c.picks) {
-                Some(text) => c.confirm = Some(Secret(text)),
-                None => self.message = Some("choose l / i / b for every hunk first".into()),
-            },
-            _ => {}
-        }
-        true
-    }
-
-    /// Re-read the variables for the open Values screen.
-    fn reload_values(&mut self) {
-        if self.values.is_none() {
-            return;
-        }
-        let store = Arc::clone(&self.store);
-        self.jobs.spawn(KEY_VALUES, move |_| {
-            Payload::Values(
-                crate::values::list(&store)
-                    .map(|rows| {
-                        Box::new(ValuesView {
-                            rows,
-                            reveal: crate::values::reveal(&store),
-                        })
-                    })
-                    .map_err(|e| format!("{e:#}")),
-            )
-        });
-    }
-
-    fn value_input_act(&mut self, act: Act) -> bool {
-        let Some(v) = &mut self.values else {
-            return false;
-        };
-        if v.input.is_some() {
-            match act {
-                Act::Cancel => v.input = None,
-                Act::Submit => {
-                    let input = v.input.take().expect("checked");
-                    let text = input.text.trim().to_string();
-                    let secret_req = match &input.edit {
-                        ValueEdit::Unlock => {
-                            // The passphrase is not trimmed.
-                            self.request_action(ActionReq::Unlock(Secret(input.text.into_text())));
-                            return true;
-                        }
-                        ValueEdit::WireLiteral { name, path } => {
-                            self.request_action(ActionReq::Wire {
-                                path: path.clone(),
-                                name: name.clone(),
-                                literal: Some(text),
-                            });
-                            return true;
-                        }
-                        ValueEdit::SecretDefault(n) => Some((n.clone(), None, text.clone())),
-                        ValueEdit::SecretOverride(n) => text.split_once(' ').map(|(t, val)| {
-                            (n.clone(), Some(t.to_string()), val.trim().to_string())
-                        }),
-                        ValueEdit::NewSecret => text
-                            .split_once(' ')
-                            .map(|(n, val)| (n.to_string(), None, val.trim().to_string())),
-                        _ => None,
-                    };
-                    if matches!(
-                        input.edit,
-                        ValueEdit::SecretDefault(_)
-                            | ValueEdit::SecretOverride(_)
-                            | ValueEdit::NewSecret
-                    ) {
-                        match secret_req {
-                            Some((name, target, value)) => {
-                                self.request_action(ActionReq::SecretSet {
-                                    name,
-                                    target,
-                                    value: Secret(value),
-                                })
-                            }
-                            None => self.message = Some("type: TARGET VALUE or NAME VALUE".into()),
-                        }
-                        return true;
-                    }
-                    let req = match &input.edit {
-                        ValueEdit::Default(name) => Some((name.clone(), None, text)),
-                        ValueEdit::Override(name) => text
-                            .split_once(' ')
-                            .map(|(t, val)| (name.clone(), Some(t.to_string()), val.trim().into())),
-                        ValueEdit::New => text
-                            .split_once(' ')
-                            .map(|(n, val)| (n.to_string(), None, val.trim().into())),
-                        _ => None,
-                    };
-                    match req {
-                        Some((name, target, value)) => {
-                            self.request_action(ActionReq::Value {
-                                name,
-                                target,
-                                value,
-                            });
-                        }
-                        None => {
-                            self.message = Some(match input.edit {
-                                ValueEdit::New => "type: NAME VALUE".to_string(),
-                                _ => "type: TARGET VALUE (for example machine:mac 14)".to_string(),
-                            });
-                        }
-                    }
-                }
-                _ => return false,
-            }
-            return true;
-        }
-        false
-    }
-
-    fn values_act(&mut self, act: Act) -> bool {
-        let Some(v) = &mut self.values else {
-            return false;
-        };
-        match act {
-            Act::Close => self.values = None,
-            Act::Down | Act::Up => {
-                v.shown = None;
-                list::step(&mut v.selected, act, v.rows.len());
-            }
-            Act::Show => {
-                let name = v.rows.get(v.selected).map(|r| r.name.clone());
-                v.shown = match name {
-                    Some(n) if v.shown.as_ref() != Some(&n) && v.reveal.contains_key(&n) => Some(n),
-                    _ => None,
-                };
-            }
-            Act::NewVariable => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::New,
-                    text: TextInput::new(""),
-                })
-            }
-            Act::NewSecret => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::NewSecret,
-                    text: TextInput::new(""),
-                })
-            }
-            Act::Unlock => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::Unlock,
-                    text: TextInput::new(""),
-                })
-            }
-            Act::Lock => self.request_action(ActionReq::Lock),
-            Act::Wire => self.open_wire(),
-            Act::UnsetValue => self.open_unset(),
-            Act::Edit | Act::Override => {
-                if let Some(row) = v.rows.get(v.selected) {
-                    let over = act == Act::Override;
-                    let secret = row.kind == "secret";
-                    v.input = Some(ValueInput {
-                        edit: match (secret, over) {
-                            (true, true) => ValueEdit::SecretOverride(row.name.clone()),
-                            (true, false) => ValueEdit::SecretDefault(row.name.clone()),
-                            (false, true) => ValueEdit::Override(row.name.clone()),
-                            (false, false) => ValueEdit::Default(row.name.clone()),
-                        },
-                        text: TextInput::new(if over || secret {
-                            String::new()
-                        } else {
-                            row.default.clone()
-                        }),
-                    });
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// Read the activity records and take the new commands, off the event loop.
-    fn reload_log(&mut self) {
-        let store = Arc::clone(&self.store);
-        let commands = Arc::clone(&self.commands);
-        self.jobs.spawn(KEY_LOG, move |_| {
-            commands.lock().expect("command log").sync(&store);
-            Payload::Log(crate::agent::read(&store.dirs, 1000, None).map_err(|e| format!("{e:#}")))
-        });
-    }
-
     /// The actors of the activity records, in order of first appearance.
     pub fn log_actors(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if let Some(LogScreen {
             activity: Load::Ready(entries),
             ..
-        }) = &self.log
+        }) = self.layers.find::<LogScreen>()
         {
             for e in entries {
                 if !out.contains(&e.actor) {
@@ -3233,33 +2692,6 @@ impl App {
             }
         }
         out
-    }
-
-    fn log_act(&mut self, act: Act) -> bool {
-        let actors = self.log_actors();
-        let Some(l) = &mut self.log else {
-            return false;
-        };
-        match act {
-            Act::Close => self.log = None,
-            Act::NextTab | Act::PrevTab => l.tab = 1 - l.tab.min(1),
-            Act::Actor if l.tab == 0 => {
-                self.message = Some("the actor filter is on the Activity tab (])".into())
-            }
-            Act::Actor => {
-                let at = l
-                    .actor
-                    .as_ref()
-                    .and_then(|a| actors.iter().position(|x| x == a));
-                l.actor = match at {
-                    None => actors.first().cloned(),
-                    Some(i) => actors.get(i + 1).cloned(),
-                };
-            }
-            _ => return false,
-        }
-        self.main_scroll = u16::MAX;
-        true
     }
 
     /// The HOME-relative path `e`, `o`, `y` and `D` act on: the selected
@@ -3319,63 +2751,6 @@ impl App {
         }
         let rows = targets.into_iter().map(|t| (t.clone(), t)).collect();
         self.open(Picker::new(PickFor::VariantRemove(path), rows));
-    }
-
-    /// `-` in Values: pick the override to remove, or the variable itself
-    /// when no file uses it (the only choice then needs no picker).
-    fn open_unset(&mut self) {
-        let Some(row) = self.values.as_ref().and_then(|v| v.rows.get(v.selected)) else {
-            return;
-        };
-        if row.kind == "secret" {
-            self.message = Some(format!("{} is a secret, not a variable", row.name));
-            return;
-        }
-        let name = row.name.clone();
-        let mut rows: Vec<(String, String)> = row
-            .overrides
-            .iter()
-            .map(|o| (format!("override for {}", o.target), o.target.clone()))
-            .collect();
-        if row.files.is_empty() {
-            rows.push((format!("variable {name} and its overrides"), String::new()));
-        }
-        match rows.len() {
-            0 => {
-                let used = row
-                    .files
-                    .iter()
-                    .map(|f| format!("~/{f}"))
-                    .collect::<Vec<_>>();
-                self.message = Some(format!(
-                    "{name} has no overrides and {} uses it",
-                    used.join(", ")
-                ));
-            }
-            1 if rows[0].1.is_empty() => {
-                self.request_action(ActionReq::Unset { name, target: None })
-            }
-            _ => self.open(Picker::new(PickFor::Unset(name), rows)),
-        }
-    }
-
-    /// `w` in Values: pick the tracked file to wire the variable into.
-    fn open_wire(&mut self) {
-        let Some(row) = self.values.as_ref().and_then(|v| v.rows.get(v.selected)) else {
-            return;
-        };
-        let name = row.name.clone();
-        let rows: Vec<(String, String)> = self
-            .tracked
-            .files
-            .keys()
-            .map(|p| (format!("~/{p}"), p.clone()))
-            .collect();
-        if rows.is_empty() {
-            self.message = Some("no tracked files to wire into".into());
-            return;
-        }
-        self.open(Picker::new(PickFor::Wire(name), rows));
     }
 
     fn pending_act(&mut self, act: Act) -> bool {
@@ -4553,9 +3928,9 @@ mod tests {
                 None
             }
             Scope::Values | Scope::ValueInput => {
-                a.values = Some(ValuesScreen::default());
+                a.open(ValuesScreen::default());
                 if scope == Scope::ValueInput {
-                    a.values.as_mut().unwrap().input = Some(ValueInput {
+                    a.layers.find_mut::<ValuesScreen>().unwrap().input = Some(ValueInput {
                         edit: ValueEdit::New,
                         text: TextInput::new(""),
                     });
@@ -4563,7 +3938,7 @@ mod tests {
                 None
             }
             Scope::Conflict | Scope::ConflictConfirm => {
-                a.conflict = Some(ConflictScreen {
+                a.open(ConflictScreen {
                     stored: false,
                     path: ".zshrc".into(),
                     data: Load::Loading,
@@ -4574,7 +3949,7 @@ mod tests {
                 None
             }
             Scope::Staging | Scope::Unstaging => {
-                a.staging = Some(StagingScreen {
+                a.open(StagingScreen {
                     path: ".zshrc".into(),
                     side: if scope == Scope::Staging {
                         crate::hunks::Side::Stage
@@ -4678,7 +4053,7 @@ mod tests {
                 layer(e)
             }
             Scope::Log => {
-                a.log = Some(LogScreen {
+                a.open(LogScreen {
                     tab: 1,
                     activity: Load::Ready(Vec::new()),
                     actor: None,
@@ -4694,7 +4069,7 @@ mod tests {
                 layer(Picker::new(what, Vec::new()))
             }
             Scope::Settings | Scope::SettingsFilter => {
-                a.settings = Some(SettingsScreen {
+                a.open(SettingsScreen {
                     filtering: scope == Scope::SettingsFilter,
                     ..SettingsScreen::default()
                 });

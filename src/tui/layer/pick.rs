@@ -10,7 +10,7 @@ use ratatui::text::Line;
 
 use super::{Cx, Layer, Look, Step};
 use crate::tui::actions::{Act, Scope};
-use crate::tui::app::{ActionReq, ValueEdit, ValueInput};
+use crate::tui::app::{ActionReq, ValueEdit, ValueInput, ValuesScreen};
 use crate::tui::input::TextInput;
 use crate::tui::list;
 use crate::tui::ui::{dialog_box, pal};
@@ -88,18 +88,20 @@ impl Layer for Picker {
                     },
                     PickFor::Wire(name) if self.literal => {
                         // The stand-in text is typed next, on the Values screen.
-                        return Step::Do(Box::new(move |app| match &mut app.values {
-                            Some(v) => {
-                                v.input = Some(ValueInput {
-                                    edit: ValueEdit::WireLiteral { name, path: value },
-                                    text: TextInput::new(""),
-                                })
+                        return Step::Do(Box::new(move |app| {
+                            match app.layers.find_mut::<ValuesScreen>() {
+                                Some(v) => {
+                                    v.input = Some(ValueInput {
+                                        edit: ValueEdit::WireLiteral { name, path: value },
+                                        text: TextInput::new(""),
+                                    })
+                                }
+                                None => app.request_action(ActionReq::Wire {
+                                    path: value,
+                                    name,
+                                    literal: None,
+                                }),
                             }
-                            None => app.request_action(ActionReq::Wire {
-                                path: value,
-                                name,
-                                literal: None,
-                            }),
                         }));
                     }
                     PickFor::Wire(name) => ActionReq::Wire {
