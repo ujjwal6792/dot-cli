@@ -470,3 +470,23 @@ fn every_masked_ask_draws_bullets_while_typing() {
     tui.press('u');
     masked(&mut tui, "the snapshots unlock");
 }
+
+#[test]
+fn an_agent_is_refused_an_archive_export_and_nothing_is_written() {
+    let (mut t, _) = with_vault();
+    let file = t.root.path().join("agent.archive");
+    t.set("DOTWARDEN_AGENT", "fable");
+    let mut tui = Tui::start(t);
+    tui.press('1');
+    tui.press('B');
+    for _ in 0.."dotwarden.archive".len() {
+        tui.press_key(KeyCode::Backspace);
+    }
+    fill(&mut tui, &[file.to_str().unwrap(), PASS]);
+    assert!(
+        tui.said().contains("is for humans; agents cannot do it"),
+        "{}",
+        tui.said()
+    );
+    assert!(!file.exists());
+}

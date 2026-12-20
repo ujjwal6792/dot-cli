@@ -28,6 +28,7 @@ pub fn export(
     force: bool,
     dry_run: bool,
 ) -> Result<Outcome<Exported>> {
+    crate::vault::require_human(store, "exporting an archive")?;
     let out = crate::archive::export(store, pass, file, force, dry_run)?;
     Ok(ran(out, Touched::NONE))
 }
@@ -44,6 +45,7 @@ pub fn plan_export(store: &Store, pass: &str, file: &Path) -> Result<(Exported, 
 
 /// Restore a computer without a repository from the archive in `file`.
 pub fn import(store: &Store, pass: &str, file: &Path, dry_run: bool) -> Result<Outcome<Imported>> {
+    crate::vault::require_human(store, "importing an archive")?;
     let out = crate::archive::import(store, pass, file, dry_run)?;
     Ok(ran(out, if dry_run { Touched::NONE } else { Touched::ALL }))
 }
