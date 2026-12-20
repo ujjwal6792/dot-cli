@@ -1,0 +1,243 @@
+//! The operations the TUI did not reach before T38 (machine add, rename,
+//! retire and use, values remove, unset secret, upgrade templates), each
+//! driven with real key events and compared with the same CLI command run on
+//! an identical twin, against the real bundled chezmoi and git.
+
+mod common;
+
+use std::fs;
+
+use crossterm::event::KeyCode;
+
+use common::{TestEnv, Tui};
+
+const PASS: &str = "correct horse battery";
+
+fn alpha() -> TestEnv {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    t
+}
+
+fn srv(t: &TestEnv) {
+    t.dw_ok(&[
+        "machine",
+        "add",
+        "srv",
+        "--platform",
+        "linux",
+        "--distribution",
+        "ubuntu",
+        "--family",
+        "debian",
+        "--apply",
+    ]);
+}
+
+fn confirm(tui: &mut Tui) {
+    assert!(
+        tui.app.scope() == dotwarden::tui::actions::Scope::GitConfirm,
+        "{}",
+        tui.screen()
+    );
+    tui.press('y');
+}
+
+#[test]
+fn adding_a_machine_ends_as_machine_add_does() {
+    let (mut tui, cli) = (Tui::start(alpha()), alpha());
+    tui.press('4');
+    assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Machines);
+    tui.press('n');
+    tui.typed("srv linux ubuntu debian");
+    tui.enter();
+    let s = tui.screen();
+    assert!(s.contains("Register srv (linux/ubuntu)?"), "{s}");
+    confirm(&mut tui);
+    srv(&cli);
+    assert_eq!(
+        tui.t.dw_ok(&["machine", "list"]),
+        cli.dw_ok(&["machine", "list"])
+    );
+    assert!(tui.t.dw_ok(&["machine", "list"]).contains("srv"));
+}
+
+#[test]
+fn renaming_a_machine_ends_as_machine_rename_does() {
+    let (t, cli) = (alpha(), alpha());
+    srv(&t);
+    srv(&cli);
+    let mut tui = Tui::start(t);
+    tui.press('4');
+    tui.press('j');
+    tui.press('R');
+    tui.typed("web");
+    tui.enter();
+    confirm(&mut tui);
+    cli.dw_ok(&["machine", "rename", "srv", "web", "--apply"]);
+    assert_eq!(
+        tui.t.dw_ok(&["machine", "list"]),
+        cli.dw_ok(&["machine", "list"])
+    );
+    assert!(tui.t.dw_ok(&["machine", "list"]).contains("web"));
+}
+
+#[test]
+fn retiring_a_machine_ends_as_machine_retire_yes_does() {
+    let (t, cli) = (alpha(), alpha());
+    srv(&t);
+    srv(&cli);
+    let mut tui = Tui::start(t);
+    tui.press('4');
+    tui.press('j');
+    tui.press('d');
+    let s = tui.screen();
+    assert!(s.contains("Retire srv?"), "{s}");
+    confirm(&mut tui);
+    cli.dw_ok(&["machine", "retire", "srv", "--yes"]);
+    assert_eq!(
+        tui.t.dw_ok(&["machine", "list"]),
+        cli.dw_ok(&["machine", "list"])
+    );
+    assert!(tui.t.dw_ok(&["machine", "list"]).contains("(retired)"));
+}
+
+#[test]
+fn retiring_this_machine_is_refused_as_the_cli_refuses() {
+    let mut tui = Tui::start(alpha());
+    tui.press('4');
+    tui.press('d');
+    let said = tui.said();
+    assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::GitConfirm);
+    let cli = tui.t.dw(&["machine", "retire", "alpha", "--yes"]);
+    let err = String::from_utf8_lossy(&cli.stderr).to_string();
+    let first = err
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches("error: ");
+    assert!(
+        said.contains(first) || !first.is_empty() && said.contains("alpha"),
+        "{said} / {err}"
+    );
+    assert!(!tui.t.dw_ok(&["machine", "list"]).contains("(retired)"));
+}
+
+#[test]
+fn using_a_machine_ends_as_machine_use_does() {
+    let det = dotwarden::machine::detect().unwrap();
+    let add = |t: &TestEnv| {
+        let mut args = vec!["machine", "add", "beta", "--platform", &det.platform];
+        args.extend(["--distribution", &det.distribution, "--apply"]);
+        t.dw_ok(&args);
+    };
+    let (t, cli) = (alpha(), alpha());
+    add(&t);
+    add(&cli);
+    let mut tui = Tui::start(t);
+    tui.press('4');
+    tui.press('j');
+    tui.press('u');
+    let s = tui.screen();
+    assert!(s.contains("This computer becomes beta"), "{s}");
+    confirm(&mut tui);
+    cli.dw_ok(&["machine", "use", "beta"]);
+    assert_eq!(
+        tui.t.dw_ok(&["machine", "list"]),
+        cli.dw_ok(&["machine", "list"])
+    );
+    assert!(tui.t.dw_ok(&["machine", "list"]).contains("* beta"));
+}
+
+#[test]
+fn removing_a_value_files_use_asks_first_and_removes_it_with_the_humans_yes() {
+    let set = |t: &TestEnv| {
+        fs::write(t.home.join(".conf"), "font = Menlo\n").unwrap();
+        t.dw_ok(&["track", ".conf", "--apply"]);
+        t.dw_ok(&["values", "set-variable", "FONT", "Menlo", "--apply"]);
+        t.dw_ok(&["values", "wire", ".conf", "FONT", "--apply"]);
+    };
+    let (t, cli) = (alpha(), alpha());
+    set(&t);
+    let mut tui = Tui::start(t);
+    tui.press('V');
+    tui.press('D');
+    let s = tui.screen();
+    assert!(
+        s.contains("~/.conf use it") && s.contains("Remove FONT anyway?"),
+        "{s}"
+    );
+    confirm(&mut tui);
+    assert_eq!(
+        tui.t.dw_ok(&["values", "list"]),
+        cli.dw_ok(&["values", "list"])
+    );
+    assert!(tui.t.dw_ok(&["values", "list"]).contains("No values"));
+}
+
+#[test]
+fn unsetting_a_secret_override_ends_as_values_unset_secret_does() {
+    let make = || {
+        let mut t = TestEnv::new();
+        let rt = t.root.path().canonicalize().unwrap().join("rt");
+        fs::create_dir_all(&rt).unwrap();
+        t.set("XDG_RUNTIME_DIR", rt);
+        t.set("DOTWARDEN_SESSION_BACKEND", "file");
+        t.set("DOTWARDEN_TEST_WORK_FACTOR", "4");
+        t.set("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS);
+        t.set("DOTWARDEN_TEST_SECRET_VALUE", "s3cret-value-1");
+        t.dw_ok(&["init", "--name", "alpha"]);
+        t.dw_ok(&["vault", "init"]);
+        t.dw_ok(&["values", "add-secret", "TOKEN"]);
+        t.dw_ok(&["values", "add-secret", "TOKEN", "--target", "machine:alpha"]);
+        t
+    };
+    let (t, cli) = (make(), make());
+    let mut tui = Tui::start(t);
+    tui.press('V');
+    tui.press('-');
+    let s = tui.screen();
+    assert!(s.contains("machine:alpha"), "{s}");
+    tui.enter();
+    confirm(&mut tui);
+    cli.dw_ok(&[
+        "values",
+        "unset-secret",
+        "TOKEN",
+        "--target",
+        "machine:alpha",
+    ]);
+    let list = |t: &TestEnv| t.dw_ok(&["values", "list"]);
+    assert_eq!(list(&tui.t), list(&cli));
+    assert!(!list(&tui.t).contains("machine:alpha"));
+}
+
+#[test]
+fn u_on_status_upgrades_the_templates_and_says_so_when_they_are_current() {
+    let outdate = |t: &TestEnv| {
+        let toml = t.dirs().repo().join("dotwarden.toml");
+        let text = fs::read_to_string(&toml)
+            .unwrap()
+            .replace("templates = 2\n", "");
+        fs::write(toml, text).unwrap();
+        t.git(&t.dirs().repo(), &["add", "-A"]);
+        t.dw_ok(&["commit", "-m", "old"]);
+    };
+    let (t, cli) = (alpha(), alpha());
+    outdate(&t);
+    outdate(&cli);
+    let mut tui = Tui::start(t);
+    tui.press('1');
+    let s = tui.screen();
+    assert!(s.contains("templates outdated · U upgrade"), "{s}");
+    tui.press('U');
+    confirm(&mut tui);
+    cli.dw_ok(&["upgrade-templates", "--apply"]);
+    let toml = |t: &TestEnv| fs::read_to_string(t.dirs().repo().join("dotwarden.toml")).unwrap();
+    assert_eq!(toml(&tui.t), toml(&cli));
+    assert!(!tui.screen().contains("templates outdated"));
+    tui.press('U');
+    assert!(tui.said().contains("up to date"), "{}", tui.said());
+    assert_ne!(tui.app.scope(), dotwarden::tui::actions::Scope::GitConfirm);
+    let _ = KeyCode::Esc;
+}

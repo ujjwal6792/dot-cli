@@ -13,6 +13,7 @@ pub(super) mod changes_panel;
 mod conflict_screen;
 pub(super) mod files_panel;
 mod filter;
+pub(super) mod flows;
 pub(super) mod git_panel;
 mod log_screen;
 pub(super) mod machines_panel;
@@ -24,6 +25,7 @@ mod values_screen;
 
 pub use conflict_screen::ConflictScreen;
 pub use filter::Filter;
+pub use flows::Planned;
 pub use log_screen::LogScreen;
 pub(crate) use log_screen::log_view;
 pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
@@ -200,6 +202,23 @@ pub enum ActionReq {
     },
     Unlock(Secret),
     Lock,
+    /// Plan one pending item for its confirmation (machines, removing a
+    /// value, upgrading the templates).
+    Plan(Planned),
+    /// `y` on that confirmation: apply the item, as a human agreed to it.
+    ApplyItem(Box<Item>),
+    /// `u` in Machines: check that this computer can be that machine.
+    PlanUse(String),
+    UseMachine(String),
+    /// `-` on a secret: check the override exists, for the confirmation.
+    PlanUnsetSecret {
+        name: String,
+        target: String,
+    },
+    UnsetSecret {
+        name: String,
+        target: String,
+    },
     /// Write this finished text over the conflicting file (HOME-relative) and stage it.
     Resolve(String, Secret),
 }
@@ -651,7 +670,7 @@ impl App {
     pub fn panels(&self) -> Vec<Panel> {
         Panel::ALL
             .into_iter()
-            .filter(|p| *p != Panel::Machines || self.shows_machines())
+            .filter(|p| *p != Panel::Machines || self.shows_machines() || self.focus == *p)
             .collect()
     }
 
@@ -1414,6 +1433,8 @@ impl App {
                 })),
             ),
             Acted::Said(message) => (Said::plain(message), None),
+            Acted::Open(layer) => (Said::opened(), Some(layer)),
+            Acted::Done(lines, touched) => (Said::new(lines, Vec::new(), touched, None), None),
         };
         if said.failed.is_some() {
             return self.say(said);
@@ -1672,6 +1693,7 @@ impl App {
             Scope::CommitFiles => self.commit_files_act(act),
             Scope::CommitDiff => self.commit_diff_act(act),
             Scope::Branches | Scope::Remotes | Scope::Stash => self.git_list_act(act),
+            Scope::Status => self.status_act(act),
             Scope::Machines => self.machines_act(act),
             Scope::Pending => self.pending_act(act),
             _ => false,
@@ -1690,11 +1712,9 @@ impl App {
             }
             Act::NextPanel | Act::Right => self.shift_focus(1),
             Act::PrevPanel | Act::Left => self.shift_focus(-1),
+            Act::Focus(Panel::Machines) if self.registry.is_some() => self.focus = Panel::Machines,
             Act::Focus(p) if self.cycle().contains(&p) => self.focus = p,
             Act::Browse => self.open_browser(),
-            Act::Focus(Panel::Machines) => {
-                self.message = Some("Machines shows once a second machine is registered".into())
-            }
             Act::Focus(_) => self.message = Some("No pending items".into()),
             Act::Review => self.open_review(),
             Act::Values => {
@@ -2619,6 +2639,21 @@ impl ActionReq {
                 Acted::Vault(crate::operation::vault::unlock(store, &pass.0)?)
             }
             ActionReq::Lock => Acted::Vault(crate::operation::vault::lock(store)?),
+            ActionReq::Plan(p) => flows::plan_item(store, p)?,
+            ActionReq::ApplyItem(item) => Acted::Items(crate::operation::items::run(
+                store,
+                vec![*item],
+                crate::operation::items::Mode::Apply,
+                changes::agent(store).is_none(),
+            )?),
+            ActionReq::PlanUse(name) => flows::plan_use(store, &name)?,
+            ActionReq::UseMachine(name) => flows::use_machine(store, &name)?,
+            ActionReq::PlanUnsetSecret { name, target } => {
+                flows::plan_unset_secret(store, name, target)?
+            }
+            ActionReq::UnsetSecret { name, target } => Acted::Vault(
+                crate::operation::vault::unset_secret(store, &name, &target, false)?,
+            ),
             // The human's yes in the review; the results open in a dialog.
             ActionReq::Apply(ids) => Acted::Applied(crate::operation::items::apply_pending(
                 store,
@@ -3012,6 +3047,12 @@ mod tests {
                 ));
                 None
             }
+            Scope::Ask => layer(crate::tui::layer::ask::Ask::new(
+                "Add machine",
+                "New machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",
+                crate::tui::layer::ask::AskFor::AddMachine,
+                crate::tui::input::Mask::None,
+            )),
             Scope::Sync => layer(SyncAsk(plan(false))),
             Scope::SyncLocked => layer(SyncAsk(plan(true))),
             Scope::SyncUnlock => layer(crate::tui::layer::sync::SyncUnlock {

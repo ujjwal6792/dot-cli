@@ -194,6 +194,13 @@ pub enum Act {
     UnsetValue,
     Unlock,
     Lock,
+    RemoveValue,
+    // Machines, Status.
+    AddMachine,
+    RenameMachine,
+    RetireMachine,
+    UseMachine,
+    UpgradeTemplates,
     // Log.
     Actor,
     // Conflict view.
@@ -296,6 +303,7 @@ pub enum Scope {
     ConfirmPush,
     ConfirmRevert,
     GitConfirm,
+    Ask,
     Sync,
     SyncLocked,
     SyncUnlock,
@@ -358,6 +366,7 @@ impl Scope {
                 | Scope::Filter
                 | Scope::Commit
                 | Scope::SyncUnlock
+                | Scope::Ask
                 | Scope::NewBranch
                 | Scope::RemoteName
                 | Scope::RemoteUrl
@@ -366,7 +375,7 @@ impl Scope {
         )
     }
 
-    pub const ALL: [Scope; 63] = [
+    pub const ALL: [Scope; 64] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -402,6 +411,7 @@ impl Scope {
         Scope::ConfirmPush,
         Scope::ConfirmRevert,
         Scope::GitConfirm,
+        Scope::Ask,
         Scope::Sync,
         Scope::SyncLocked,
         Scope::SyncUnlock,
@@ -533,6 +543,7 @@ impl Scope {
             Scope::ConfirmPush => "Push",
             Scope::ConfirmRevert => "Revert",
             Scope::GitConfirm => "Git preview",
+            Scope::Ask => "Ask",
             Scope::Sync | Scope::SyncLocked => "Sync",
             Scope::SyncUnlock => "Sync: unlock the vault",
             Scope::NewBranch => "New branch",
@@ -957,7 +968,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Focus(Panel::Machines),
                         &[ch('4')],
                         "machines",
-                        "Focus Machines (shown from two machines on)",
+                        "Focus Machines (shown from two machines on; 4 shows it with one)",
                         H
                     ),
                     a!(
@@ -1026,7 +1037,28 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
-        Scope::Status => const { &[BROWSE, SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
+        Scope::Status => {
+            const {
+                &[
+                    BROWSE,
+                    SYNC,
+                    FETCH,
+                    PULL,
+                    PUSH,
+                    UNDO,
+                    REVIEW,
+                    a!(
+                        Act::UpgradeTemplates,
+                        &[ch('U')],
+                        "upgrade templates",
+                        "Upgrade the repository templates when they are out of date (y/n)",
+                        F,
+                    ),
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
         Scope::Files => {
             const {
                 &[
@@ -1572,6 +1604,34 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Preview the tracked files the selected machine would receive",
                         F,
                     ),
+                    a!(
+                        Act::AddMachine,
+                        &[ch('n')],
+                        "add machine",
+                        "Register a machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",
+                        F,
+                    ),
+                    a!(
+                        Act::RenameMachine,
+                        &[ch('R')],
+                        "rename machine",
+                        "Rename the selected machine",
+                        F,
+                    ),
+                    a!(
+                        Act::RetireMachine,
+                        &[ch('d')],
+                        "retire machine",
+                        "Retire the selected machine; the entry stays, marked retired (y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::UseMachine,
+                        &[ch('u')],
+                        "use machine",
+                        "Make this computer the selected machine (y/n)",
+                        F,
+                    ),
                     DOWN,
                     UP,
                     LEFT,
@@ -1646,7 +1706,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::UnsetValue,
                         &[ch('-')],
                         "unset",
-                        "Remove one override of the selected variable, or the variable when no file uses it",
+                        "Remove one override of the selected variable or secret, or the variable when no file uses it",
                         F,
                     ),
                     a!(
@@ -1671,6 +1731,13 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     a!(Act::Lock, &[ch('L')], "lock", "Lock the vault", F),
+                    a!(
+                        Act::RemoveValue,
+                        &[ch('D')],
+                        "remove value",
+                        "Remove the selected variable or secret (y/n)",
+                        F,
+                    ),
                     HELP,
                     DOWN,
                     UP,
@@ -2023,6 +2090,21 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F
                     ),
                     CANCEL,
+                ]
+            }
+        }
+        Scope::Ask => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "next",
+                        "Go on with what was typed",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
                 ]
             }
         }

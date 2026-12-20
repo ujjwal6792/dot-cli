@@ -3,6 +3,7 @@
 //! state, its keys and its drawing; what it asks of the app comes back as a
 //! [`Step`].
 
+pub mod ask;
 pub mod assign;
 pub mod commit;
 pub mod confirm;

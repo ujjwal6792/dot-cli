@@ -125,6 +125,10 @@ pub enum Acted {
     Vault(Outcome<operation::vault::Done>),
     /// What a local action (open a file, copy a path) or nothing to do says.
     Said(String),
+    /// A confirmation or the next question, opened over the panels.
+    Open(Box<dyn crate::tui::layer::Layer>),
+    /// What an operation did, line by line, and what it touched.
+    Done(Vec<String>, operation::Touched),
 }
 
 /// A plan made as its confirmation opens: the dialog shows its lines, and y
