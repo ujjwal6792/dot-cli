@@ -260,12 +260,25 @@ pub(crate) fn gated<T>(
     fresh: impl FnOnce() -> Result<Vec<String>>,
     run: impl FnOnce(&Lock) -> Result<(T, Vec<Advice>)>,
 ) -> Result<Outcome<T>> {
-    let asker = Asker::of(store);
     let lock = store.lock()?;
-    recheck(store, &lock, &item, fresh)?;
+    gated_under(store, &lock, item, agreed, touched, fresh, run)
+}
+
+/// [`gated`] under a `lock` the caller holds.
+pub(crate) fn gated_under<T>(
+    store: &Store,
+    lock: &Lock,
+    item: Item,
+    agreed: bool,
+    touched: Touched,
+    fresh: impl FnOnce() -> Result<Vec<String>>,
+    run: impl FnOnce(&Lock) -> Result<(T, Vec<Advice>)>,
+) -> Result<Outcome<T>> {
+    let asker = Asker::of(store);
+    recheck(store, lock, &item, fresh)?;
     let why = match rule(&asker, item.request.kind().human(), agreed) {
         Rule::Pending => None,
-        Rule::Apply => match run(&lock) {
+        Rule::Apply => match run(lock) {
             Ok((done, advice)) => {
                 return Ok(Outcome {
                     what: What::Ran(done),
@@ -279,7 +292,7 @@ pub(crate) fn gated<T>(
             Err(e) => return Err(e),
         },
     };
-    let added = queue(store, &lock, vec![item])?;
+    let added = queue(store, lock, vec![item])?;
     Ok(Outcome {
         advice: approve(&added),
         what: What::Pending { added, why },
@@ -288,6 +301,18 @@ pub(crate) fn gated<T>(
             ..Touched::default()
         },
     })
+}
+
+/// What `items` would do, as a confirmation shows them: each question, then
+/// its lines.
+pub fn shown(store: &Store, items: &[Item]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for i in items {
+        let p = crate::approve::preview(store, i)?;
+        out.push(p.question);
+        out.extend(p.lines);
+    }
+    Ok(out)
 }
 
 /// An item's plan, one line each, as the pending list renders it.

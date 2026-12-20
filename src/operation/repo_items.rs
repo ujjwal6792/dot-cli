@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 
+use crate::lock::Lock;
 use crate::pending::Item;
 use crate::store::Store;
 
@@ -44,6 +45,11 @@ pub fn plan_stash_drop(store: &Store, id: Option<&str>) -> Result<Plan> {
 
 /// Carry out `plan`; `agreed`: a human saw it and said yes.
 pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
+    run_locked(store, &store.lock()?, plan, agreed)
+}
+
+/// [`run`] under a `lock` the caller holds.
+pub fn run_locked(store: &Store, lock: &Lock, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
     match plan {
         Plan::BranchDelete { item, name, force } => {
             let touched = Touched {
@@ -56,7 +62,7 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
                     store, &name, force,
                 )?))
             };
-            super::gated(store, item, agreed, touched, fresh, |_| {
+            super::gated_under(store, lock, item, agreed, touched, fresh, |_| {
                 crate::branches::delete_locked(store, &name, force)?;
                 Ok((Done::Deleted(name.clone()), Vec::new()))
             })
@@ -73,7 +79,7 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
                     Some(&id),
                 )?))
             };
-            super::gated(store, item, agreed, touched, fresh, |_| {
+            super::gated_under(store, lock, item, agreed, touched, fresh, |_| {
                 crate::stashes::drop_locked(store, &id)?;
                 Ok((Done::Dropped(id.clone()), Vec::new()))
             })

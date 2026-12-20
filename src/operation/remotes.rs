@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 
+use crate::lock::Lock;
 use crate::pending::Item;
 use crate::remote::{self, Confirm};
 use crate::store::Store;
@@ -65,9 +66,20 @@ pub fn add(
     agreed: bool,
     confirm: Option<Confirm<'_>>,
 ) -> Result<Outcome<Done>> {
+    add_locked(store, &store.lock()?, plan, agreed, confirm)
+}
+
+/// [`add`] under a `lock` the caller holds.
+pub fn add_locked(
+    store: &Store,
+    lock: &Lock,
+    plan: Plan,
+    agreed: bool,
+    confirm: Option<Confirm<'_>>,
+) -> Result<Outcome<Done>> {
     let Plan { item, name, url } = plan;
     let fresh = || Ok(super::rendered(&plan_add(store, &name, &url)?.item));
-    super::gated(store, item, agreed, TOUCHED, fresh, |lock| {
+    super::gated_under(store, lock, item, agreed, TOUCHED, fresh, |lock| {
         let warning = remote::add_locked(store, &name, &url, confirm)?;
         let removed = remote::forget_added(store, lock, &name, &url);
         let only = remote::names(store).unwrap_or_default().len() == 1;
@@ -84,9 +96,19 @@ pub fn add(
 
 /// Remove the remote of `plan`; `agreed`: a human saw it and said yes.
 pub fn remove(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
+    remove_locked(store, &store.lock()?, plan, agreed)
+}
+
+/// [`remove`] under a `lock` the caller holds.
+pub fn remove_locked(
+    store: &Store,
+    lock: &Lock,
+    plan: Plan,
+    agreed: bool,
+) -> Result<Outcome<Done>> {
     let Plan { item, name, .. } = plan;
     let fresh = || Ok(super::rendered(&plan_remove(store, &name)?.item));
-    super::gated(store, item, agreed, TOUCHED, fresh, |_| {
+    super::gated_under(store, lock, item, agreed, TOUCHED, fresh, |_| {
         remote::remove_locked(store, &name)?;
         Ok((Done::Removed { name: name.clone() }, Vec::new()))
     })

@@ -2289,12 +2289,14 @@ fn draw_dialog(
             )));
             (" Sync: unlock the vault ".to_string(), l)
         }
-        Dialog::ConfirmPush => (
+        Dialog::ConfirmPush(shown) => (
             " Push the branch ".to_string(),
-            vec![
-                Line::from("Push the branch to its remote?"),
-                Line::from("Public remotes are refused."),
-            ],
+            shown
+                .lines
+                .iter()
+                .map(|l| Line::from(l.clone()))
+                .chain([Line::from("Public remotes are refused.")])
+                .collect(),
         ),
         Dialog::Assign(e) => {
             let what = if e.paths.len() == 1 {
@@ -2491,7 +2493,7 @@ fn draw_dialog(
             format!(" Untrack {} entries ", entries.len()),
             untrack_lines(entries),
         ),
-        Dialog::ConfirmDiscard(paths) => (
+        Dialog::ConfirmDiscard(paths, shown) => (
             format!(
                 " Discard {} ",
                 if paths.len() == 1 {
@@ -2510,7 +2512,10 @@ fn draw_dialog(
                     }
                 )),
                 Line::from("A snapshot is taken first."),
-            ],
+            ]
+            .into_iter()
+            .chain(shown.lines.iter().map(|l| Line::from(l.clone())))
+            .collect(),
         ),
     };
     let w = area.width.saturating_sub(4).min(90);

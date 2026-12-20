@@ -148,6 +148,24 @@ pub fn run(store: &Store, step: &Step, guard: &str) -> Result<Outcome<Ran>> {
     })
 }
 
+/// Run `run` under the lock if the repository and HOME are as the preview
+/// with `guard` showed them; otherwise nothing runs and it is stale.
+pub fn previewed<T>(
+    store: &Store,
+    guard: &str,
+    run: impl FnOnce(&Lock) -> Result<Outcome<T>>,
+) -> Result<Outcome<T>> {
+    let lock = store.lock()?;
+    if crate::git_state::preview_guard(store)? != guard {
+        return Err(crate::error::DwError::new(
+            crate::error::Kind::Stale,
+            "state changed since preview; review again",
+        )
+        .into());
+    }
+    run(&lock)
+}
+
 impl Outcome<Ran> {
     pub fn exit_kind(&self) -> Option<crate::error::Kind> {
         match &self.what {

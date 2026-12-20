@@ -11,7 +11,7 @@ use crate::store::Store;
 use super::{Asker, Outcome, Touched, What};
 
 /// What pushing to the chosen remotes would do.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Plan {
     /// Every remote already has the branch.
     UpToDate {
@@ -62,6 +62,37 @@ pub fn plan(store: &Store, remotes: &[String]) -> Result<Plan> {
 
 /// Carry out `plan`; `agreed`: a human saw it and said yes.
 pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
+    run_locked(store, &store.lock()?, plan, agreed)
+}
+
+/// Carry out `plan` a human confirmed after seeing `shown`, its
+/// [`super::shown`] lines. If the push would now send other commits, nothing
+/// is pushed and it is stale, with the plan as things are now.
+pub fn run_shown(store: &Store, plan: Plan, shown: &[String]) -> Result<Outcome<Done>> {
+    let lock = store.lock()?;
+    if let Plan::Push { remotes, .. } = &plan {
+        let now = match self::plan(store, remotes)? {
+            Plan::UpToDate { remotes, branch } => vec![format!(
+                "nothing to push: {} already has {branch}",
+                remotes.join(", ")
+            )],
+            Plan::Push { item, .. } => super::shown(store, std::slice::from_ref(&*item))?,
+        };
+        if now != shown {
+            let mut message =
+                "the push changed since it was shown; nothing was pushed; the plan is now:"
+                    .to_string();
+            for l in now {
+                message.push_str("\n  ");
+                message.push_str(&l);
+            }
+            return Err(crate::error::DwError::new(crate::error::Kind::Stale, message).into());
+        }
+    }
+    run_locked(store, &lock, plan, true)
+}
+
+fn run_locked(store: &Store, lock: &Lock, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
     let asker = Asker::of(store);
     let (remotes, item) = match plan {
         Plan::UpToDate { remotes, branch } => {
@@ -70,10 +101,7 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
             let satisfied = if asker.is_agent() {
                 Vec::new()
             } else {
-                match store.lock() {
-                    Ok(lock) => satisfied(store, &lock, &branch, &remotes),
-                    Err(e) => vec![format!("could not remove satisfied pending pushes: {e:#}")],
-                }
+                satisfied(store, lock, &branch, &remotes)
             };
             let touched = Touched {
                 pending: !satisfied.is_empty(),
@@ -109,7 +137,7 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
             Plan::Push { item, .. } => crate::approve::preview(store, &item)?.lines,
         })
     };
-    super::gated(store, item, agreed, touched, fresh, |lock| {
+    super::gated_under(store, lock, item, agreed, touched, fresh, |lock| {
         let pushed = remote::push(store, &remotes)?;
         let satisfied = satisfied(store, lock, &pushed[0].branch, &remotes_of(&pushed));
         Ok((Done::Pushed { pushed, satisfied }, Vec::new()))

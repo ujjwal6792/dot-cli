@@ -116,11 +116,23 @@ pub enum Acted {
     Amend(String),
     Undo(Outcome<operation::undo::Done>),
     Push(Outcome<operation::push::Done>),
+    /// The push to confirm.
+    PushPlan(Box<Shown<operation::push::Plan>>),
+    /// The discard of these paths to confirm.
+    DiscardPlan(Vec<String>, Box<Shown<Vec<crate::pending::Item>>>),
     Apply(Outcome<crate::changes::Applied>),
     Resolve(Outcome<crate::conflicts::Resolved>),
     Vault(Outcome<operation::vault::Done>),
     /// What a local action (open a file, copy a path) or nothing to do says.
     Said(String),
+}
+
+/// A plan made as its confirmation opens: the dialog shows its lines, and y
+/// runs that plan, rechecked under the lock.
+#[derive(Debug, Clone)]
+pub struct Shown<P> {
+    pub plan: P,
+    pub lines: Vec<String>,
 }
 
 /// Paths toggled: what was added or dropped, what was refused and why, and

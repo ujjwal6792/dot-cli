@@ -19,7 +19,7 @@ use super::files::{self, FilesState};
 use super::jobs::{
     Acted, Done, Failure, Jobs, KEY_ACTION, KEY_CONFLICT, KEY_DIFF, KEY_FETCH, KEY_HIDE,
     KEY_LISTING, KEY_LOG, KEY_MACHINE, KEY_PENDING, KEY_PREVIEW, KEY_REGISTRY, KEY_STAGING,
-    KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, ShownHunk, ValuesView,
+    KEY_STATUS, KEY_TRACKED, KEY_VALUES, Payload, RegistryView, Shown, ShownHunk, ValuesView,
 };
 use crate::assign::{self, Side, TargetRow, Tri};
 use crate::changes::{self, Change, CommitOpts, Place, State};
@@ -114,7 +114,10 @@ pub enum ActionReq {
     },
     /// Read the last commit message to open the amend box with.
     LoadAmend,
-    Discard(Vec<String>),
+    /// `d`: plan the discard of these paths for its confirmation.
+    PlanDiscard(Vec<String>),
+    /// `y` on the discard's confirmation: run the plan it showed.
+    Discard(Box<Vec<Item>>),
     /// Write incoming files to HOME: these paths, or all when `None`.
     ApplyIncoming(Option<Vec<String>>),
     Fetch,
@@ -128,7 +131,11 @@ pub enum ActionReq {
     ContinuePull,
     AbortPull,
     Revert(String),
-    Push,
+    /// `P`: plan the push for its confirmation.
+    PlanPush,
+    /// `y` on the push's confirmation: run the plan it showed, if it still
+    /// shows the same.
+    Push(Box<Shown<crate::operation::push::Plan>>),
     /// `S`: pull (fast-forward), then plan the rest of the sync for the dialog.
     SyncPlan,
     /// `y` in the sync dialog: apply, stage, commit and push as planned.
@@ -607,8 +614,8 @@ pub enum Dialog {
     Result(Vec<ItemResult>),
     /// The commit message box: Enter commits, Ctrl+J / Alt+Enter add a line.
     Commit(CommitBox),
-    /// `d` in Changes: y/n before overwriting these HOME paths.
-    ConfirmDiscard(Vec<String>),
+    /// `d` in Changes: y/n before overwriting these HOME paths, with the plan.
+    ConfirmDiscard(Vec<String>, Box<Shown<Vec<Item>>>),
     /// `a` in Files when every entry is tracked: y/n before untracking them.
     ConfirmUntrack(Vec<BulkEntry>),
     /// Enter / Space / `a` on the Incoming tab: y/n before writing to HOME,
@@ -619,8 +626,8 @@ pub enum Dialog {
         files: Vec<String>,
         replaced: Vec<String>,
     },
-    /// `P`: y/n before pushing.
-    ConfirmPush,
+    /// `P`: y/n before pushing, with the plan.
+    ConfirmPush(Box<Shown<crate::operation::push::Plan>>),
     /// `S`: the sync plan (spec §6a); y runs it.
     Sync(Box<crate::sync::Plan>),
     /// `u` in the sync dialog: the vault passphrase (masked).
@@ -674,10 +681,10 @@ impl Dialog {
             Dialog::Review(_) => Scope::Review,
             Dialog::Result(_) => Scope::Result,
             Dialog::Commit(_) => Scope::Commit,
-            Dialog::ConfirmDiscard(_) => Scope::ConfirmDiscard,
+            Dialog::ConfirmDiscard(..) => Scope::ConfirmDiscard,
             Dialog::ConfirmUntrack(_) => Scope::ConfirmUntrack,
             Dialog::ConfirmApply { .. } => Scope::ConfirmApply,
-            Dialog::ConfirmPush => Scope::ConfirmPush,
+            Dialog::ConfirmPush(_) => Scope::ConfirmPush,
             Dialog::Sync(plan) if !plan.vault_locked.is_empty() => Scope::SyncLocked,
             Dialog::Sync(_) => Scope::Sync,
             Dialog::SyncUnlock { .. } => Scope::SyncUnlock,
@@ -1728,6 +1735,10 @@ impl App {
                 let kind = o.exit_kind();
                 (Said::of(apply::lines(a), o, kind), None)
             }
+            Acted::PushPlan(shown) => (Said::opened(), Some(Dialog::ConfirmPush(shown))),
+            Acted::DiscardPlan(paths, shown) => {
+                (Said::opened(), Some(Dialog::ConfirmDiscard(paths, shown)))
+            }
             Acted::Amend(text) => (
                 Said::plain(String::new()),
                 Some(Dialog::Commit(CommitBox { text, amend: true })),
@@ -1939,12 +1950,12 @@ impl App {
                 }
                 self.dialog = Some(Dialog::Commit(b));
             }
-            Dialog::ConfirmDiscard(paths) => match act {
-                Act::Yes => self.request_action(ActionReq::Discard(paths)),
+            Dialog::ConfirmDiscard(paths, shown) => match act {
+                Act::Yes => self.request_action(ActionReq::Discard(Box::new(shown.plan))),
                 Act::Cancel => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::ConfirmDiscard(paths))
+                    self.dialog = Some(Dialog::ConfirmDiscard(paths, shown))
                 }
             },
             Dialog::ConfirmUntrack(entries) => match act {
@@ -1999,12 +2010,12 @@ impl App {
                     self.dialog = Some(Dialog::SyncUnlock { plan, text })
                 }
             },
-            Dialog::ConfirmPush => match act {
-                Act::Yes => self.request_action(ActionReq::Push),
+            Dialog::ConfirmPush(shown) => match act {
+                Act::Yes => self.request_action(ActionReq::Push(shown)),
                 Act::Cancel => {}
                 _ => {
                     handled = false;
-                    self.dialog = Some(Dialog::ConfirmPush)
+                    self.dialog = Some(Dialog::ConfirmPush(shown))
                 }
             },
             Dialog::GitCreate(mut name) => match act {
@@ -2731,7 +2742,7 @@ impl App {
             },
             Act::Discard => match selected {
                 Some(c) if c.state == State::Local => {
-                    self.dialog = Some(Dialog::ConfirmDiscard(vec![c.path]))
+                    self.request_action(ActionReq::PlanDiscard(vec![c.path]))
                 }
                 Some(c) if c.state == State::New => {
                     self.message = Some("a new file has no committed version to restore".into())
@@ -2943,7 +2954,7 @@ impl App {
             Act::Fetch => self.request_action(ActionReq::Fetch),
             Act::Undo => self.request_action(ActionReq::Undo),
             Act::Pull => self.request_action(ActionReq::Pull),
-            Act::Push => self.dialog = Some(Dialog::ConfirmPush),
+            Act::Push => self.request_action(ActionReq::PlanPush),
             Act::Sync => self.request_action(ActionReq::SyncPlan),
             Act::Refresh => {
                 self.refresh_tracking();
@@ -4266,6 +4277,16 @@ impl Said {
         Said::new(lines, o.advice, o.touched, kind)
     }
 
+    /// A confirmation opens with the plan; nothing changed.
+    fn opened() -> Said {
+        Said::new(
+            vec![String::new()],
+            Vec::new(),
+            crate::operation::Touched::NONE,
+            None,
+        )
+    }
+
     /// A message of the TUI's own; everything is read again.
     fn plain(message: String) -> Said {
         Said::new(
@@ -4338,13 +4359,7 @@ impl ActionReq {
                         store, &step, &guard,
                     )?));
                 }
-                if crate::git_state::preview_guard(store)? != guard {
-                    return Err(crate::error::DwError::new(
-                        crate::error::Kind::Stale,
-                        "state changed since preview; review again",
-                    )
-                    .into());
-                }
+                use crate::operation::git::previewed;
                 match &op {
                     GitOp::Create(_)
                     | GitOp::Switch(_)
@@ -4356,12 +4371,16 @@ impl ActionReq {
                     GitOp::RemoteAdd(name, url) => {
                         use crate::operation::remotes;
                         let plan = remotes::plan_add(store, name, url)?;
-                        Acted::Remotes(remotes::add(store, plan, true, Some(&|_| Ok(true)))?)
+                        Acted::Remotes(previewed(store, &guard, |lock| {
+                            remotes::add_locked(store, lock, plan, true, Some(&|_| Ok(true)))
+                        })?)
                     }
                     GitOp::RemoteRemove(name) => {
                         use crate::operation::remotes;
                         let plan = remotes::plan_remove(store, name)?;
-                        Acted::Remotes(remotes::remove(store, plan, true)?)
+                        Acted::Remotes(previewed(store, &guard, |lock| {
+                            remotes::remove_locked(store, lock, plan, true)
+                        })?)
                     }
                     GitOp::Delete(..) | GitOp::StashDrop(_) => {
                         use crate::operation::repo_items;
@@ -4370,7 +4389,9 @@ impl ActionReq {
                             GitOp::StashDrop(id) => repo_items::plan_stash_drop(store, Some(id))?,
                             _ => unreachable!(),
                         };
-                        Acted::RepoItems(repo_items::run(store, plan, true)?)
+                        Acted::RepoItems(previewed(store, &guard, |lock| {
+                            repo_items::run_locked(store, lock, plan, true)
+                        })?)
                     }
                 }
             }
@@ -4562,14 +4583,18 @@ impl ActionReq {
                 Acted::Index(crate::operation::index::commit(store, &opts)?)
             }
             ActionReq::LoadAmend => Acted::Amend(crate::operation::index::amend_message(store)?),
-            ActionReq::Discard(paths) => {
-                use crate::operation::discard;
+            ActionReq::PlanDiscard(paths) => {
                 let plan = paths
                     .iter()
-                    .map(|p| discard::plan(store, p))
+                    .map(|p| crate::operation::discard::plan(store, p))
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                // The y in the discard dialog is the human's yes.
-                Acted::Discarded(discard::run(store, plan, true)?)
+                let lines = crate::operation::shown(store, &plan)?;
+                Acted::DiscardPlan(paths, Box::new(Shown { plan, lines }))
+            }
+            // The y in the discard dialog is the human's yes to the plan it
+            // showed.
+            ActionReq::Discard(plan) => {
+                Acted::Discarded(crate::operation::discard::run(store, *plan, true)?)
             }
             ActionReq::ApplyIncoming(sel) => {
                 Acted::Apply(crate::operation::apply::run(store, sel.as_deref())?)
@@ -4587,11 +4612,28 @@ impl ActionReq {
                 None,
                 crate::remote::PullMode::Rebase,
             )?),
-            ActionReq::Push => {
+            ActionReq::PlanPush => {
                 use crate::operation::push;
-                let plan = push::plan(store, &[crate::remote::default_remote(store)?])?;
-                // The y in the push dialog is the human's yes.
-                Acted::Push(push::run(store, plan, true)?)
+                match push::plan(store, &[crate::remote::default_remote(store)?])? {
+                    // Nothing to confirm: it says so, and settles pending
+                    // pushes already satisfied.
+                    plan @ push::Plan::UpToDate { .. } => {
+                        Acted::Push(push::run(store, plan, true)?)
+                    }
+                    plan @ push::Plan::Push { .. } => {
+                        let push::Plan::Push { item, .. } = &plan else {
+                            unreachable!()
+                        };
+                        let lines = crate::operation::shown(store, std::slice::from_ref(&**item))?;
+                        Acted::PushPlan(Box::new(Shown { plan, lines }))
+                    }
+                }
+            }
+            // The y in the push dialog is the human's yes to the plan it
+            // showed.
+            ActionReq::Push(shown) => {
+                let Shown { plan, lines } = *shown;
+                Acted::Push(crate::operation::push::run_shown(store, plan, &lines)?)
             }
             // The plan is shown to whoever asks; y is the human's yes.
             ActionReq::SyncPlan => Acted::SyncPlan(crate::operation::sync::plan(
@@ -5087,7 +5129,13 @@ mod tests {
                 text: String::new(),
                 amend: false,
             })),
-            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(vec![".zshrc".into()])),
+            Scope::ConfirmDiscard => Some(Dialog::ConfirmDiscard(
+                vec![".zshrc".into()],
+                Box::new(Shown {
+                    plan: Vec::new(),
+                    lines: Vec::new(),
+                }),
+            )),
             Scope::ConfirmUntrack => Some(Dialog::ConfirmUntrack(vec![BulkEntry {
                 path: "/home/.zshrc".into(),
                 rel: ".zshrc".into(),
@@ -5098,7 +5146,13 @@ mod tests {
                 files: Vec::new(),
                 replaced: Vec::new(),
             }),
-            Scope::ConfirmPush => Some(Dialog::ConfirmPush),
+            Scope::ConfirmPush => Some(Dialog::ConfirmPush(Box::new(Shown {
+                plan: crate::operation::push::Plan::UpToDate {
+                    remotes: vec!["origin".into()],
+                    branch: "main".into(),
+                },
+                lines: Vec::new(),
+            }))),
             Scope::ConfirmRevert => Some(Dialog::ConfirmRevert("abc123".into())),
             Scope::GitConfirm => Some(Dialog::GitConfirm {
                 op: GitOp::StashPush,

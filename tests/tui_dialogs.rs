@@ -98,6 +98,11 @@ fn world() -> TestEnv {
     let remote = bare(&t);
     t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
     t.dw_ok(&["push", "--yes"]);
+    // One commit to push, so P opens its confirmation.
+    t.git(
+        &t.dirs().repo(),
+        &["commit", "--allow-empty", "-q", "-m", "ahead"],
+    );
     fs::write(t.home.join(".a"), "a edited\n").unwrap();
     fs::write(t.home.join(".c"), "c\n").unwrap();
     t.dw_ok(&["track", ".c"]);

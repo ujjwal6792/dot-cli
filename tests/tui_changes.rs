@@ -378,7 +378,7 @@ fn c_opens_a_box_that_commits_a_multi_line_message_and_a_amends_it() {
 fn d_asks_before_discarding_and_a_snapshot_keeps_the_edit() {
     let mut tui = open(edited());
     tui.press('d');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmDiscard(_))));
+    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmDiscard(..))));
     assert!(tui.screen().contains("Overwrite ~/.a"));
     tui.press('n');
     assert_eq!(fs::read_to_string(tui.t.home.join(".a")).unwrap(), "two\n");
@@ -522,6 +522,42 @@ fn changes_says_what_waits_to_be_pushed() {
 }
 
 #[test]
+fn a_push_confirmed_after_a_new_commit_is_refused_as_stale() {
+    let t = edited();
+    t.dw_ok(&["discard", ".a", "--yes"]);
+    let remote = t.root.path().join("r.git");
+    t.git(
+        &t.home,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
+    let mut tui = open(t);
+    tui.press('P');
+    let screen = tui.screen();
+    assert!(
+        screen.contains("Push 3 commits of main to origin?") && screen.contains(" base"),
+        "the plan is shown:\n{screen}"
+    );
+    fs::write(tui.t.home.join(".c"), "c\n").unwrap();
+    tui.t.dw_ok(&["track", ".c", "--apply"]);
+    tui.t.dw_ok(&["commit", "-m", "after the plan"]);
+    tui.press('y');
+    assert!(tui.t.git(&remote, &["branch", "--list"]).is_empty());
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("the plan is now:"), "{flat}");
+}
+
+#[test]
 fn p_f_and_push_work_from_the_keyboard_and_push_asks_first() {
     let t = edited();
     t.dw_ok(&["discard", ".a", "--yes"]);
@@ -539,7 +575,7 @@ fn p_f_and_push_work_from_the_keyboard_and_push_asks_first() {
     t.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
     let mut tui = open(t);
     tui.press('P');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmPush)));
+    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmPush(_))));
     tui.press('n');
     assert!(tui.t.git(&remote, &["branch", "--list"]).is_empty());
     tui.press('P');
