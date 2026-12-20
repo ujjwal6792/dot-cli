@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::{ActionReq, App, PickFor, Picker, Secret};
 use crate::tui::actions::{Act, Scope};
-use crate::tui::input::TextInput;
+use crate::tui::input::{Mask, TextInput};
 use crate::tui::jobs::{KEY_VALUES, Payload, ValuesView};
 use crate::tui::layer::{Driver, Kind, Layer};
 use crate::tui::ui::pal;
@@ -39,16 +39,12 @@ pub enum ValueEdit {
 }
 
 impl ValueEdit {
-    /// What the input box shows for `text`: secret parts as bullets.
-    pub fn shown(&self, text: &str) -> String {
-        let dots = |s: &str| "•".repeat(s.chars().count());
+    /// Which part of the typed text is secret.
+    pub fn mask(&self) -> Mask {
         match self {
-            ValueEdit::SecretDefault(_) | ValueEdit::Unlock => dots(text),
-            ValueEdit::SecretOverride(_) | ValueEdit::NewSecret => match text.split_once(' ') {
-                Some((a, b)) => format!("{a} {}", dots(b)),
-                None => text.to_string(),
-            },
-            _ => text.to_string(),
+            ValueEdit::SecretDefault(_) | ValueEdit::Unlock => Mask::All,
+            ValueEdit::SecretOverride(_) | ValueEdit::NewSecret => Mask::AfterSpace,
+            _ => Mask::None,
         }
     }
 }
@@ -57,6 +53,14 @@ impl ValueEdit {
 pub struct ValueInput {
     pub edit: ValueEdit,
     pub text: TextInput,
+}
+
+impl ValueInput {
+    /// `edit` with `text` in the box, masked as the edit says.
+    pub fn new(edit: ValueEdit, text: TextInput) -> Self {
+        let text = text.masked(edit.mask());
+        ValueInput { edit, text }
+    }
 }
 
 /// The Values screen (`V`).
@@ -227,24 +231,11 @@ impl App {
                     _ => None,
                 };
             }
-            Act::NewVariable => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::New,
-                    text: TextInput::new(""),
-                })
-            }
+            Act::NewVariable => v.input = Some(ValueInput::new(ValueEdit::New, TextInput::new(""))),
             Act::NewSecret => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::NewSecret,
-                    text: TextInput::new(""),
-                })
+                v.input = Some(ValueInput::new(ValueEdit::NewSecret, TextInput::new("")))
             }
-            Act::Unlock => {
-                v.input = Some(ValueInput {
-                    edit: ValueEdit::Unlock,
-                    text: TextInput::new(""),
-                })
-            }
+            Act::Unlock => v.input = Some(ValueInput::new(ValueEdit::Unlock, TextInput::new(""))),
             Act::Lock => self.request_action(ActionReq::Lock),
             Act::Wire => self.open_wire(),
             Act::UnsetValue => self.open_unset(),
@@ -252,19 +243,19 @@ impl App {
                 if let Some(row) = v.rows.get(v.selected) {
                     let over = act == Act::Override;
                     let secret = row.kind == "secret";
-                    v.input = Some(ValueInput {
-                        edit: match (secret, over) {
+                    v.input = Some(ValueInput::new(
+                        match (secret, over) {
                             (true, true) => ValueEdit::SecretOverride(row.name.clone()),
                             (true, false) => ValueEdit::SecretDefault(row.name.clone()),
                             (false, true) => ValueEdit::Override(row.name.clone()),
                             (false, false) => ValueEdit::Default(row.name.clone()),
                         },
-                        text: TextInput::new(if over || secret {
+                        TextInput::new(if over || secret {
                             String::new()
                         } else {
                             row.default.clone()
                         }),
-                    });
+                    ));
                 }
             }
             _ => return false,
@@ -417,7 +408,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(
             Paragraph::new(vec![
                 Line::from(i.text.fit(
-                    &i.edit.shown(&i.text),
+                    &i.text.drawn('•'),
                     usize::from(input.width.saturating_sub(2)),
                 )),
                 Line::styled(

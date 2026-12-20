@@ -76,3 +76,36 @@ fn the_values_screen_lists_variables_and_edits_them() {
         "Esc returns to the main screen"
     );
 }
+
+#[test]
+fn a_new_secrets_value_stays_masked_whatever_edits_the_name() {
+    use crossterm::event::KeyModifiers;
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "alpha"]);
+    let mut tui = Tui::start(t);
+    tui.press('V');
+    tui.press('s');
+    tui.typed("work hunter2");
+    let (ctrl, alt, none) = (KeyModifiers::CONTROL, KeyModifiers::ALT, KeyModifiers::NONE);
+    let walk = [
+        (KeyCode::Char('b'), alt),
+        (KeyCode::Char('u'), ctrl),
+        (KeyCode::Char('w'), ctrl),
+        (KeyCode::Backspace, none),
+        (KeyCode::Home, none),
+        (KeyCode::Delete, none),
+        (KeyCode::Delete, none),
+        (KeyCode::Delete, none),
+        (KeyCode::Delete, none),
+        (KeyCode::Delete, none),
+        (KeyCode::End, none),
+        (KeyCode::Char('b'), alt),
+        (KeyCode::Char('w'), ctrl),
+    ];
+    for (code, m) in walk {
+        tui.send(code, m);
+        let s = tui.screen();
+        assert!(!s.contains("hunter2"), "after {m:?} {code:?}:\n{s}");
+        assert!(s.contains("•••••••"), "after {m:?} {code:?}:\n{s}");
+    }
+}

@@ -31,6 +31,17 @@ pub struct TextInput {
     /// The cursor, as a byte offset on a character boundary.
     at: usize,
     kind: Kind,
+    mask: Mask,
+}
+
+/// Which part of the text is drawn as bullets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mask {
+    #[default]
+    None,
+    All,
+    /// "NAME VALUE": the value after the first space.
+    AfterSpace,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,7 +86,39 @@ impl TextInput {
 
     fn of(text: String, kind: Kind) -> Self {
         let at = text.len();
-        TextInput { text, at, kind }
+        TextInput {
+            text,
+            at,
+            kind,
+            mask: Mask::None,
+        }
+    }
+
+    /// The same input, drawn with `mask`.
+    pub fn masked(mut self, mask: Mask) -> Self {
+        self.mask = mask;
+        self
+    }
+
+    /// Where the masked part starts, if any of the text is masked.
+    fn mask_start(&self) -> Option<usize> {
+        match self.mask {
+            Mask::None => None,
+            Mask::All => Some(0),
+            Mask::AfterSpace => self.text.find(' ').map(|i| i + 1),
+        }
+    }
+
+    /// The text as drawn: the masked part one bullet per character.
+    pub fn drawn(&self, bullet: char) -> String {
+        match self.mask_start() {
+            None => self.text.clone(),
+            Some(m) => {
+                let mut out = self.text[..m].to_string();
+                out.extend(self.text[m..].chars().map(|_| bullet));
+                out
+            }
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -132,11 +175,7 @@ impl TextInput {
     /// Backspace: the character before the cursor.
     pub fn delete_back(&mut self) -> Edited {
         match self.text[..self.at].chars().next_back() {
-            Some(c) => {
-                self.at -= c.len_utf8();
-                self.text.remove(self.at);
-                Edited::Text
-            }
+            Some(c) => self.cut(self.at - c.len_utf8(), self.at),
             None => Edited::Nothing,
         }
     }
@@ -159,11 +198,10 @@ impl TextInput {
             _ if ctrl || alt => return Edited::Nothing,
             KeyCode::Char(c) => return self.insert(c),
             KeyCode::Delete => {
-                if self.at == self.text.len() {
-                    return Edited::Nothing;
-                }
-                self.text.remove(self.at);
-                return Edited::Text;
+                return match self.text[self.at..].chars().next() {
+                    Some(c) => self.cut(self.at, self.at + c.len_utf8()),
+                    None => Edited::Nothing,
+                };
             }
             KeyCode::Left => {
                 if let Some(c) = self.text[..self.at].chars().next_back() {
@@ -186,9 +224,17 @@ impl TextInput {
         }
     }
 
-    /// Remove `from..to`, leaving the cursor at `from`.
+    /// Remove `from..to`, leaving the cursor at `from`. A cut that takes the
+    /// space before a masked value would show the value: it is refused.
     fn cut(&mut self, from: usize, to: usize) -> Edited {
         if from == to {
+            return Edited::Nothing;
+        }
+        if self.mask == Mask::AfterSpace
+            && let Some(m) = self.mask_start()
+            && (from..to).contains(&(m - 1))
+            && m < self.text.len()
+        {
             return Edited::Nothing;
         }
         self.text.replace_range(from..to, "");
@@ -207,8 +253,13 @@ impl TextInput {
                 .unwrap_or(self.text.len() - self.at)
     }
 
-    /// The start of the word before the cursor, spaces before it skipped.
+    /// The start of the word before the cursor, spaces before it skipped. A
+    /// masked part is one word, so its word breaks stay hidden.
     fn word_start(&self) -> usize {
+        match self.mask_start() {
+            Some(m) if self.at > m => return m,
+            _ => {}
+        }
         let before = self.text[..self.at].trim_end_matches(|c: char| !c.is_alphanumeric());
         before
             .char_indices()
@@ -217,8 +268,17 @@ impl TextInput {
             .map_or(0, |(i, c)| i + c.len_utf8())
     }
 
-    /// The end of the word after the cursor, spaces before it skipped.
+    /// The end of the word after the cursor, spaces before it skipped; a
+    /// masked part is one word.
     fn word_end(&self) -> usize {
+        let end = self.plain_word_end();
+        match self.mask_start() {
+            Some(m) if end > m => self.text.len(),
+            _ => end,
+        }
+    }
+
+    fn plain_word_end(&self) -> usize {
         let after = &self.text[self.at..];
         let skipped = after.len()
             - after

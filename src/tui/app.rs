@@ -2873,10 +2873,8 @@ mod tests {
             Scope::Values | Scope::ValueInput => {
                 a.open(ValuesScreen::default());
                 if scope == Scope::ValueInput {
-                    a.layers.find_mut::<ValuesScreen>().unwrap().input = Some(ValueInput {
-                        edit: ValueEdit::New,
-                        text: TextInput::new(""),
-                    });
+                    a.layers.find_mut::<ValuesScreen>().unwrap().input =
+                        Some(ValueInput::new(ValueEdit::New, TextInput::new("")));
                 }
                 None
             }

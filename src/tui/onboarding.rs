@@ -17,7 +17,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::actions::{self, Act, Scope};
 use super::app::{App, Panel};
-use super::input::TextInput;
+use super::input::{Mask, TextInput};
 use super::jobs::{Jobs, KEY_ONBOARD, Payload};
 use super::layer::{Driver, Kind, Layer};
 use super::ui::pal;
@@ -223,7 +223,11 @@ fn capped(mut lines: Vec<String>, cap: usize) -> Vec<String> {
 fn input(field: Field, text: impl Into<String>) -> Screen {
     Screen::Input(Input {
         field,
-        text: TextInput::new(text),
+        text: TextInput::new(text).masked(if field.masked() {
+            Mask::All
+        } else {
+            Mask::None
+        }),
     })
 }
 
@@ -991,7 +995,7 @@ impl Onboarding {
                 }
                 out.push(("".into(), plain));
                 let shown = if i.field.masked() {
-                    i.text.with_cursor(&"*".repeat(i.text.chars().count()))
+                    i.text.with_cursor(&i.text.drawn('*'))
                 } else {
                     i.text.shown()
                 };

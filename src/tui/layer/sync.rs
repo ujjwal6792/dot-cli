@@ -11,7 +11,7 @@ use super::{Cx, Layer, Look, Step};
 use crate::sync::Plan;
 use crate::tui::actions::{Act, Scope};
 use crate::tui::app::{ActionReq, Secret};
-use crate::tui::input::TextInput;
+use crate::tui::input::{Mask, TextInput};
 use crate::tui::ui::dialog_box;
 
 #[derive(Debug)]
@@ -31,7 +31,7 @@ impl Layer for SyncAsk {
             Act::Yes => Step::Run(ActionReq::Sync(self.0.clone())),
             Act::Unlock if !self.0.vault_locked.is_empty() => Step::Open(Box::new(SyncUnlock {
                 plan: self.0.clone(),
-                text: TextInput::new(""),
+                text: TextInput::new("").masked(Mask::All),
             })),
             Act::Cancel => Step::Close,
             _ => Step::Pass,
@@ -100,7 +100,7 @@ impl Layer for SyncUnlock {
                 .collect();
             l.push(Line::from(format!(
                 "Vault passphrase: {}",
-                text.with_cursor(&"•".repeat(text.chars().count()))
+                text.with_cursor(&text.drawn('•'))
             )));
             (" Sync: unlock the vault ".to_string(), l)
         };

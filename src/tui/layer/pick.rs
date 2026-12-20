@@ -91,10 +91,10 @@ impl Layer for Picker {
                         return Step::Do(Box::new(move |app| {
                             match app.layers.find_mut::<ValuesScreen>() {
                                 Some(v) => {
-                                    v.input = Some(ValueInput {
-                                        edit: ValueEdit::WireLiteral { name, path: value },
-                                        text: TextInput::new(""),
-                                    })
+                                    v.input = Some(ValueInput::new(
+                                        ValueEdit::WireLiteral { name, path: value },
+                                        TextInput::new(""),
+                                    ))
                                 }
                                 None => app.request_action(ActionReq::Wire {
                                     path: value,
