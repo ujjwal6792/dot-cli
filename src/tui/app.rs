@@ -1536,42 +1536,7 @@ impl App {
 
     /// `advice` with the key that takes it.
     fn advised(&self, advice: &crate::operation::Advice) -> String {
-        use crate::operation::Advice;
-        match advice {
-            Advice::Approve(_) if changes::agent(&self.store).is_some() => {
-                "a human approves it in Pending".into()
-            }
-            Advice::Approve(_) | Advice::Apply(_) => format!(
-                "{} reviews it",
-                self.keymap.key_of(Scope::Global, Act::Review)
-            ),
-            Advice::Undo => format!("{} undoes", self.keymap.key_of(Scope::Global, Act::Undo)),
-            Advice::Sync(_) => format!("{} syncs", self.keymap.key_of(Scope::Global, Act::Sync)),
-            Advice::Resolve(_) => format!(
-                "{} in Changes · Conflicts resolves",
-                self.keymap.key_of(Scope::ChangesConflicts, Act::Resolve)
-            ),
-            Advice::Unlock(_) => format!(
-                "{} in Values unlocks the vault",
-                self.keymap.key_of(Scope::Values, Act::Unlock)
-            ),
-            Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
-            Advice::Merge => format!(
-                "{} in Git · Commits merges the remote's commits in",
-                self.keymap.key_of(Scope::Commits, Act::Merge)
-            ),
-            Advice::FinishMerge(_) => format!(
-                "{} in Changes · Conflicts resolves, then {} in Git · Commits continues or {} aborts",
-                self.keymap.key_of(Scope::ChangesConflicts, Act::Resolve),
-                self.keymap.key_of(Scope::Commits, Act::Continue),
-                self.keymap.key_of(Scope::Commits, Act::Abort)
-            ),
-            Advice::Pull => format!("{} pulls", self.keymap.key_of(Scope::Global, Act::Pull)),
-            Advice::Incoming => format!(
-                "{} in Changes · Incoming applies",
-                self.keymap.key_of(Scope::ChangesIncoming, Act::Apply)
-            ),
-        }
+        advised(&self.keymap, changes::agent(&self.store).is_some(), advice)
     }
 
     /// Log a failure, show it in full in a dialog and keep a short summary in the footer.
@@ -1689,8 +1654,10 @@ impl App {
                     ),
                     sync::Done::Synced(d) => match &d.stop {
                         Some(stop) => {
-                            lines.push(format!("sync stopped: {}", stop.message));
-                            (Said::new(lines, Vec::new(), o.touched, Some(stop.of)), None)
+                            let said = stop.said.as_ref().unwrap_or(&stop.message);
+                            lines.push(format!("sync stopped: {said}"));
+                            let advice = stop.advice.clone();
+                            (Said::new(lines, advice, o.touched, Some(stop.of)), None)
                         }
                         None => (Said::new(lines, o.advice, o.touched, None), None),
                     },
@@ -4347,6 +4314,61 @@ fn add_item(store: &Store, item: Item) -> anyhow::Result<Acted> {
         items::Mode::AtOnce,
         false,
     )?))
+}
+
+/// Why a sync's plan stops, then on a line of their own under it the keys
+/// of what to do next.
+pub(crate) fn stop_said(keymap: &actions::Keymap, stop: &crate::sync::Stop) -> String {
+    let Some(said) = &stop.said else {
+        return stop.message.replace('\n', " ");
+    };
+    let keys: Vec<String> = stop
+        .advice
+        .iter()
+        .map(|a| advised(keymap, false, a))
+        .collect();
+    format!("{said}\n          {}", keys.join(" · "))
+}
+
+/// `advice` with the key that takes it; `agent`: an agent asked.
+pub(crate) fn advised(
+    keymap: &actions::Keymap,
+    agent: bool,
+    advice: &crate::operation::Advice,
+) -> String {
+    use crate::operation::Advice;
+    match advice {
+        Advice::Approve(_) if agent => "a human approves it in Pending".into(),
+        Advice::Approve(_) | Advice::Apply(_) => {
+            format!("{} reviews it", keymap.key_of(Scope::Global, Act::Review))
+        }
+        Advice::Undo => format!("{} undoes", keymap.key_of(Scope::Global, Act::Undo)),
+        Advice::Sync(_) => format!("{} syncs", keymap.key_of(Scope::Global, Act::Sync)),
+        Advice::Resolve(_) => format!(
+            "{} in Changes · Conflicts resolves",
+            keymap.key_of(Scope::ChangesConflicts, Act::Resolve)
+        ),
+        Advice::Unlock(_) => format!(
+            "{} in Values unlocks the vault",
+            keymap.key_of(Scope::Values, Act::Unlock)
+        ),
+        Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
+        Advice::Merge => format!(
+            "{} in Git · Commits merges the remote's commits in",
+            keymap.key_of(Scope::Commits, Act::Merge)
+        ),
+        Advice::FinishMerge(_) => format!(
+            "{} in Changes · Conflicts resolves, then {} in Git · Commits continues or {} aborts",
+            keymap.key_of(Scope::ChangesConflicts, Act::Resolve),
+            keymap.key_of(Scope::Commits, Act::Continue),
+            keymap.key_of(Scope::Commits, Act::Abort)
+        ),
+        Advice::Pull => format!("{} pulls", keymap.key_of(Scope::Global, Act::Pull)),
+        Advice::Incoming => format!(
+            "{} in Changes · Incoming applies",
+            keymap.key_of(Scope::ChangesIncoming, Act::Apply)
+        ),
+    }
 }
 
 impl ActionReq {

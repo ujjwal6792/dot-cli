@@ -411,3 +411,34 @@ fn a_pull_whose_commits_cannot_be_replayed_offers_the_merge_with_its_plan() {
         tui.said()
     );
 }
+
+#[test]
+fn a_sync_stopped_by_a_conflict_names_the_keys_not_the_commands() {
+    let (a, b) = pair();
+    write(&a, ".a", "from alpha\n");
+    a.dw_ok(&["stage", ".a"]);
+    a.dw_ok(&["commit", "-m", "alpha"]);
+    a.dw_ok(&["push", "--yes"]);
+    write(&b, ".a", "from beta\n");
+    let mut tui = open(b);
+    tui.press('S');
+    let screen = tui.screen();
+    let rows: Vec<&str> = screen.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains(" stop "))
+        .unwrap_or_else(|| panic!("the plan's stop:\n{screen}"));
+    let (stop, keys) = (rows[at], rows[at + 1]);
+    assert!(
+        stop.contains("~/.a changed here and in the repository; nothing was staged"),
+        "{stop}"
+    );
+    assert!(
+        keys.contains("Enter in Changes · Conflicts resolves · S syncs"),
+        "{keys}"
+    );
+    assert!(
+        !stop.contains("dw ") && !keys.contains("dw "),
+        "{stop}\n{keys}"
+    );
+}

@@ -2267,7 +2267,13 @@ fn draw_dialog(
         ),
         Dialog::Sync(plan) => {
             // The plan's first line names the machine and branch: it is the title.
-            let mut l: Vec<Line> = plan.lines().into_iter().skip(1).map(Line::from).collect();
+            let mut l: Vec<Line> = plan
+                .lines_with(|s| crate::tui::app::stop_said(keymap, s))
+                .into_iter()
+                .skip(1)
+                .flat_map(|l| l.split('\n').map(str::to_string).collect::<Vec<_>>())
+                .map(Line::from)
+                .collect();
             l.extend(plan.question().map(Line::from));
             let title = format!(
                 " Sync {}: {} with {} ",

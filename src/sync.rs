@@ -46,6 +46,12 @@ pub struct Stop {
     pub message: String,
     #[serde(skip)]
     pub of: Kind,
+    /// The stop said without a command or a key, when what to do next is
+    /// `advice`; `message` names the commands.
+    #[serde(skip)]
+    pub said: Option<String>,
+    #[serde(skip)]
+    pub advice: Vec<crate::operation::Advice>,
 }
 
 impl Stop {
@@ -55,6 +61,8 @@ impl Stop {
             code: kind.code(),
             message,
             of: kind,
+            said: None,
+            advice: Vec::new(),
         }
     }
 
@@ -151,6 +159,11 @@ impl Plan {
 
     /// The plan as shown before the question and in the TUI dialog.
     pub fn lines(&self) -> Vec<String> {
+        self.lines_with(|s| s.message.replace('\n', " "))
+    }
+
+    /// [`Plan::lines`], with the stop said by `stop`.
+    pub fn lines_with(&self, stop: impl Fn(&Stop) -> String) -> Vec<String> {
         let mut l = vec![format!(
             "Sync {} ({} with {}):",
             self.machine,
@@ -216,7 +229,7 @@ impl Plan {
             ));
         }
         if let Some(s) = &self.stop {
-            l.push(format!("  stop    {}", s.message.replace('\n', " ")));
+            l.push(format!("  stop    {}", stop(s)));
         }
         if self.is_empty() {
             l.push("  nothing to sync: everything is backed up".into());
@@ -498,7 +511,7 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
         .map(|f| crate::home_paths::tilde(f))
         .collect();
     if let Some(stop) = conflict_stop(&a.conflicts) {
-        plan.stop = Some(Stop::from_error(&stop));
+        plan.stop = Some(stop);
         return Ok(plan);
     }
     let new: Vec<String> = found
@@ -570,7 +583,8 @@ pub fn plan(store: &Store, opts: &Opts, pulled: Option<String>, push: PushMode) 
 }
 
 /// Conflicts stop sync before staging, naming `dw resolve` for each file.
-fn conflict_stop(conflicts: &[String]) -> Option<anyhow::Error> {
+pub(crate) fn conflict_stop(conflicts: &[String]) -> Option<Stop> {
+    use crate::operation::Advice;
     if conflicts.is_empty() {
         return None;
     }
@@ -579,18 +593,19 @@ fn conflict_stop(conflicts: &[String]) -> Option<anyhow::Error> {
         .map(|f| crate::home_paths::tilde(f))
         .collect();
     let resolve: Vec<String> = files.iter().map(|f| format!("`dw resolve {f}`")).collect();
-    Some(
-        DwError::new(
-            Kind::Conflict,
-            format!(
-                "{} changed here and in the repository; nothing was staged. Resolve with {}, \
-                 then run `dw sync` again",
-                files.join(", "),
-                resolve.join(", ")
-            ),
-        )
-        .into(),
-    )
+    let said = format!(
+        "{} changed here and in the repository; nothing was staged",
+        files.join(", ")
+    );
+    let message = format!(
+        "{said}. Resolve with {}, then run `dw sync` again",
+        resolve.join(", ")
+    );
+    Some(Stop {
+        said: Some(said),
+        advice: vec![Advice::Resolve(conflicts.to_vec()), Advice::Sync(None)],
+        ..Stop::new(Kind::Conflict, message)
+    })
 }
 
 /// Run steps 2–5 (step 1 ran before the plan). `interactive` allows the
@@ -663,7 +678,8 @@ fn steps(
         .map(|f| crate::home_paths::tilde(f))
         .collect();
     if let Some(stop) = conflict_stop(&a.conflicts) {
-        return Err(stop);
+        done.stop = Some(stop);
+        return Ok(());
     }
     // 3. Stage every Local and New file that can be.
     match changes::stage_held(store, None, false, Some(lock)) {

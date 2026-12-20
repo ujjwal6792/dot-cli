@@ -418,6 +418,17 @@ mod tests {
             );
         }
         out.extend(item_sentences(&added));
+        // A sync that stops on a conflict says it without its commands, and
+        // carries what to do as advice.
+        let stop = crate::sync::conflict_stop(&[".a".into(), ".config/b".into()]).unwrap();
+        assert_eq!(
+            stop.advice,
+            [
+                Advice::Resolve(vec![".a".into(), ".config/b".into()]),
+                Advice::Sync(None)
+            ]
+        );
+        out.extend(stop.said);
         out.extend(
             remotes::Done::Added {
                 name: "origin".into(),
