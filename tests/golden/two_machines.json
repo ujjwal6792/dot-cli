@@ -1,0 +1,2057 @@
+$ [alpha] dw init --name alpha --json
+exit 0
+--- stdout
+{
+  "machine": {
+    "distribution": "macos",
+    "families": [],
+    "name": "alpha",
+    "platform": "darwin",
+    "retired": false
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw track ~/.gitconfig"
+    }
+  ],
+  "registered": true,
+  "repository": "<alpha>/home/.local/share/dotwarden/repo"
+}
+--- stderr
+
+$ [alpha] dw remote list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "remotes": []
+}
+--- stderr
+
+$ [alpha] (agent fable) dw remote add origin <outside>/remote.git --json
+exit 3
+--- stdout
+{
+  "actor": "fable",
+  "added": [
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "remote:origin": "-"
+          }
+        },
+        "id": 1,
+        "kind": "remote_add",
+        "name": "origin",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [
+            "a local path: never public"
+          ],
+          "rules": []
+        },
+        "requester": "fable",
+        "summary": "Add remote origin (<outside>/remote.git) (requested by fable)",
+        "url": "<outside>/remote.git"
+      },
+      "replaced": false
+    }
+  ],
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw approve 1"
+    }
+  ],
+  "stop": {
+    "code": 3,
+    "kind": "needs_approval",
+    "message": "waiting for a human: #1 Add remote origin (<outside>/remote.git)"
+  }
+}
+--- stderr
+
+$ [alpha] dw pending list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "items": [
+    {
+      "created": "<time>",
+      "guard": {
+        "home": {},
+        "repo": {
+          "remote:origin": "-"
+        }
+      },
+      "id": 1,
+      "kind": "remote_add",
+      "name": "origin",
+      "preview": {
+        "applies_to": null,
+        "data": [],
+        "effects": [],
+        "files": [],
+        "notes": [
+          "a local path: never public"
+        ],
+        "rules": []
+      },
+      "requester": "fable",
+      "stale": null,
+      "summary": "Add remote origin (<outside>/remote.git) (requested by fable)",
+      "url": "<outside>/remote.git"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw pending drop --all --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dropped": [
+    {
+      "created": "<time>",
+      "guard": {
+        "home": {},
+        "repo": {
+          "remote:origin": "-"
+        }
+      },
+      "id": 1,
+      "kind": "remote_add",
+      "name": "origin",
+      "preview": {
+        "applies_to": null,
+        "data": [],
+        "effects": [],
+        "files": [],
+        "notes": [
+          "a local path: never public"
+        ],
+        "rules": []
+      },
+      "requester": "fable",
+      "summary": "Add remote origin (<outside>/remote.git) (requested by fable)",
+      "url": "<outside>/remote.git"
+    }
+  ],
+  "dry_run": false
+}
+--- stderr
+
+$ [alpha] dw remote add origin <outside>/remote.git --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "apply": false,
+  "dry_run": true,
+  "items": [
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "remote:origin": "-"
+          }
+        },
+        "id": null,
+        "kind": "remote_add",
+        "name": "origin",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [
+            "a local path: never public"
+          ],
+          "rules": []
+        },
+        "requester": "human",
+        "summary": "Add remote origin (<outside>/remote.git) (requested by human)",
+        "url": "<outside>/remote.git"
+      }
+    }
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [alpha] dw remote add origin <outside>/remote.git --json
+exit 3
+--- stdout
+{
+  "actor": "human",
+  "added": [
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "remote:origin": "-"
+          }
+        },
+        "id": 2,
+        "kind": "remote_add",
+        "name": "origin",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [
+            "a local path: never public"
+          ],
+          "rules": []
+        },
+        "requester": "human",
+        "summary": "Add remote origin (<outside>/remote.git) (requested by human)",
+        "url": "<outside>/remote.git"
+      },
+      "replaced": false
+    }
+  ],
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw approve 2"
+    }
+  ],
+  "stop": {
+    "code": 3,
+    "kind": "needs_approval",
+    "message": "waiting for a human: #2 Add remote origin (<outside>/remote.git)"
+  }
+}
+--- stderr
+
+$ [alpha] dw remote add origin <outside>/remote.git --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "added": "origin",
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ],
+  "pending_removed": [
+    "removed pending #2: Add remote origin (<outside>/remote.git) (requested by human) (done)"
+  ],
+  "url": "<outside>/remote.git",
+  "warning": null
+}
+--- stderr
+
+$ [alpha] dw remote list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "remotes": [
+    {
+      "name": "origin",
+      "url": "<outside>/remote.git",
+      "visibility": "local"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw track .a --apply --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    {
+      "id": null,
+      "kind": "track",
+      "message": null,
+      "staged": [
+        "home/dot_a"
+      ],
+      "status": "applied",
+      "summary": "Track ~/.a"
+    }
+  ],
+  "dry_run": false,
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [alpha] dw commit -m base --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "agent": null,
+  "amended": false,
+  "commit": "<id>",
+  "dry_run": false,
+  "files": 1,
+  "subject": "base"
+}
+--- stderr
+
+$ [alpha] dw push --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "apply": false,
+  "dry_run": true,
+  "items": [
+    {
+      "already_pending": false,
+      "item": {
+        "branch": "main",
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "branch:current": "main",
+            "remote:origin": "<outside>/remote.git"
+          }
+        },
+        "id": null,
+        "kind": "push",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [
+            "origin (<outside>/remote.git): 3 commit(s) to push",
+            "visibility is checked again right before pushing; public remotes are refused"
+          ],
+          "rules": []
+        },
+        "remotes": [
+          "origin"
+        ],
+        "requester": "human",
+        "summary": "Push main to origin (requested by human)"
+      }
+    }
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [alpha] dw push --json
+exit 3
+--- stdout
+{
+  "actor": "human",
+  "added": [
+    {
+      "already_pending": false,
+      "item": {
+        "branch": "main",
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "branch:current": "main",
+            "remote:origin": "<outside>/remote.git"
+          }
+        },
+        "id": 3,
+        "kind": "push",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [
+            "origin (<outside>/remote.git): 3 commit(s) to push",
+            "visibility is checked again right before pushing; public remotes are refused"
+          ],
+          "rules": []
+        },
+        "remotes": [
+          "origin"
+        ],
+        "requester": "human",
+        "summary": "Push main to origin (requested by human)"
+      },
+      "replaced": false
+    }
+  ],
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw approve 3"
+    }
+  ],
+  "stop": {
+    "code": 3,
+    "kind": "needs_approval",
+    "message": "waiting for a human: #3 Push main to origin"
+  }
+}
+--- stderr
+
+$ [alpha] (agent fable) dw push --json
+exit 3
+--- stdout
+{
+  "actor": "fable",
+  "added": [
+    {
+      "already_pending": true,
+      "item": {
+        "branch": "main",
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "branch:current": "main",
+            "remote:origin": "<outside>/remote.git"
+          }
+        },
+        "id": 3,
+        "kind": "push",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [
+            "origin (<outside>/remote.git): 3 commit(s) to push",
+            "visibility is checked again right before pushing; public remotes are refused"
+          ],
+          "rules": []
+        },
+        "remotes": [
+          "origin"
+        ],
+        "requester": "human",
+        "summary": "Push main to origin (requested by human)"
+      },
+      "replaced": false
+    }
+  ],
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw approve 3"
+    }
+  ],
+  "stop": {
+    "code": 3,
+    "kind": "needs_approval",
+    "message": "already waiting for a human: #3 Push main to origin"
+  }
+}
+--- stderr
+
+$ [alpha] dw pending list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "items": [
+    {
+      "branch": "main",
+      "created": "<time>",
+      "guard": {
+        "home": {},
+        "repo": {
+          "branch:current": "main",
+          "remote:origin": "<outside>/remote.git"
+        }
+      },
+      "id": 3,
+      "kind": "push",
+      "preview": {
+        "applies_to": null,
+        "data": [],
+        "effects": [],
+        "files": [],
+        "notes": [
+          "origin (<outside>/remote.git): 3 commit(s) to push",
+          "visibility is checked again right before pushing; public remotes are refused"
+        ],
+        "rules": []
+      },
+      "remotes": [
+        "origin"
+      ],
+      "requester": "human",
+      "stale": null,
+      "summary": "Push main to origin (requested by human)"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw push --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "pending_removed": [
+    "removed pending #3: Push main to origin (requested by human) (satisfied by this push)"
+  ],
+  "pushed": [
+    {
+      "branch": "main",
+      "remote": "origin",
+      "warning": null
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw pending list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "items": []
+}
+--- stderr
+
+$ [alpha] dw push --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "nothing_to_push": true,
+  "pending_removed": [],
+  "pushed": []
+}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 0,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": null
+  },
+  "next": []
+}
+--- stderr
+
+$ [beta] dw clone <outside>/remote.git --name beta --dry-run --json
+exit 0
+--- stdout
+{
+  "adopt": false,
+  "command": "clone",
+  "commits": [
+    "Register machine"
+  ],
+  "dry_run": true,
+  "machine": {
+    "distribution": "macos",
+    "families": [],
+    "name": "beta",
+    "platform": "darwin",
+    "retired": false
+  },
+  "machine_name": null,
+  "note": "the registry of the remote is only known after cloning, so name conflicts are not checked",
+  "repository": "<beta>/home/.local/share/dotwarden/repo",
+  "url": "<outside>/remote.git",
+  "writes": [
+    "<beta>/home/.local/share/dotwarden/chezmoi.toml",
+    "<beta>/home/.local/state/dotwarden/machine.toml"
+  ]
+}
+--- stderr
+
+$ [beta] dw clone <outside>/remote.git --name beta --json
+exit 0
+--- stdout
+{
+  "incoming": [
+    ".a"
+  ],
+  "machine": {
+    "distribution": "macos",
+    "families": [],
+    "name": "beta",
+    "platform": "darwin",
+    "retired": false
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ],
+  "pushed": true,
+  "registered": true,
+  "replaced_existing": [],
+  "repository": "<beta>/home/.local/share/dotwarden/repo"
+}
+--- stderr
+
+$ [beta] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<beta>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "beta",
+    "registered": {
+      "name": "beta",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".a",
+      "state": "incoming",
+      "kind": "new"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 0,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": null
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ]
+}
+--- stderr
+
+$ [beta] dw apply --all --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    ".a"
+  ],
+  "conflicts": [],
+  "dry_run": false,
+  "error": null,
+  "failed": [],
+  "replaced_existing": [],
+  "snapshot": null,
+  "vault_locked": []
+}
+--- stderr
+
+$ [beta] dw stage .a --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dry_run": false,
+  "notes": [],
+  "paths": [
+    "~/.a"
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [beta] dw commit -m beta edit --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "agent": null,
+  "amended": false,
+  "commit": "<id>",
+  "dry_run": false,
+  "files": 1,
+  "subject": "beta edit"
+}
+--- stderr
+
+$ [beta] dw push --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "pending_removed": [],
+  "pushed": [
+    {
+      "branch": "main",
+      "remote": "origin",
+      "warning": null
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw fetch --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dry_run": true,
+  "would_fetch": [
+    "origin"
+  ]
+}
+--- stderr
+
+$ [alpha] dw fetch --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "ahead": 0,
+  "behind": 2,
+  "remotes": [
+    "origin"
+  ]
+}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 2,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 0,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": null
+  },
+  "next": []
+}
+--- stderr
+
+$ [alpha] dw pull --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dry_run": true,
+  "plan": {
+    "ahead": 0,
+    "behind": 2,
+    "files": 2,
+    "how": "fast-forward",
+    "remote": "origin",
+    "why": null
+  }
+}
+--- stderr
+
+$ [alpha] dw pull --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "incoming": 1,
+  "pulled": {
+    "commits": 2,
+    "conflicts": [],
+    "files": 2,
+    "how": "fast-forward",
+    "remote": "origin"
+  }
+}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".a",
+      "state": "incoming",
+      "kind": "modified"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 0,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": null
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw apply --all --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    ".a"
+  ],
+  "conflicts": [],
+  "dry_run": true,
+  "error": null,
+  "failed": [],
+  "replaced_existing": [],
+  "snapshot": null,
+  "vault_locked": []
+}
+--- stderr
+
+$ [alpha] dw apply .a --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    ".a"
+  ],
+  "conflicts": [],
+  "dry_run": false,
+  "error": null,
+  "failed": [],
+  "replaced_existing": [],
+  "snapshot": "<time>",
+  "vault_locked": []
+}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 0,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": null
+  },
+  "next": []
+}
+--- stderr
+
+$ [beta] dw sync -m beta again --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "done": {
+    "agent": null,
+    "applied": [],
+    "commit": "<id>",
+    "pending_push": null,
+    "pending_push_id": null,
+    "pending_removed": [],
+    "pushed": "main to origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "snapshot": null,
+    "staged": [
+      "~/.a"
+    ],
+    "stop": null,
+    "subject": "beta again",
+    "vault_locked": [],
+    "warnings": []
+  },
+  "plan": {
+    "apply": [],
+    "branch": "main",
+    "dry_run": false,
+    "edit": false,
+    "machine": "beta",
+    "message": "beta again",
+    "new_files": [],
+    "notes": [],
+    "pull": "origin has nothing new",
+    "push_commits": 1,
+    "push_pending": false,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [
+      "~/.a"
+    ],
+    "staged_before": [],
+    "stop": null,
+    "vault_locked": []
+  }
+}
+--- stderr
+
+$ [alpha] dw pull --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "incoming": 0,
+  "pulled": {
+    "commits": 1,
+    "conflicts": [],
+    "files": 1,
+    "how": "fast-forward",
+    "remote": "origin"
+  }
+}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".a",
+      "state": "conflict",
+      "kind": "modified"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 0,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": null
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw resolve ~/.a"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw apply .a --json
+exit 5
+--- stdout
+{"actor":"human","error":{"code":5,"kind":"conflict","message":"~/.a changed here and in the repository; applying would lose a side. resolve it with `dw resolve`"},"next":[],"stop":{"code":5,"kind":"conflict","message":"~/.a changed here and in the repository; applying would lose a side. resolve it with `dw resolve`"}}
+--- stderr
+
+$ [alpha] dw resolve .a --dry-run --json
+exit 2
+--- stdout
+{"actor":"human","error":{"code":2,"kind":"usage","message":"choose --take local, --take incoming or --merge (in a terminal `dw resolve` asks)"},"next":[],"stop":{"code":2,"kind":"usage","message":"choose --take local, --take incoming or --merge (in a terminal `dw resolve` asks)"}}
+--- stderr
+
+$ [alpha] (agent fable) dw resolve .a --take local --json
+exit 0
+--- stdout
+{
+  "actor": "fable",
+  "path": "~/.a",
+  "resolution": "local",
+  "snapshot": null
+}
+--- stderr
+
+$ [alpha] dw resolve .a --take local --json
+exit 1
+--- stdout
+{"actor":"human","error":{"code":1,"kind":"error","message":"~/.a is not a conflict"},"next":[],"stop":{"code":1,"kind":"error","message":"~/.a is not a conflict"}}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 1,
+    "upstream": "origin/main",
+    "ahead": 0,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 1,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".a",
+      "state": "staged",
+      "kind": "modified"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 1,
+    "unbacked_commits": 0,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": "last pushed today · 1 unbacked"
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw commit -m alpha wins --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "agent": null,
+  "amended": false,
+  "commit": "<id>",
+  "dry_run": false,
+  "files": 1,
+  "subject": "alpha wins"
+}
+--- stderr
+
+$ [beta] dw track .b --apply --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    {
+      "id": null,
+      "kind": "track",
+      "message": null,
+      "staged": [
+        "home/dot_b"
+      ],
+      "status": "applied",
+      "summary": "Track ~/.b"
+    }
+  ],
+  "dry_run": false,
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [beta] dw sync -m beta b --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "done": {
+    "agent": null,
+    "applied": [],
+    "commit": "<id>",
+    "pending_push": null,
+    "pending_push_id": null,
+    "pending_removed": [],
+    "pushed": "main to origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "snapshot": null,
+    "staged": [],
+    "stop": null,
+    "subject": "beta b",
+    "vault_locked": [],
+    "warnings": []
+  },
+  "plan": {
+    "apply": [],
+    "branch": "main",
+    "dry_run": false,
+    "edit": false,
+    "machine": "beta",
+    "message": "beta b",
+    "new_files": [],
+    "notes": [],
+    "pull": "origin has nothing new",
+    "push_commits": 1,
+    "push_pending": false,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [],
+    "staged_before": [
+      "~/.b"
+    ],
+    "stop": null,
+    "vault_locked": []
+  }
+}
+--- stderr
+
+$ [alpha] dw push --yes --json
+exit 1
+--- stdout
+{"actor":"human","error":{"code":1,"kind":"error","message":"pushing main to origin (if it was rejected, `dw pull` first): git push failed: ! [rejected] main -> main (fetch first); error: failed to push some refs to '<outside>/remote.git'"},"next":[],"stop":{"code":1,"kind":"error","message":"pushing main to origin (if it was rejected, `dw pull` first): git push failed: ! [rejected] main -> main (fetch first); error: failed to push some refs to '<outside>/remote.git'"}}
+--- stderr
+
+$ [alpha] dw pull --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "incoming": 1,
+  "pulled": {
+    "commits": 1,
+    "conflicts": [],
+    "files": 2,
+    "how": "rebased",
+    "remote": "origin"
+  }
+}
+--- stderr
+
+$ [alpha] dw pull --merge --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dry_run": true,
+  "plan": {
+    "ahead": 1,
+    "behind": 0,
+    "files": 0,
+    "how": "up-to-date",
+    "remote": "origin",
+    "why": null
+  }
+}
+--- stderr
+
+$ [alpha] dw pull --merge --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "incoming": 1,
+  "pulled": {
+    "commits": 0,
+    "conflicts": [],
+    "files": 0,
+    "how": "up-to-date",
+    "remote": "origin"
+  }
+}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 1,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 2,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".b",
+      "state": "incoming",
+      "kind": "new"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 1,
+    "unbacked_commits": 1,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": "last pushed today · 1 unbacked"
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw pull --continue --json
+exit 1
+--- stdout
+{"actor":"human","error":{"code":1,"kind":"error","message":"no merge is in progress"},"next":[],"stop":{"code":1,"kind":"error","message":"no merge is in progress"}}
+--- stderr
+
+$ [alpha] dw pull --abort --json
+exit 1
+--- stdout
+{"actor":"human","error":{"code":1,"kind":"error","message":"no merge is in progress"},"next":[],"stop":{"code":1,"kind":"error","message":"no merge is in progress"}}
+--- stderr
+
+$ [alpha] dw status --json
+exit 0
+--- stdout
+{
+  "initialised": true,
+  "repo_path": "<alpha>/home/.local/share/dotwarden/repo",
+  "machine": {
+    "name": "alpha",
+    "registered": {
+      "name": "alpha",
+      "platform": "darwin",
+      "distribution": "macos",
+      "families": [],
+      "retired": false
+    }
+  },
+  "repo": {
+    "default_branch": "main",
+    "branch": "main",
+    "head": "<id>",
+    "changed_paths": 0,
+    "upstream": "origin/main",
+    "ahead": 1,
+    "behind": 0,
+    "remotes": [
+      "origin"
+    ]
+  },
+  "pending": 0,
+  "waiting": [],
+  "tracked_files": 2,
+  "tracked_folders": 0,
+  "new_files": [],
+  "changes": [
+    {
+      "path": ".b",
+      "state": "incoming",
+      "kind": "new"
+    }
+  ],
+  "variants": [],
+  "value_changes": [],
+  "vault": {
+    "exists": false,
+    "locked": false,
+    "minutes_left": null
+  },
+  "vault_locked_files": [],
+  "templates_outdated": false,
+  "backup": {
+    "last_pushed": "<time>",
+    "last_pushed_days": 0,
+    "unbacked": 1,
+    "unbacked_commits": 1,
+    "waiting_days": 0,
+    "warn_days": 7,
+    "warning": false,
+    "summary": "last pushed today · 1 unbacked"
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw sync"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw sync --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dry_run": true,
+  "plan": {
+    "apply": [
+      "~/.b"
+    ],
+    "branch": "main",
+    "dry_run": true,
+    "edit": false,
+    "machine": "alpha",
+    "message": "sync from alpha: 1 changed, 0 new (~/.a)",
+    "new_files": [],
+    "notes": [],
+    "pull": "origin had nothing new at the last fetch",
+    "push_commits": 2,
+    "push_pending": true,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [
+      "~/.a"
+    ],
+    "staged_before": [],
+    "stop": null,
+    "vault_locked": []
+  }
+}
+--- stderr
+
+$ [alpha] (agent fable) dw sync -m agent sync --json
+exit 3
+--- stdout
+{
+  "actor": "fable",
+  "done": {
+    "agent": "fable",
+    "applied": [
+      "~/.b"
+    ],
+    "commit": "<id>",
+    "pending_push": "#4 Push main to origin",
+    "pending_push_id": 4,
+    "pending_removed": [],
+    "pushed": null,
+    "replaced_existing": [],
+    "skipped": [],
+    "snapshot": null,
+    "staged": [
+      "~/.a"
+    ],
+    "stop": null,
+    "subject": "agent sync",
+    "vault_locked": [],
+    "warnings": []
+  },
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw approve 4"
+    }
+  ],
+  "plan": {
+    "apply": [
+      "~/.b"
+    ],
+    "branch": "main",
+    "dry_run": false,
+    "edit": false,
+    "machine": "alpha",
+    "message": "agent sync",
+    "new_files": [],
+    "notes": [],
+    "pull": "origin has nothing new",
+    "push_commits": 2,
+    "push_pending": true,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [
+      "~/.a"
+    ],
+    "staged_before": [],
+    "stop": null,
+    "vault_locked": []
+  },
+  "stop": {
+    "code": 3,
+    "kind": "needs_approval",
+    "message": "waiting for a human: #4 Push main to origin"
+  }
+}
+--- stderr
+
+$ [alpha] dw pending list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "items": [
+    {
+      "branch": "main",
+      "created": "<time>",
+      "guard": {
+        "home": {},
+        "repo": {
+          "branch:current": "main",
+          "remote:origin": "<outside>/remote.git"
+        }
+      },
+      "id": 4,
+      "kind": "push",
+      "preview": {
+        "applies_to": null,
+        "data": [],
+        "effects": [],
+        "files": [],
+        "notes": [
+          "origin (<outside>/remote.git): 2 commit(s) to push",
+          "visibility is checked again right before pushing; public remotes are refused"
+        ],
+        "rules": []
+      },
+      "remotes": [
+        "origin"
+      ],
+      "requester": "fable",
+      "stale": null,
+      "summary": "Push main to origin (requested by fable)"
+    }
+  ]
+}
+--- stderr
+
+$ [alpha] dw stage .a --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dry_run": false,
+  "notes": [],
+  "paths": [
+    "~/.a"
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [alpha] dw commit -m later --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "agent": null,
+  "amended": false,
+  "commit": "<id>",
+  "dry_run": false,
+  "files": 1,
+  "subject": "later"
+}
+--- stderr
+
+$ [alpha] dw pending apply --all --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "applied": [
+    {
+      "id": 4,
+      "kind": "push",
+      "message": "pushed 3 commit(s) of main to origin",
+      "staged": [],
+      "status": "applied",
+      "summary": "Push main to origin (requested by fable)"
+    }
+  ],
+  "dry_run": false
+}
+--- stderr
+
+$ [alpha] dw pending list --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "items": []
+}
+--- stderr
+
+$ [alpha] dw sync --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "done": {
+    "agent": null,
+    "applied": [],
+    "commit": null,
+    "pending_push": null,
+    "pending_push_id": null,
+    "pending_removed": [],
+    "pushed": null,
+    "replaced_existing": [],
+    "skipped": [],
+    "snapshot": null,
+    "staged": [],
+    "stop": null,
+    "subject": null,
+    "vault_locked": [],
+    "warnings": []
+  },
+  "plan": {
+    "apply": [],
+    "branch": "main",
+    "dry_run": false,
+    "edit": false,
+    "machine": "alpha",
+    "message": null,
+    "new_files": [],
+    "notes": [],
+    "pull": "origin has nothing new",
+    "push_commits": 0,
+    "push_pending": false,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [],
+    "staged_before": [],
+    "stop": null,
+    "vault_locked": []
+  }
+}
+--- stderr
+
+$ [alpha] dw sync --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "done": {
+    "agent": null,
+    "applied": [],
+    "commit": null,
+    "pending_push": null,
+    "pending_push_id": null,
+    "pending_removed": [],
+    "pushed": null,
+    "replaced_existing": [],
+    "skipped": [],
+    "snapshot": null,
+    "staged": [],
+    "stop": null,
+    "subject": null,
+    "vault_locked": [],
+    "warnings": []
+  },
+  "plan": {
+    "apply": [],
+    "branch": "main",
+    "dry_run": false,
+    "edit": false,
+    "machine": "alpha",
+    "message": null,
+    "new_files": [],
+    "notes": [],
+    "pull": "origin has nothing new",
+    "push_commits": 0,
+    "push_pending": true,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [],
+    "staged_before": [],
+    "stop": null,
+    "vault_locked": []
+  }
+}
+--- stderr
+
+$ [beta] dw sync --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "done": {
+    "agent": null,
+    "applied": [
+      "~/.a"
+    ],
+    "commit": null,
+    "pending_push": null,
+    "pending_push_id": null,
+    "pending_removed": [],
+    "pushed": null,
+    "replaced_existing": [],
+    "skipped": [],
+    "snapshot": "<time>",
+    "staged": [],
+    "stop": null,
+    "subject": null,
+    "vault_locked": [],
+    "warnings": []
+  },
+  "plan": {
+    "apply": [
+      "~/.a"
+    ],
+    "branch": "main",
+    "dry_run": false,
+    "edit": false,
+    "machine": "beta",
+    "message": null,
+    "new_files": [],
+    "notes": [],
+    "pull": "pulled 3 commit(s) from origin (1 file(s) changed)",
+    "push_commits": 0,
+    "push_pending": true,
+    "remote": "origin",
+    "replaced_existing": [],
+    "skipped": [],
+    "stage": [],
+    "staged_before": [],
+    "stop": null,
+    "vault_locked": []
+  }
+}
+--- stderr
+
+$ [alpha] (agent fable) dw remote remove origin --json
+exit 3
+--- stdout
+{
+  "actor": "fable",
+  "added": [
+    {
+      "already_pending": false,
+      "item": {
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "remote:origin": "<outside>/remote.git"
+          }
+        },
+        "id": 5,
+        "kind": "remote_remove",
+        "name": "origin",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [],
+          "rules": []
+        },
+        "requester": "fable",
+        "summary": "Remove remote origin (<outside>/remote.git) (requested by fable)"
+      },
+      "replaced": false
+    }
+  ],
+  "next": [
+    {
+      "actor": "human",
+      "command": "dw approve 5"
+    }
+  ],
+  "stop": {
+    "code": 3,
+    "kind": "needs_approval",
+    "message": "waiting for a human: #5 Remove remote origin (<outside>/remote.git)"
+  }
+}
+--- stderr
+
+$ [alpha] dw remote remove origin --dry-run --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "apply": false,
+  "dry_run": true,
+  "items": [
+    {
+      "already_pending": true,
+      "item": {
+        "created": "<time>",
+        "guard": {
+          "home": {},
+          "repo": {
+            "remote:origin": "<outside>/remote.git"
+          }
+        },
+        "id": null,
+        "kind": "remote_remove",
+        "name": "origin",
+        "preview": {
+          "applies_to": null,
+          "data": [],
+          "effects": [],
+          "files": [],
+          "notes": [],
+          "rules": []
+        },
+        "requester": "human",
+        "summary": "Remove remote origin (<outside>/remote.git) (requested by human)"
+      }
+    }
+  ],
+  "skipped": []
+}
+--- stderr
+
+$ [alpha] dw remote remove origin --yes --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "removed": "origin"
+}
+--- stderr
+
+$ [alpha] dw pending drop --all --json
+exit 0
+--- stdout
+{
+  "actor": "human",
+  "dropped": [
+    {
+      "created": "<time>",
+      "guard": {
+        "home": {},
+        "repo": {
+          "remote:origin": "<outside>/remote.git"
+        }
+      },
+      "id": 5,
+      "kind": "remote_remove",
+      "name": "origin",
+      "preview": {
+        "applies_to": null,
+        "data": [],
+        "effects": [],
+        "files": [],
+        "notes": [],
+        "rules": []
+      },
+      "requester": "fable",
+      "summary": "Remove remote origin (<outside>/remote.git) (requested by fable)"
+    }
+  ],
+  "dry_run": false
+}
+--- stderr
+
+$ [alpha] dw push --yes --json
+exit 1
+--- stdout
+{"actor":"human","error":{"code":1,"kind":"error","message":"no remotes; add one with `dw remote add NAME URL`"},"next":[],"stop":{"code":1,"kind":"error","message":"no remotes; add one with `dw remote add NAME URL`"}}
+--- stderr
+

@@ -1,0 +1,1743 @@
+$ [alpha] dw status
+exit 0
+--- stdout
+Not initialised. Run `dw init` or `dw clone <url>`.
+Repository:    ~/.local/share/dotwarden/repo
+--- stderr
+
+$ [alpha] dw init --name alpha --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would:
+  - create the repository at <alpha>/home/.local/share/dotwarden/repo on branch main
+  - write .chezmoiroot
+  - write dotwarden.toml
+  - write hide
+  - write home/.chezmoidata/dotwarden.toml
+  - write home/.chezmoiignore
+  - write home/.chezmoitemplates/dotwarden/targets
+  - write home/.chezmoitemplates/dotwarden/select
+  - write home/.chezmoitemplates/dotwarden/variant
+  - write home/.chezmoitemplates/dotwarden/value
+  - write home/.chezmoitemplates/dotwarden/file
+  - register machine alpha (darwin/macos)
+  - write <alpha>/home/.local/share/dotwarden/chezmoi.toml
+  - write <alpha>/home/.local/state/dotwarden/machine.toml
+--- stderr
+
+$ [alpha] dw init --name alpha --no-vault --no-remote
+exit 0
+--- stdout
+Initialised repository at ~/.local/share/dotwarden/repo
+Registered machine alpha (darwin/macos)
+next: dw track ~/.gitconfig
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      none
+Remotes:       none
+Pending items: 0
+Tracked:       0 files, 0 folders
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw track ~/.gitconfig
+  dw remote add origin URL
+--- stderr
+
+$ [alpha] dw track .a --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Track ~/.a — requested by human <time>
+applies to: all machines
+files:
+  + ~/.a  (start tracking this file)
+--- stderr
+
+$ [alpha] dw track .a
+exit 0
+--- stdout
+Added #1: Track ~/.a (applies to: all machines)
+next: dw pending apply 1
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+#1    human        Track ~/.a
+--- stderr
+
+$ [alpha] dw pending show 1
+exit 0
+--- stdout
+#1 Track ~/.a — requested by human <time>
+applies to: all machines
+files:
+  + ~/.a  (start tracking this file)
+--- stderr
+
+$ [alpha] dw pending apply 1 --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would apply:
+
+#1 Track ~/.a — requested by human <time>
+applies to: all machines
+files:
+  + ~/.a  (start tracking this file)
+--- stderr
+
+$ [alpha] dw pending apply 1
+exit 0
+--- stdout
+applied #1 Track ~/.a (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] (agent fable) dw track .b
+exit 0
+--- stdout
+Added #2: Track ~/.b (applies to: all machines)
+next: dw pending apply 2
+--- stderr
+
+$ [alpha] dw pending drop 2
+exit 0
+--- stdout
+Dropped:
+  #2 Track ~/.b
+--- stderr
+
+$ [alpha] (agent fable) dw track .b --apply
+exit 0
+--- stdout
+applied Track ~/.b (staged 1 path(s); not committed)
+next: ask the human to run `dw remote add origin URL`
+--- stderr
+
+$ [alpha] dw track .config/app --apply
+exit 0
+--- stdout
+applied Track folder ~/.config/app (2 files) (staged 3 path(s); not committed)
+next: dw remote add origin URL
+--- stderr
+
+$ [alpha] dw ls
+exit 0
+--- stdout
+tracked          file     .a
+tracked          file     .b
+contains-tracked dir      .config/
+untracked        file     .gitconfig
+untracked        dir      .local/
+--- stderr
+
+$ [alpha] dw ls .config
+exit 0
+--- stdout
+tracked-folder   dir      app/
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      none
+Remotes:       none
+Backup state:  never pushed · 7 unbacked
+Pending items: 0
+Tracked:       4 files, 1 folder
+Staged: 5
+  new       ~/.a
+  new       ~/.b
+  new       ~/.config/app/x.conf
+  new       ~/.config/app/y.conf
+  changed   shared: tracked folders and assignments
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw remote add origin URL
+--- stderr
+
+$ [alpha] dw diff
+exit 0
+--- stdout
+diff --git a/.a b/.a
+new file mode 100644
+--- /dev/null
++++ b/.a
+@@ -0,0 +1 @@
++one
+diff --git a/.b b/.b
+new file mode 100644
+--- /dev/null
++++ b/.b
+@@ -0,0 +1 @@
++bee
+diff --git a/.config/app/x.conf b/.config/app/x.conf
+new file mode 100644
+--- /dev/null
++++ b/.config/app/x.conf
+@@ -0,0 +1 @@
++x=1
+diff --git a/.config/app/y.conf b/.config/app/y.conf
+new file mode 100644
+--- /dev/null
++++ b/.config/app/y.conf
+@@ -0,0 +1 @@
++y=1
+diff --git a/home/.chezmoidata/dotwarden.toml b/home/.chezmoidata/dotwarden.toml
+index <id>..fbc7235 100644
+--- a/home/.chezmoidata/dotwarden.toml
++++ b/home/.chezmoidata/dotwarden.toml
+@@ -3,3 +3,4 @@
+ # Edited by dotwarden and by hand; comments and ordering are preserved.
+ [dotwarden]
+ format = 1
++tracked_folders = [".config/app"]
+--- stderr
+
+$ [alpha] dw commit -m base --dry-run
+exit 0
+--- stdout
+would commit base (5 file(s))
+--- stderr
+
+$ [alpha] dw commit -m base
+exit 0
+--- stdout
+committed <id> (5 file(s))
+--- stderr
+
+$ [alpha] dw log
+exit 0
+--- stdout
+<id> base — Test User
+<id> Register machine alpha — Test User
+<id> Initialise Dotwarden repository — Test User
+--- stderr
+
+$ [alpha] dw show HEAD
+exit 0
+--- stdout
+commit <id>
+Author: Test User
+Date:   <time>
+
+    base
+
+diff --git a/home/.chezmoidata/dotwarden.toml b/home/.chezmoidata/dotwarden.toml
+index <id>..<id> 100644
+--- a/home/.chezmoidata/dotwarden.toml
++++ b/home/.chezmoidata/dotwarden.toml
+@@ -3,3 +3,4 @@
+ # Edited by dotwarden and by hand; comments and ordering are preserved.
+ [dotwarden]
+ format = 1
++tracked_folders = [".config/app"]
+diff --git a/home/dot_a b/home/dot_a
+new file mode 100644
+index 0000000..<id>
+--- /dev/null
++++ b/home/dot_a
+@@ -0,0 +1 @@
++one
+diff --git a/home/dot_b b/home/dot_b
+new file mode 100644
+index 0000000..<id>
+--- /dev/null
++++ b/home/dot_b
+@@ -0,0 +1 @@
++bee
+diff --git a/home/dot_config/app/x.conf b/home/dot_config/app/x.conf
+new file mode 100644
+index 0000000..<id>
+--- /dev/null
++++ b/home/dot_config/app/x.conf
+@@ -0,0 +1 @@
++x=1
+diff --git a/home/dot_config/app/y.conf b/home/dot_config/app/y.conf
+new file mode 100644
+index 0000000..<id>
+--- /dev/null
++++ b/home/dot_config/app/y.conf
+@@ -0,0 +1 @@
++y=1
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      none
+Remotes:       none
+Backup state:  never pushed · 5 unbacked
+Pending items: 0
+Tracked:       4 files, 1 folder
+Local: 1
+  modified  ~/.a
+New (untracked, in tracked folders): 1
+  new       ~/.config/app/z.conf
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw remote add origin URL
+--- stderr
+
+$ [alpha] dw diff .a
+exit 0
+--- stdout
+diff --git a/.a b/.a
+--- a/.a
++++ b/.a
+@@ -1 +1 @@
+-one
++two
+--- stderr
+
+$ [alpha] dw stage .a --dry-run
+exit 0
+--- stdout
+would stage ~/.a
+--- stderr
+
+$ [alpha] dw stage .a
+exit 0
+--- stdout
+staged ~/.a
+--- stderr
+
+$ [alpha] dw unstage .a
+exit 0
+--- stdout
+unstaged ~/.a
+--- stderr
+
+$ [alpha] dw stage --all
+exit 0
+--- stdout
+staged ~/.a
+staged ~/.config/app/z.conf
+--- stderr
+
+$ [alpha] dw commit -m second
+exit 0
+--- stdout
+committed <id> (2 file(s))
+--- stderr
+
+$ [alpha] dw undo --list
+exit 0
+--- stdout
+Journal, newest first (`dw undo` takes back the first):
+  <time>    human    commit "second"
+  <time>    human    stage 2 files
+  <time>    human    unstage ~/.a
+  <time>    human    stage ~/.a
+  <time>    human    commit "base"
+  <time>    human    Track folder ~/.config/app (2 files)
+  <time>    fable    Track ~/.b
+  <time>    human    Track ~/.a
+--- stderr
+
+$ [alpha] dw undo --dry-run
+exit 0
+--- stdout
+would undo: commit "second"
+  move HEAD back to <id> (the commit's changes stay staged)
+--- stderr
+
+$ [alpha] dw undo
+exit 0
+--- stdout
+undid: commit "second"
+  move HEAD back to <id> (the commit's changes stay staged)
+--- stderr
+
+$ [alpha] dw commit -m second again
+exit 0
+--- stdout
+committed <id> (2 file(s))
+--- stderr
+
+$ [alpha] dw hide list
+exit 0
+--- stdout
+.cache/
+node_modules/
+__pycache__/
+.npm/
+.cargo/registry/
+.cargo/git/
+.rustup/
+.gradle/caches/
+.Trash/
+.local/share/Trash/
+.local/share/dotwarden/
+.local/state/dotwarden/
+.zsh_history
+.zsh_sessions/
+.bash_history
+.python_history
+.node_repl_history
+.lesshst
+.viminfo
+.zcompdump*
+.DS_Store
+/Library/
+!/Library/Application Support/Code/
+!/Library/Application Support/Cursor/
+!/Library/Application Support/Zed/
+!/Library/Application Support/iTerm2/
+!/Library/Application Support/Rectangle/
+--- stderr
+
+$ [alpha] dw hide add *.log --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Add hide rule `*.log` — requested by human <time>
+hide rules:
+  add `*.log` to hide
+--- stderr
+
+$ [alpha] dw hide add *.log --apply
+exit 0
+--- stdout
+applied Add hide rule `*.log` (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw hide remove *.log --apply
+exit 0
+--- stdout
+applied Remove hide rule `*.log` (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw settings list
+exit 0
+--- stdout
+Preferences (~/.config/dotwarden/config.toml):
+  fetch_interval_minutes   10                 default
+  unlock_timeout_minutes   15                 default
+  snapshot_retention_days  30                 default
+  snapshot_keep_per_file   5                  default
+  backup_warn_days         7                  default
+  diff_tool                -                  default
+  merge_tool               -                  default
+  editor                   -                  default
+  theme                    dark               default
+  theme.colors.accent      -                  default
+  theme.colors.border      -                  default
+  theme.colors.selected    -                  default
+  theme.colors.added       -                  default
+  theme.colors.removed     -                  default
+  theme.colors.warning     -                  default
+  theme.colors.error       -                  default
+  theme.colors.muted       -                  default
+
+Repository-wide (shared by every machine; changed through pending items):
+  default_branch           main               repository
+  git.user_name            Test User          global git config
+  git.user_email           test@example.com   global git config
+  git.signing_key          -                  default
+  git.sign_commits         -                  default
+  git.signing_format       -                  default
+  chezmoi.umask            -                  default
+
+Keys: 0 remapped (`dw settings keys` lists every action)
+--- stderr
+
+$ [alpha] dw settings get theme
+exit 0
+--- stdout
+dark
+--- stderr
+
+$ [alpha] dw settings set theme light --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would set theme to light in ~/.config/dotwarden/config.toml (was the default dark)
+--- stderr
+
+$ [alpha] dw settings set theme light
+exit 0
+--- stdout
+Set theme to light in ~/.config/dotwarden/config.toml (was the default dark)
+--- stderr
+
+$ [alpha] dw settings unset theme
+exit 0
+--- stdout
+Unset theme in ~/.config/dotwarden/config.toml: the default dark applies
+--- stderr
+
+$ [alpha] dw settings set default_branch trunk
+exit 0
+--- stdout
+Added #3: Set default_branch to trunk (repository-wide)
+next: dw pending apply 3
+--- stderr
+
+$ [alpha] dw pending drop --all
+exit 0
+--- stdout
+Dropped:
+  #3 Set default_branch to trunk (repository-wide)
+--- stderr
+
+$ [alpha] dw settings keys
+exit 0
+--- stdout
+Remap with `dw settings set keys.<scope>.<action> KEY` (or [keys.<scope>] in the preferences file).
+
+All panels (keys.global)
+  quit                   q Ctrl-C
+  help                   ?
+  menu                   x
+  review                 W
+  track                  t
+  sync                   S
+  fetch                  f
+  pull                   p
+  push                   P
+  undo                   z
+  values                 V
+  log                    @
+  refresh                r
+  settings               ,
+  lazygit                G
+  bigger view            +
+  smaller view           _
+  next panel             Tab
+  previous panel         Shift-Tab
+  status                 1
+  changes                2
+  git                    3
+  machines               4
+  pending                0
+  scroll down            J
+  scroll up              K
+  half page down         Ctrl-D
+  half page up           Ctrl-U
+  page down              PgDn
+  page up                PgUp
+  top                    Home
+  bottom                 End
+
+Status (keys.status)
+  track                  t
+  sync                   S
+  fetch                  f
+  pull                   p
+  push                   P
+  undo                   z
+  review                 W
+  previous panel         h ←
+  next panel             l →
+
+Files (keys.files)
+  track                  Space
+  track all              a
+  assign                 m
+  hide                   i
+  undo                   z
+  show hidden            .
+  variant                T
+  remove variant         D
+  editor                 e
+  open in app            o
+  copy path              y
+  encrypt                E
+  range                  v
+  drop all               A
+  history                H
+  values                 V
+  open                   l → Enter
+  back                   h ← Backspace
+  back                   Esc
+  back                   q
+  filter                 /
+  down                   j ↓
+  up                     k ↑
+  page down              PgDn
+  page up                PgUp
+  first                  < Home
+  last                   > End
+
+Changes · Local (keys.changes_local)
+  stage                  Space
+  commit                 c
+  push                   P
+  pull                   p
+  undo                   z
+  track                  t
+  stage all              a
+  discard                d
+  stage lines            Enter
+  amend                  A
+  assign                 m
+  variant                T
+  remove variant         D
+  editor                 e
+  open in app            o
+  copy path              y
+  history                H
+  close all              -
+  open all               =
+  filter                 /
+  clear filter           Esc
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Changes · Folder (keys.changes_dir)
+  stage folder           Space
+  open/close             Enter
+  commit                 c
+  push                   P
+  pull                   p
+  undo                   z
+  track                  t
+  stage all              a
+  close all              -
+  open all               =
+  filter                 /
+  clear filter           Esc
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Changes · Staged (keys.changes_staged)
+  unstage                Space
+  commit                 c
+  push                   P
+  pull                   p
+  undo                   z
+  track                  t
+  stage all              a
+  unstage lines          Enter
+  amend                  A
+  assign                 m
+  variant                T
+  remove variant         D
+  editor                 e
+  open in app            o
+  copy path              y
+  history                H
+  close all              -
+  open all               =
+  filter                 /
+  clear filter           Esc
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Changes · Incoming (keys.changes_incoming)
+  apply                  Space Enter
+  apply all              a
+  fetch                  f
+  commit                 c
+  assign                 m
+  variant                T
+  remove variant         D
+  editor                 e
+  open in app            o
+  copy path              y
+  history                H
+  close all              -
+  open all               =
+  filter                 /
+  clear filter           Esc
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Changes · Conflicts (keys.changes_conflicts)
+  resolve                Enter
+  commit                 c
+  assign                 m
+  variant                T
+  remove variant         D
+  editor                 e
+  open in app            o
+  copy path              y
+  history                H
+  close all              -
+  open all               =
+  filter                 /
+  clear filter           Esc
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Git · Commits (keys.commits)
+  files                  Enter
+  revert                 r
+  restore                R
+  next tab               ]
+  pull                   p
+  push                   P
+  merge                  M
+  continue               C
+  abort                  X
+  all history            Esc
+  previous tab           [
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Git · Files of a commit (keys.commit_files)
+  diff                   Enter l →
+  back                   Esc h ←
+  down                   j ↓
+  up                     k ↑
+
+Git · Diff of a commit file (keys.commit_diff)
+  back                   Esc h ←
+  scroll down            j ↓
+  scroll up              k ↑
+  page down              PgDn
+  page up                PgUp
+  top                    < Home
+  bottom                 > End
+
+Git · Branches (keys.branches)
+  switch                 Enter
+  create                 n
+  delete                 d
+  force delete           D
+  next tab               ]
+  previous tab           [
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Git · Remotes (keys.remotes)
+  add                    n
+  remove                 d
+  next tab               ]
+  previous tab           [
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Git · Stash (keys.stash)
+  stash                  s
+  pop                    Enter
+  drop                   d
+  next tab               ]
+  previous tab           [
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Machines (keys.machines)
+  preview                Enter
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Pending (keys.pending)
+  review                 Enter
+  check                  Space
+  drop                   d
+  down                   j ↓
+  up                     k ↑
+  previous panel         h ←
+  next panel             l →
+
+Values (keys.values)
+  edit                   Enter e
+  close                  Esc
+  show                   Space
+  override               o
+  wire                   w
+  unset                  -
+  set variable           n
+  add secret             s
+  unlock                 u
+  lock                   L
+  help                   ?
+  down                   j ↓
+  up                     k ↑
+
+Values · typing a value (keys.value_input)
+  save                   Enter
+  cancel                 Esc
+  delete                 Backspace
+
+Conflict (keys.conflict)
+  local                  l
+  incoming               i
+  both                   b
+  write                  w Enter
+  editor                 e
+  cancel                 Esc
+  help                   ?
+  next hunk              j ↓
+  previous hunk          k ↑
+
+Conflict · write (keys.conflict_confirm)
+  write                  y Enter
+  cancel                 n Esc
+
+Stage lines (keys.staging)
+  stage line             Space Enter
+  stage hunk             a
+  next hunk              ] Tab
+  previous hunk          [ Shift-Tab
+  back                   Esc q
+  help                   ?
+  down                   j ↓
+  up                     k ↑
+
+Unstage lines (keys.unstaging)
+  unstage line           Space Enter
+  unstage hunk           a
+  next hunk              ] Tab
+  previous hunk          [ Shift-Tab
+  back                   Esc q
+  help                   ?
+  down                   j ↓
+  up                     k ↑
+
+Help (keys.help)
+  close                  Esc ?
+  scroll                 j ↓
+  scroll up              k ↑
+  page down              PgDn
+  page up                PgUp
+
+Menu (keys.menu)
+  run                    Enter
+  close                  Esc
+  down                   j ↓
+  up                     k ↑
+
+Filter (keys.filter)
+  keep                   Enter
+  clear                  Esc
+  delete                 Backspace
+  down                   ↓
+  up                     ↑
+
+Review (keys.review)
+  check                  Space
+  apply checked          Enter
+  cancel                 Esc
+  move                   j ↓
+  up                     k ↑
+
+Result (keys.result)
+  close                  Enter Esc
+
+Details (keys.details)
+  close                  Esc Enter q
+  scroll                 j ↓
+  scroll up              k ↑
+  page down              PgDn
+  page up                PgUp
+
+Commit (keys.commit)
+  commit                 Enter
+  new line               Ctrl-J Alt-Enter Shift-Enter
+  cancel                 Esc
+  delete                 Backspace
+
+Discard (keys.confirm_discard)
+  discard                y
+  cancel                 n Esc
+
+Untrack (keys.confirm_untrack)
+  untrack                y
+  cancel                 n Esc
+
+Apply (keys.confirm_apply)
+  apply                  y
+  cancel                 n Esc
+
+Push (keys.confirm_push)
+  push                   y
+  cancel                 n Esc
+
+Revert (keys.confirm_revert)
+  revert                 y
+  cancel                 n Esc
+
+Git preview (keys.git_confirm)
+  confirm                y
+  cancel                 n Esc
+
+Sync (keys.sync)
+  sync                   y
+  cancel                 n Esc
+
+Sync (keys.sync_locked)
+  sync without them      y
+  unlock                 u
+  cancel                 n Esc
+
+Sync: unlock the vault (keys.sync_unlock)
+  unlock                 Enter
+  back                   Esc
+  delete                 Backspace
+
+New branch (keys.new_branch)
+  preview                Enter
+  cancel                 Esc
+  delete                 Backspace
+
+New remote (keys.remote_name)
+  next                   Enter
+  cancel                 Esc
+  delete                 Backspace
+
+New remote (keys.remote_url)
+  preview                Enter
+  cancel                 Esc
+  delete                 Backspace
+
+Assign (keys.assign)
+  cycle                  Space
+  include                i
+  exclude                x
+  none                   -
+  apply                  Enter
+  cancel                 Esc
+  down                   j ↓
+  up                     k ↑
+
+Variant (keys.variant)
+  add variant            Enter
+  cancel                 Esc
+  move                   j ↓
+  up                     k ↑
+
+Log (keys.log)
+  next tab               ]
+  actor                  a
+  close                  Esc @
+  previous tab           [
+  help                   ?
+  scroll down            j J ↓
+  scroll up              k K ↑
+  half page down         Ctrl-D
+  half page up           Ctrl-U
+  page down              PgDn
+  page up                PgUp
+  top                    Home
+  bottom                 End
+
+Remove variant (keys.variant_remove)
+  remove variant         Enter
+  cancel                 Esc
+  move                   j ↓
+  up                     k ↑
+
+Unset (keys.value_unset)
+  unset                  Enter
+  cancel                 Esc
+  move                   j ↓
+  up                     k ↑
+
+Wire (keys.wire_path)
+  wire                   Enter
+  literal                Tab
+  back                   Esc
+  delete                 Backspace
+  down                   ↓
+  up                     ↑
+
+Onboarding (keys.onboard_menu)
+  down                   j ↓
+  up                     k ↑
+  choose                 Enter
+  quit                   q
+
+Onboarding · question (keys.onboard_input)
+  continue               Enter
+  back                   Esc
+  delete                 Backspace
+
+Onboarding · question (keys.onboard_gh)
+  continue               Enter
+  type a URL             Tab
+  back                   Esc
+  delete                 Backspace
+
+Onboarding · question (keys.onboard_ask)
+  yes                    Enter
+  skip                   s
+  back                   Esc
+
+Onboarding · confirm (keys.onboard_confirm)
+  yes                    y
+  back                   n Esc
+
+Onboarding · first files (keys.onboard_pick)
+  check                  Space
+  continue               Enter
+  back                   Esc
+  down                   j ↓
+  up                     k ↑
+
+Onboarding · step done (keys.onboard_done)
+  continue               Enter
+  back                   Esc
+
+Onboarding · step done (keys.onboard_done_first)
+  continue               Enter
+  quit                   q
+
+Onboarding · failed (keys.onboard_retry)
+  retry                  Enter
+  back                   Esc
+
+Onboarding · working (keys.onboard_working)
+
+Settings (keys.settings)
+  edit                   Enter e
+  reset                  -
+  undo                   z
+  filter                 /
+  close                  Esc
+  help                   ?
+  down                   j ↓
+  up                     k ↑
+
+Settings · filter (keys.settings_filter)
+  keep                   Enter
+  clear                  Esc
+  delete                 Backspace
+  down                   ↓
+  up                     ↑
+
+Settings · pick a value (keys.setting_pick)
+  set                    Enter
+  cancel                 Esc
+  move                   j ↓
+  up                     k ↑
+
+Settings · typing a value (keys.setting_input)
+  set                    Enter
+  cancel                 Esc
+  delete                 Backspace
+
+Settings · repository-wide (keys.setting_confirm)
+  add to pending         y
+  cancel                 n Esc
+
+Settings · new key (keys.key_capture)
+  cancel                 Esc
+--- stderr
+
+$ [alpha] dw settings get nonsense
+exit 2
+--- stdout
+--- stderr
+error: unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)
+
+$ [alpha] dw machine list
+exit 0
+--- stdout
+* alpha            darwin  macos        -
+--- stderr
+
+$ [alpha] dw machine add beta --platform linux --distribution ubuntu --apply
+exit 0
+--- stdout
+applied Register machine beta (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw machine rename beta gamma --apply
+exit 0
+--- stdout
+applied Rename machine beta to gamma (0 reference(s)) (staged 2 path(s); not committed)
+--- stderr
+
+$ [alpha] dw machine preview gamma
+exit 0
+--- stdout
+gamma would receive 5 tracked file(s):
+  ~/.a
+  ~/.b
+  ~/.config/app/x.conf
+  ~/.config/app/y.conf
+  ~/.config/app/z.conf
+--- stderr
+
+$ [alpha] dw assign .b --include platform:darwin --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Assign ~/.b (include platform:darwin) — requested by human <time>
+records:
+  ~/.b: all machines → include platform:darwin
+effects on registry machines:
+  ~/.b: stops applying on gamma
+--- stderr
+
+$ [alpha] dw assign .b --include platform:darwin --apply
+exit 0
+--- stdout
+applied Assign ~/.b (include platform:darwin) (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw variant add .b --target machine:gamma --apply
+exit 0
+--- stdout
+applied Add variant machine:gamma for ~/.b (staged 5 path(s); not committed)
+--- stderr
+
+$ [alpha] dw variant list
+exit 0
+--- stdout
+~/.b: this machine receives default
+  default  <- this machine
+  machine:gamma
+--- stderr
+
+$ [alpha] dw variant remove .b --target machine:gamma --apply
+exit 0
+--- stdout
+applied Remove variant machine:gamma of ~/.b (staged 5 path(s); not committed)
+--- stderr
+
+$ [alpha] dw values list
+exit 0
+--- stdout
+No values.
+--- stderr
+
+$ [alpha] dw stage .a
+exit 0
+--- stdout
+staged ~/.a
+--- stderr
+
+$ [alpha] dw commit -m size
+exit 0
+--- stdout
+committed <id> (3 file(s))
+--- stderr
+
+$ [alpha] dw values set-variable FONT 12 --apply
+exit 0
+--- stdout
+applied Set variable FONT to 12 (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw values show FONT
+exit 0
+--- stdout
+FONT (variable)
+  default: 12
+  this machine receives 12 (default)
+--- stderr
+
+$ [alpha] dw values wire .a FONT --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Wire FONT into ~/.a — requested by human <time>
+files:
+  ~ ~/.a  (updated)
+notes:
+  1 occurrence(s) of "12" on line(s) 1 become {{ includeTemplate "dotwarden/value" … "FONT" }}
+  ~/.a renders the same text on this machine; HOME is not changed
+  the stored file becomes a template; literal `{{` is escaped
+  warning: "12" is short; check that every occurrence is meant
+--- stderr
+
+$ [alpha] dw values wire .a FONT
+exit 0
+--- stdout
+Added #4: Wire FONT into ~/.a
+next: dw pending apply 4
+--- stderr
+
+$ [alpha] dw values unset-variable FONT --apply
+exit 0
+--- stdout
+applied Remove variable FONT (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw values set-variable SIZE 3 --apply
+exit 0
+--- stdout
+applied Set variable SIZE to 3 (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw values remove SIZE --apply
+exit 0
+--- stdout
+applied Remove variable SIZE (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw vault status
+exit 0
+--- stdout
+Vault: none
+--- stderr
+
+$ [alpha] dw vault init
+exit 0
+--- stdout
+Recovery code (shown once; store it somewhere safe, offline):
+  <recovery-code>
+Vault created and unlocked; its files are staged.
+next: dw sync
+--- stderr
+
+$ [alpha] dw values add-secret TOKEN
+exit 0
+--- stdout
+secret TOKEN stored in the vault (staged)
+--- stderr
+
+$ [alpha] dw values show TOKEN
+exit 0
+--- stdout
+TOKEN (secret)
+  default: ••••••
+  this machine receives •••••• (default)
+--- stderr
+
+$ [alpha] (agent fable) dw values show TOKEN
+exit 0
+--- stdout
+TOKEN (secret)
+  default: ••••••
+  this machine receives •••••• (default)
+--- stderr
+
+$ [alpha] dw vault lock
+exit 0
+--- stdout
+Vault locked.
+--- stderr
+
+$ [alpha] dw values show TOKEN
+exit 0
+--- stdout
+TOKEN (secret)
+  default: ••••••
+  this machine receives •••••• (default)
+--- stderr
+
+$ [alpha] dw vault unlock
+exit 0
+--- stdout
+Vault: unlocked (15m left)
+--- stderr
+
+$ [alpha] dw values unset-secret TOKEN --target machine:gamma --dry-run
+exit 1
+--- stdout
+--- stderr
+error: secret TOKEN has no override for machine:gamma
+
+$ [alpha] dw vault passwd
+exit 0
+--- stdout
+Passphrase changed on this machine (identity.age rewritten and staged).
+Other machines and new clones keep using the old passphrase until this change is backed up.
+next: dw sync
+--- stderr
+
+$ [alpha] dw vault recover
+exit 0
+--- stdout
+New passphrase set from the recovery code; vault unlocked (identity.age rewritten and staged).
+Other machines and new clones keep using the old passphrase until this change is backed up.
+next: dw sync
+--- stderr
+
+$ [alpha] dw vault unlock
+exit 0
+--- stdout
+Vault: unlocked (15m left)
+--- stderr
+
+$ [alpha] dw archive export <outside>/alpha.age
+exit 0
+--- stdout
+wrote <outside>/alpha.age (branch main, registry: alpha, gamma)
+warning: 5 staged change(s) are not in the archive; commit them first
+--- stderr
+
+$ [alpha] dw archive import <outside>/alpha.age --dry-run
+exit 1
+--- stdout
+--- stderr
+error: a repository already exists at <alpha>/home/.local/share/dotwarden/repo (remove it to start over)
+
+$ [alpha] dw encrypt .b --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Store ~/.b encrypted — requested by human <time>
+files:
+  ~ ~/.b  (updated)
+notes:
+  the content of ~/.b is encrypted to the vault recipient (no unlock needed); the repository keeps a stub template
+  viewing or applying it on a machine needs an unlock session
+  warning: earlier commits still contain the plaintext of ~/.b
+--- stderr
+
+$ [alpha] dw encrypt .b --apply
+exit 0
+--- stdout
+applied Store ~/.b encrypted (staged 3 path(s); not committed)
+--- stderr
+
+$ [alpha] dw untrack .config/app --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Untrack ~/.config/app (3 files) — requested by human <time>
+files:
+  - ~/.config/app/x.conf  (stop tracking; HOME keeps its copy)
+  - ~/.config/app/y.conf  (stop tracking; HOME keeps its copy)
+  - ~/.config/app/z.conf  (stop tracking; HOME keeps its copy)
+records:
+  stop recording ~/.config/app as a tracked folder
+notes:
+  HOME files are kept on every machine; they just stop syncing
+--- stderr
+
+$ [alpha] dw untrack .config/app --apply
+exit 0
+--- stdout
+applied Untrack ~/.config/app (3 files) (staged 4 path(s); not committed)
+--- stderr
+
+$ [alpha] dw upgrade-templates --dry-run
+exit 1
+--- stdout
+--- stderr
+error: the repository templates are up to date
+
+$ [alpha] dw commit -m more
+exit 0
+--- stdout
+committed <id> (12 file(s))
+--- stderr
+
+$ [alpha] dw discard .a --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Discard local changes to ~/.a (requested by human) — requested by human <time>
+files:
+  ~ ~/.a  (overwritten in HOME)
+notes:
+  a snapshot of the current files is taken first (`dw snapshot list`)
+--- stderr
+
+$ [alpha] dw discard .a
+exit 3
+--- stdout
+waiting for a human: #5 Discard local changes to ~/.a
+next: dw approve 5
+--- stderr
+
+$ [alpha] (agent fable) dw discard .a
+exit 3
+--- stdout
+already waiting for a human: #5 Discard local changes to ~/.a
+next: ask the human to run `dw approve 5`
+--- stderr
+
+$ [alpha] dw discard .a --yes
+exit 0
+--- stdout
+applied Discard local changes to ~/.a (requested by human) (snapshot <time> taken first)
+--- stderr
+
+$ [alpha] dw snapshot list
+exit 0
+--- stdout
+<time>  <time>    discard  human    ~/.a
+--- stderr
+
+$ [alpha] dw snapshot restore <time> --dry-run
+exit 0
+--- stdout
+would restore ~/.a
+--- stderr
+
+$ [alpha] dw revert HEAD --dry-run
+exit 0
+--- stdout
+Would revert <id> more:
+  home/.chezmoidata/dotwarden-values/TOKEN.toml
+  home/.chezmoidata/dotwarden.toml
+  home/.dotwarden/vault/files/<file-id>.age
+  home/.dotwarden/vault/identity.age
+  home/.dotwarden/vault/recipient.txt
+  home/.dotwarden/vault/recovery.age
+  home/.dotwarden/vault/secrets/TOKEN.age
+  home/dot_b
+  home/dot_b.tmpl
+  home/dot_config/app/x.conf
+  home/dot_config/app/y.conf
+  home/dot_config/app/z.conf
+--- stderr
+
+$ [alpha] dw revert HEAD
+exit 0
+--- stdout
+Reverted in <id>. Changed files are Incoming; use `dw apply`.
+--- stderr
+
+$ [alpha] dw restore --at HEAD~2 .a --dry-run
+exit 0
+--- stdout
+Restore candidate ~/.a, from <id> (Incoming; review then apply)
+--- stderr
+
+$ [alpha] dw restore --at HEAD~2 .a
+exit 0
+--- stdout
+Restore candidate ~/.a, from <id> (Incoming; review then apply)
+--- stderr
+
+$ [alpha] dw restore --clear .a
+exit 0
+--- stdout
+Clear candidate ~/.a, from <id> (Incoming; review then apply)
+--- stderr
+
+$ [alpha] dw branch list
+exit 0
+--- stdout
+* main (default)
+--- stderr
+
+$ [alpha] dw branch create topic
+exit 0
+--- stdout
+create topic; source paths: . HOME unchanged.
+--- stderr
+
+$ [alpha] dw branch switch topic
+exit 0
+--- stdout
+switch to topic; source paths: . HOME unchanged. Warning: non-default branch.
+--- stderr
+
+$ [alpha] dw branch switch main
+exit 0
+--- stdout
+switch to main; source paths: . HOME unchanged.
+--- stderr
+
+$ [alpha] dw branch delete topic --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Delete branch topic — requested by human <time>
+notes:
+  HOME is unchanged; the branch tip is checked again at approval
+--- stderr
+
+$ [alpha] dw branch delete topic
+exit 3
+--- stdout
+waiting for a human: #6 Delete branch topic
+next: dw approve 6
+--- stderr
+
+$ [alpha] (agent fable) dw branch delete topic
+exit 3
+--- stdout
+already waiting for a human: #6 Delete branch topic
+next: ask the human to run `dw approve 6`
+--- stderr
+
+$ [alpha] dw branch delete topic --yes
+exit 0
+--- stdout
+Deleted topic
+--- stderr
+
+$ [alpha] dw stash list
+exit 0
+--- stdout
+--- stderr
+
+$ [alpha] dw stash push --dry-run
+exit 0
+--- stdout
+Would push stash <time>: HOME .a; index 
+--- stderr
+
+$ [alpha] dw stash push --yes
+exit 0
+--- stdout
+Pushed stash <time>: HOME .a; index 
+--- stderr
+
+$ [alpha] dw stash list
+exit 0
+--- stdout
+<time> HOME: .a; index: 
+--- stderr
+
+$ [alpha] dw stash pop
+exit 3
+--- stdout
+--- stderr
+error: HOME: .a; index: ; preview with --dry-run and confirm with --yes
+
+$ [alpha] dw stash pop --yes
+exit 0
+--- stdout
+Popped <time>: HOME .a; index 
+--- stderr
+
+$ [alpha] dw stash push --yes
+exit 0
+--- stdout
+Pushed stash <time>: HOME .a; index 
+--- stderr
+
+$ [alpha] (agent fable) dw stash drop
+exit 3
+--- stdout
+waiting for a human: #7 Drop stash <time> (HOME: .a; index: )
+next: ask the human to run `dw approve 7`
+--- stderr
+
+$ [alpha] dw stash drop
+exit 3
+--- stdout
+already waiting for a human: #7 Drop stash <time> (HOME: .a; index: )
+next: dw approve 7
+--- stderr
+
+$ [alpha] dw machine retire gamma --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Retire machine gamma (0 assignment(s) change) — requested by human <time>
+records:
+  machine registry: gamma is marked retired and kept
+--- stderr
+
+$ [alpha] (agent fable) dw machine retire gamma
+exit 3
+--- stdout
+waiting for a human: #8 Retire machine gamma (0 assignment(s) change)
+next: ask the human to run `dw approve 8`
+--- stderr
+
+$ [alpha] dw approve
+exit 3
+--- stdout
+4 pending item(s) are waiting for a human's approval:
+  #5 Discard local changes to ~/.a — requested by human
+  #6 Delete branch topic — requested by human
+  #7 Drop stash <time> (HOME: .a; index: ) — requested by fable
+  #8 Retire machine gamma (0 assignment(s) change) — requested by fable
+next: dw approve
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+#4    human        Wire FONT into ~/.a  [stale]
+#5    human        Discard local changes to ~/.a (requested by human)  [stale]
+#6    human        Delete branch topic  [stale]
+#7    fable        Drop stash <time> (HOME: .a; index: )
+#8    fable        Retire machine gamma (0 assignment(s) change)
+--- stderr
+
+$ [alpha] dw machine retire gamma --yes
+exit 0
+--- stdout
+applied Retire machine gamma (0 assignment(s) change) (staged 1 path(s); not committed)
+--- stderr
+
+$ [alpha] dw pending drop --all
+exit 0
+--- stdout
+Dropped:
+  #4 Wire FONT into ~/.a
+  #5 Discard local changes to ~/.a (requested by human)
+  #6 Delete branch topic
+  #7 Drop stash <time> (HOME: .a; index: )
+  #8 Retire machine gamma (0 assignment(s) change)
+--- stderr
+
+$ [alpha] dw apply --all
+exit 0
+--- stdout
+Nothing incoming to apply.
+--- stderr
+
+$ [alpha] dw machine use alpha --dry-run
+exit 0
+--- stdout
+This computer would become alpha (darwin/macos)
+--- stderr
+
+$ [alpha] dw machine use alpha
+exit 0
+--- stdout
+This computer is now alpha (darwin/macos)
+--- stderr
+
+$ [alpha] dw skill
+exit 0
+--- stdout
+---
+name: dotwarden
+description: Manage dotfiles, variables and secrets across machines with the dotwarden CLI (`dw`). Use when asked to track, import, assign, commit or sync dotfiles, or when `dw` reports it needs approval.
+---
+
+# Using dotwarden (`dw`)
+
+Run every command with `--json` and read the exit code. Set `DOTWARDEN_AGENT=<your name>`
+so commits and the activity log name you. Preview any change with `--dry-run` first.
+
+## You may
+- Inspect: `dw status`, `ls`, `diff`, `log`, `show`, `pending`, `machine list`, `values list`.
+  Secret values are never shown; do not try to read them.
+- Track and untrack files, stage and unstage, assign files to machines, add variants.
+  With several paths, `dw track` adds the valid ones and lists refused ones under
+  `skipped` (path and reason; in human output one line, `skipped ~/x: reason — what to run`);
+  it exits 1 only when nothing was added. Read `skipped`.
+  For you `dw track` only adds pending items (a human in a terminal is asked
+  `Apply now?`); apply them with the `dw pending apply …` its `next` names.
+- Results carry `next` (`[{actor, command}]`; `dw status --json` lists up to three):
+  run the ones whose actor is you; a step whose actor is `human` is for the user.
+- Commit (`dw commit -m "..."`); your commits carry an `Agent:` trailer.
+- Back up in one step with `dw sync --json [-m "..."]`: it pulls (fast-forward only),
+  applies incoming files without local edits, stages every local and new file (files
+  with secrets and other refusals are listed under `skipped`), commits, and turns the
+  push into a pending item: exit 3 with the commit made locally. Exit 5 (conflict) or 4
+  (vault locked) means it stopped before staging; exit 1 on diverged history means
+  `dw pull` first. Preview with `dw sync --dry-run --json`. `dw status --json` reports
+  `backup` (last push, unbacked changes, `warning`).
+- Import an existing setup: `dw import --bare ~/.cfg --dry-run --json` (or
+  `--from-file LIST`, `-` for stdin) shows `grouping` (tracked folders, single files),
+  the items and `skipped` (hidden, missing, outside HOME, possible secret). Show the
+  user the skips, then run it without `--dry-run`: it only adds pending items (exit 1 when
+  nothing could be added). Review with `dw pending list --json`, apply with the
+  `dw pending apply …` its `next` names, then `dw sync --json`; its commit starts with
+  `Import from <DIR> at <hash>`. The old repository is only read; leave it alone.
+- Add secret placeholders and wire references (`dw values add-secret NAME --placeholder`,
+  `dw values wire`). A human sets the value.
+- Paths are HOME paths (`~/.zshrc`); never touch the repository directly.
+
+## A human must approve
+Push (a human's later successful push also clears your pending push item), discard, apply over local changes, history rewrite, branch delete, machine retire,
+remote add/remove and privacy confirmations. When you ask, dw adds a pending item marked
+"requested by <you>" and exits 3; `--json` carries `stop` and `next` (the human's
+command, e.g. `dw approve 4`). Do not retry or work around it. Tell the user to run that
+command in a terminal (`dw approve` alone walks everything waiting for them) or approve
+in the TUI, then continue. A push request with nothing ahead of the remote adds nothing;
+an approved push sends whatever is committed by then, so you need not ask again after
+committing more.
+
+`dw clone` run by an agent leaves the "Register machine" commit local and prints
+`run dw push to share this machine with the others`; ask the human to push.
+
+## Exit codes
+0 ok, 1 error, 2 usage, 3 needs approval (added to pending), 4 vault locked (ask the human
+to run `dw vault unlock`), 5 conflict (`dw resolve`), 6 public remote refused, 7 stale
+(state changed; re-read `dw status` and retry).
+
+## Never
+- Put secret values on a command line or in a file you write; use `dw values add-secret`.
+- Remove or edit `~/.local/state/dotwarden` or the repository by hand.
+- Add a remote that is public; dw refuses and so should you.
+--- stderr
+
+$ [alpha] dw skill --install <outside>/skills
+exit 0
+--- stdout
+Installed <outside>/skills/dotwarden/SKILL.md
+--- stderr
+
+$ [alpha] dw activity
+exit 0
+--- stdout
+<time>  human        restore  (exit 0)
+<time>  human        restore  (exit 0)
+<time>  human        branch create  (exit 0)
+<time>  human        branch switch  (exit 0)
+<time>  human        branch switch  (exit 0)
+<time>  human        branch delete  (exit 3)
+<time>  fable        branch delete  (exit 3)
+<time>  human        branch delete  (exit 0)
+<time>  human        stash push  (exit 0)
+<time>  human        stash pop  (exit 3)
+<time>  human        stash pop  (exit 0)
+<time>  human        stash push  (exit 0)
+<time>  fable        stash drop  (exit 3)
+<time>  human        stash drop  (exit 3)
+<time>  fable        machine retire  (exit 3)
+<time>  human        approve  (exit 3)
+<time>  human        machine retire  (exit 0)
+<time>  human        pending drop  (exit 0)
+<time>  human        apply  (exit 0)
+<time>  human        machine use  (exit 0)
+--- stderr
+
+$ [alpha] dw doctor
+exit 1
+--- stdout
+[ok] libexec            <checkout>/libexec
+[ok] chezmoi            chezmoi version v2.73.3, commit <id>, built at <time>, built by goreleaser (<checkout>/libexec/chezmoi)
+[ok] git                git version 2.56.0 (<checkout>/libexec/git/bin/git)
+[ok] delta              delta 0.20.1 (<checkout>/libexec/delta)
+[ok] git identity       Test User <test@example.com> (from the global git config)
+[ok] path: repository   ~/.local/share/dotwarden/repo
+[ok] path: chezmoi config ~/.local/share/dotwarden/chezmoi.toml
+[ok] path: chezmoi state ~/.local/state/dotwarden/chezmoistate.boltdb
+[ok] path: machine.toml ~/.local/state/dotwarden/machine.toml
+[ok] preferences        ~/.config/dotwarden/config.toml: the preferences are fine
+[ok] machine            alpha is in the machine registry
+[FAIL] repository state   branch main @ <id>, 1 uncommitted path(s)
+[ok] chezmoi config     matches the registered machine
+[ok] chezmoi templates  7 target(s) apply to this machine
+--- stderr
+
+$ [alpha] dw status --bogus
+exit 2
+--- stdout
+--- stderr
+error: unexpected argument '--bogus' found
+
+Usage: dotwarden status [OPTIONS]
+
+For more information, try '--help'.
+

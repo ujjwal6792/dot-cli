@@ -1,0 +1,576 @@
+$ [alpha] dw init --name alpha
+exit 0
+--- stdout
+Initialised repository at ~/.local/share/dotwarden/repo
+Registered machine alpha (darwin/macos)
+next: dw track ~/.gitconfig
+--- stderr
+
+$ [alpha] dw remote list
+exit 0
+--- stdout
+No remotes. Add one with `dw remote add NAME URL`.
+--- stderr
+
+$ [alpha] (agent fable) dw remote add origin <outside>/remote.git
+exit 3
+--- stdout
+waiting for a human: #1 Add remote origin (<outside>/remote.git)
+next: ask the human to run `dw approve 1`
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+#1    fable        Add remote origin (<outside>/remote.git) (requested by fable)
+--- stderr
+
+$ [alpha] dw pending drop --all
+exit 0
+--- stdout
+Dropped:
+  #1 Add remote origin (<outside>/remote.git) (requested by fable)
+--- stderr
+
+$ [alpha] dw remote add origin <outside>/remote.git --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Add remote origin (<outside>/remote.git) (requested by human) — requested by human <time>
+notes:
+  a local path: never public
+--- stderr
+
+$ [alpha] dw remote add origin <outside>/remote.git
+exit 3
+--- stdout
+waiting for a human: #2 Add remote origin (<outside>/remote.git)
+next: dw approve 2
+--- stderr
+
+$ [alpha] dw remote add origin <outside>/remote.git --yes
+exit 0
+--- stdout
+Added remote origin (<outside>/remote.git)
+removed pending #2: Add remote origin (<outside>/remote.git) (requested by human) (done)
+next: dw sync
+--- stderr
+
+$ [alpha] dw remote list
+exit 0
+--- stdout
+origin     <outside>/remote.git  [local]
+--- stderr
+
+$ [alpha] dw track .a --apply
+exit 0
+--- stdout
+applied Track ~/.a (staged 1 path(s); not committed)
+next: dw sync
+--- stderr
+
+$ [alpha] dw commit -m base
+exit 0
+--- stdout
+committed <id> (1 file(s))
+--- stderr
+
+$ [alpha] dw push --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Push main to origin (requested by human) — requested by human <time>
+notes:
+  origin (<outside>/remote.git): 3 commit(s) to push
+  visibility is checked again right before pushing; public remotes are refused
+--- stderr
+
+$ [alpha] dw push
+exit 3
+--- stdout
+waiting for a human: #3 Push main to origin
+next: dw approve 3
+--- stderr
+
+$ [alpha] (agent fable) dw push
+exit 3
+--- stdout
+already waiting for a human: #3 Push main to origin
+next: ask the human to run `dw approve 3`
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+#3    human        Push main to origin (requested by human)
+--- stderr
+
+$ [alpha] dw push --yes
+exit 0
+--- stdout
+Pushed main to origin
+removed pending #3: Push main to origin (requested by human) (satisfied by this push)
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+No pending items.
+--- stderr
+
+$ [alpha] dw push --yes
+exit 0
+--- stdout
+Nothing to push: origin already has main.
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 0)
+Remotes:       origin
+Pending items: 0
+Tracked:       1 file, 0 folders
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+--- stderr
+
+$ [beta] dw clone <outside>/remote.git --name beta --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would:
+  - clone <outside>/remote.git into <beta>/home/.local/share/dotwarden/repo
+  - register machine beta (darwin/macos)
+  - write <beta>/home/.local/share/dotwarden/chezmoi.toml
+  - write <beta>/home/.local/state/dotwarden/machine.toml
+  - name conflicts with the remote registry are only checked after cloning
+--- stderr
+
+$ [beta] dw clone <outside>/remote.git --name beta
+exit 0
+--- stdout
+Cloned repository at ~/.local/share/dotwarden/repo
+Registered machine beta (darwin/macos)
+Pushed the machine registration to origin
+1 incoming file(s)
+next: dw sync
+--- stderr
+
+$ [beta] dw status
+exit 0
+--- stdout
+Machine:       beta (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 0)
+Remotes:       origin
+Pending items: 0
+Tracked:       1 file, 0 folders
+Incoming: 1
+  new file  ~/.a
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw sync
+--- stderr
+
+$ [beta] dw apply --all
+exit 0
+--- stdout
+applied ~/.a
+--- stderr
+
+$ [beta] dw stage .a
+exit 0
+--- stdout
+staged ~/.a
+--- stderr
+
+$ [beta] dw commit -m beta edit
+exit 0
+--- stdout
+committed <id> (1 file(s))
+--- stderr
+
+$ [beta] dw push --yes
+exit 0
+--- stdout
+Pushed main to origin
+--- stderr
+
+$ [alpha] dw fetch --dry-run
+exit 0
+--- stdout
+Would fetch origin.
+--- stderr
+
+$ [alpha] dw fetch
+exit 0
+--- stdout
+Fetched origin. Ahead 0, behind 2.
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 2)
+Remotes:       origin
+Pending items: 0
+Tracked:       1 file, 0 folders
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+--- stderr
+
+$ [alpha] dw pull --dry-run
+exit 0
+--- stdout
+Would pull from origin: fast-forward (2 behind, 0 ahead, 2 file(s) changed).
+--- stderr
+
+$ [alpha] dw pull
+exit 0
+--- stdout
+Fast-forwarded 2 commit(s) from origin (2 file(s) changed). 1 incoming; apply with `dw apply`.
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 0)
+Remotes:       origin
+Pending items: 0
+Tracked:       1 file, 0 folders
+Incoming: 1
+  changed   ~/.a
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw sync
+--- stderr
+
+$ [alpha] dw apply --all --dry-run
+exit 0
+--- stdout
+would apply ~/.a
+--- stderr
+
+$ [alpha] dw apply .a
+exit 0
+--- stdout
+applied ~/.a
+snapshot <time> taken first
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 0)
+Remotes:       origin
+Pending items: 0
+Tracked:       1 file, 0 folders
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+--- stderr
+
+$ [beta] dw sync -m beta again --yes
+exit 0
+--- stdout
+Sync beta (main with origin):
+  pull    origin has nothing new
+  stage   ~/.a
+  commit  beta again
+  push    1 commit(s) of main to origin
+staged  ~/.a
+committed <id> beta again
+pushed  main to origin
+--- stderr
+
+$ [alpha] dw pull
+exit 0
+--- stdout
+Fast-forwarded 1 commit(s) from origin (1 file(s) changed). 0 incoming; apply with `dw apply`.
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 0)
+Remotes:       origin
+Pending items: 0
+Tracked:       1 file, 0 folders
+Conflicts: 1
+  conflict  ~/.a
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw resolve ~/.a
+--- stderr
+
+$ [alpha] dw apply .a
+exit 5
+--- stdout
+--- stderr
+error: ~/.a changed here and in the repository; applying would lose a side. resolve it with `dw resolve`
+
+$ [alpha] dw resolve .a --dry-run
+exit 2
+--- stdout
+--- stderr
+error: choose --take local, --take incoming or --merge (in a terminal `dw resolve` asks)
+
+$ [alpha] (agent fable) dw resolve .a --take local
+exit 0
+--- stdout
+Resolved ~/.a with the local version; staged.
+--- stderr
+
+$ [alpha] dw resolve .a --take local
+exit 1
+--- stdout
+--- stderr
+error: ~/.a is not a conflict
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 0, behind 0)
+Remotes:       origin
+Backup state:  last pushed today · 1 unbacked
+Pending items: 0
+Tracked:       1 file, 0 folders
+Staged: 1
+  modified  ~/.a
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw sync
+--- stderr
+
+$ [alpha] dw commit -m alpha wins
+exit 0
+--- stdout
+committed <id> (1 file(s))
+--- stderr
+
+$ [beta] dw track .b --apply
+exit 0
+--- stdout
+applied Track ~/.b (staged 1 path(s); not committed)
+next: dw sync
+--- stderr
+
+$ [beta] dw sync -m beta b --yes
+exit 0
+--- stdout
+Sync beta (main with origin):
+  pull    origin has nothing new
+  staged  ~/.b (staged earlier)
+  commit  beta b
+  push    1 commit(s) of main to origin
+committed <id> beta b
+pushed  main to origin
+--- stderr
+
+$ [alpha] dw push --yes
+exit 1
+--- stdout
+--- stderr
+error: pushing main to origin (if it was rejected, `dw pull` first): git push failed: ! [rejected] main -> main (fetch first); error: failed to push some refs to '<outside>/remote.git'
+
+$ [alpha] dw pull
+exit 0
+--- stdout
+Rebased your commits onto 1 commit(s) from origin (2 file(s) changed). 1 incoming; apply with `dw apply`.
+--- stderr
+
+$ [alpha] dw pull --merge --dry-run
+exit 0
+--- stdout
+Would pull from origin: up-to-date (0 behind, 1 ahead, 0 file(s) changed).
+--- stderr
+
+$ [alpha] dw pull --merge
+exit 0
+--- stdout
+Already up to date with origin.
+--- stderr
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 1, behind 0)
+Remotes:       origin
+Backup state:  last pushed today · 1 unbacked
+Pending items: 0
+Tracked:       2 files, 0 folders
+Incoming: 1
+  new file  ~/.b
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw sync
+--- stderr
+
+$ [alpha] dw pull --continue
+exit 1
+--- stdout
+--- stderr
+error: no merge is in progress
+
+$ [alpha] dw pull --abort
+exit 1
+--- stdout
+--- stderr
+error: no merge is in progress
+
+$ [alpha] dw status
+exit 0
+--- stdout
+Machine:       alpha (darwin/macos)
+Branch:        main @ <id>
+Upstream:      origin/main (ahead 1, behind 0)
+Remotes:       origin
+Backup state:  last pushed today · 1 unbacked
+Pending items: 0
+Tracked:       2 files, 0 folders
+Incoming: 1
+  new file  ~/.b
+Vault:         none
+Repository:    ~/.local/share/dotwarden/repo
+Next:
+  dw sync
+--- stderr
+
+$ [alpha] dw sync --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed.
+Sync alpha (main with origin):
+  pull    origin had nothing new at the last fetch
+  apply   ~/.b
+  stage   ~/.a
+  commit  sync from alpha: 1 changed, 0 new (~/.a)
+  push    2 commit(s) of main to origin (waits for a human's approval)
+--- stderr
+
+$ [alpha] (agent fable) dw sync -m agent sync
+exit 3
+--- stdout
+Sync alpha (main with origin):
+  pull    origin has nothing new
+  apply   ~/.b
+  stage   ~/.a
+  commit  agent sync
+  push    2 commit(s) of main to origin (waits for a human's approval)
+applied ~/.b
+staged  ~/.a
+committed <id> agent sync (Agent: fable)
+waiting for a human: #4 Push main to origin
+next: ask the human to run `dw approve 4`
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+#4    fable        Push main to origin (requested by fable)
+--- stderr
+
+$ [alpha] dw stage .a
+exit 0
+--- stdout
+staged ~/.a
+--- stderr
+
+$ [alpha] dw commit -m later
+exit 0
+--- stdout
+committed <id> (1 file(s))
+--- stderr
+
+$ [alpha] dw pending apply --all --yes
+exit 0
+--- stdout
+applied #4 Push main to origin (requested by fable): pushed 3 commit(s) of main to origin
+--- stderr
+
+$ [alpha] dw pending list
+exit 0
+--- stdout
+No pending items.
+--- stderr
+
+$ [alpha] dw sync --yes
+exit 0
+--- stdout
+Sync alpha (main with origin):
+  pull    origin has nothing new
+  nothing to sync: everything is backed up
+--- stderr
+
+$ [alpha] dw sync
+exit 0
+--- stdout
+Sync alpha (main with origin):
+  pull    origin has nothing new
+  nothing to sync: everything is backed up
+--- stderr
+
+$ [beta] dw sync
+exit 0
+--- stdout
+Sync beta (main with origin):
+  pull    pulled 3 commit(s) from origin (1 file(s) changed)
+  apply   ~/.a
+applied ~/.a
+snapshot <time> holds what apply replaced; undo with `dw snapshot restore <time>`
+--- stderr
+
+$ [alpha] (agent fable) dw remote remove origin
+exit 3
+--- stdout
+waiting for a human: #5 Remove remote origin (<outside>/remote.git)
+next: ask the human to run `dw approve 5`
+--- stderr
+
+$ [alpha] dw remote remove origin --dry-run
+exit 0
+--- stdout
+Dry run: nothing was changed. Would add to the pending list:
+
+#- Remove remote origin (<outside>/remote.git) (requested by human) — requested by human <time>
+--- stderr
+
+$ [alpha] dw remote remove origin --yes
+exit 0
+--- stdout
+Removed remote origin
+--- stderr
+
+$ [alpha] dw pending drop --all
+exit 0
+--- stdout
+Dropped:
+  #5 Remove remote origin (<outside>/remote.git) (requested by fable)
+--- stderr
+
+$ [alpha] dw push --yes
+exit 1
+--- stdout
+--- stderr
+error: no remotes; add one with `dw remote add NAME URL`
+
