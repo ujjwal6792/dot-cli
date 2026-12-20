@@ -715,7 +715,7 @@ fn counts(store: &Store, reference: &str) -> Result<(u32, u32)> {
 
 // ---- fetch ---------------------------------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Fetched {
     pub remotes: Vec<String>,
     pub ahead: Option<u32>,
@@ -785,7 +785,24 @@ pub fn diverged_error(reference: &str, ahead: u32, behind: u32) -> anyhow::Error
     .into()
 }
 
-#[derive(Debug, Serialize)]
+/// A pull that cannot replay the local commits on the remote's: some are
+/// already on a remote or are merges. A merge can take the remote's in.
+#[derive(Debug)]
+pub struct Diverged(pub String);
+
+impl std::fmt::Display for Diverged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Diverged {}
+
+pub fn is_diverged(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<Diverged>().is_some())
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Pulled {
     pub remote: String,
     pub commits: u32,
@@ -797,7 +814,7 @@ pub struct Pulled {
     pub conflicts: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PullPlan {
     pub remote: String,
     pub ahead: u32,
@@ -894,6 +911,21 @@ fn conflict_error(files: &[String], what: &str) -> anyhow::Error {
 /// replayed (default) or merged; a rebase that conflicts is aborted, leaving the
 /// repository exactly as it was. HOME is never touched.
 pub fn pull(store: &Store, remote: Option<&str>, mode: PullMode) -> Result<Pulled> {
+    pull_checked(store, remote, mode, None)
+}
+
+/// [`pull`], refused as stale when, once fetched, the remote's commits and
+/// the local ones no longer number what `plan` said.
+pub fn pull_planned(store: &Store, plan: &PullPlan, mode: PullMode) -> Result<Pulled> {
+    pull_checked(store, Some(&plan.remote), mode, Some(plan))
+}
+
+fn pull_checked(
+    store: &Store,
+    remote: Option<&str>,
+    mode: PullMode,
+    plan: Option<&PullPlan>,
+) -> Result<Pulled> {
     let _lock = store.lock()?;
     if merge_in_progress(store) {
         bail!(
@@ -930,6 +962,17 @@ pub fn pull(store: &Store, remote: Option<&str>, mode: PullMode) -> Result<Pulle
     }
     crate::staging::ensure_repo_clean(store)?;
     let (ahead, behind) = counts(store, &reference)?;
+    if let Some(plan) = plan
+        && (plan.ahead, plan.behind) != (ahead, behind)
+    {
+        return Err(DwError::new(
+            Kind::Stale,
+            format!(
+                "{reference} moved since the plan: now {ahead} local commit(s), {behind} remote commit(s); nothing was pulled"
+            ),
+        )
+        .into());
+    }
     let done = |how, commits, files, conflicts| {
         Ok(Pulled {
             remote: remote.clone(),
@@ -1004,10 +1047,12 @@ fn rebase_unpushed(store: &Store, reference: &str, ahead: u32) -> Result<()> {
     .and_then(|n| n.parse::<u32>().ok())
     .unwrap_or(0);
     if local_only < ahead || merges > 0 {
-        bail!(
+        return Err(Diverged(
             "diverged: some local commits are already on a remote or are merges, so they are not rewritten; \
              use `dw pull --merge`"
-        );
+                .into(),
+        )
+        .into());
     }
     if store.git(&["rebase", "--quiet", reference]).is_ok() {
         return Ok(());

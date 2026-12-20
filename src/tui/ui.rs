@@ -2251,6 +2251,13 @@ fn draw_dialog(
             let lines: Vec<Line> = preview.lines().map(|s| Line::from(s.to_string())).collect();
             (format!(" {} ", git_title(op)), lines)
         }
+        Dialog::ConfirmMerge(plan) => (
+            format!(" Merge {} ", plan.remote),
+            crate::operation::pull::merge_lines(plan)
+                .into_iter()
+                .map(Line::from)
+                .collect(),
+        ),
         Dialog::ConfirmRevert(hash) => (
             format!(" Revert commit {hash} "),
             vec![

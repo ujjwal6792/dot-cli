@@ -14,9 +14,11 @@
 pub mod apply;
 pub mod discard;
 pub mod items;
+pub mod pull;
 pub mod push;
 pub mod remotes;
 pub mod repo_items;
+pub mod undo;
 
 use anyhow::Result;
 
@@ -119,6 +121,14 @@ pub enum Advice {
     Unlock(Vec<String>),
     /// A snapshot holds what was replaced; `None`: the one taken first.
     RestoreSnapshot(Option<String>),
+    /// History diverged and the local commits cannot be replayed: a merge
+    /// takes the remote's commits in.
+    Merge,
+    /// A merge waits on these stored files: resolve them, then continue it or
+    /// abort it.
+    FinishMerge(Vec<String>),
+    /// Files came in from the repository; applying writes them to HOME.
+    Incoming,
 }
 
 /// What an operation changed, so that a screen reads again only that.
@@ -399,6 +409,81 @@ mod tests {
             error: Some("permission denied".into()),
             ..Default::default()
         }));
+        out.extend(pull_sentences());
+        out
+    }
+
+    /// What fetch, pull, merges, undo and revert say.
+    fn pull_sentences() -> Vec<String> {
+        use crate::remote::{Fetched, PullPlan, Pulled};
+        let pulled = |how, conflicts: Vec<String>| Pulled {
+            remote: "origin".into(),
+            commits: 2,
+            files: 3,
+            how,
+            conflicts,
+        };
+        let plan = |why: Option<&str>, behind| PullPlan {
+            remote: "origin".into(),
+            ahead: 1,
+            behind,
+            how: "merge",
+            files: 3,
+            why: why.map(str::to_string),
+        };
+        let mut done = vec![
+            pull::Done::Fetched(Fetched {
+                remotes: vec!["origin".into()],
+                ahead: Some(1),
+                behind: Some(2),
+            }),
+            pull::Done::Fetched(Fetched {
+                remotes: vec!["origin".into(), "usb".into()],
+                ahead: None,
+                behind: None,
+            }),
+            pull::Done::Pulled(pulled("conflicts", vec!["home/dot_a".into()])),
+            pull::Done::Continued(pulled("merged", Vec::new())),
+            pull::Done::Aborted,
+        ];
+        for how in ["up-to-date", "fast-forward", "rebased", "merged"] {
+            done.push(pull::Done::Pulled(pulled(how, Vec::new())));
+        }
+        let mut out: Vec<String> = done.iter().flat_map(pull::Done::lines).collect();
+        out.extend(
+            pull::Done::Diverged {
+                plan: plan(None, 2),
+                message: String::new(),
+            }
+            .lines(),
+        );
+        out.extend(pull::merge_lines(&plan(
+            Some("staged changes are waiting"),
+            2,
+        )));
+        out.extend(pull::merge_lines(&plan(None, 0)));
+        out.extend(
+            undo::Done::Undone(crate::undo::Undone {
+                kind: "track".into(),
+                summary: "Track ~/.a".into(),
+                dry_run: false,
+                effects: Vec::new(),
+                snapshot: None,
+            })
+            .lines(),
+        );
+        out.extend(
+            undo::Done::Reverted(crate::history::Commit {
+                hash: "abc123def".into(),
+                short: "abc123d".into(),
+                author: "human".into(),
+                date: String::new(),
+                subject: "Track ~/.a".into(),
+                agent: None,
+                merge: false,
+            })
+            .lines(),
+        );
         out
     }
 

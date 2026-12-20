@@ -92,6 +92,8 @@ pub struct ActionReport {
     pub refused: Vec<std::path::PathBuf>,
     /// The sync plan to open the dialog with.
     pub sync_plan: Option<Box<crate::sync::Plan>>,
+    /// The merge to confirm, when history diverged.
+    pub merge_plan: Option<Box<crate::remote::PullPlan>>,
     /// Tracked entries `a` asks to untrack, for the confirmation dialog.
     pub confirm_untrack: Vec<crate::tui::app::BulkEntry>,
     /// The next step, said with its key.
@@ -146,7 +148,7 @@ pub enum Payload {
     Pending(Result<Box<List>, String>),
     /// The diff of the selected change, styled by delta when available.
     Diff(Result<ratatui::text::Text<'static>, String>),
-    Action(Result<ActionReport, Failure>),
+    Action(Result<Box<ActionReport>, Failure>),
     /// A background fetch: `None` when there was nothing to fetch from.
     Fetch(Result<Option<String>, String>),
     Registry(Result<Box<RegistryView>, String>),

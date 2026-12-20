@@ -27,3 +27,18 @@
   "Applied N of M item(s)" → the items' own lines (results dialog kept); an
   agent applying an item that needs a human → "already waiting for a human: #N
   …" (was a refusal); "Dropped #N: X (requested by …)" → "Dropped #N: X".
+- Part 6 (fetch, pull, merges, undo, revert): pull "Pulled N commit(s) from R:
+  see the Incoming tab" → "Fast-forwarded/Rebased your commits onto/Merged N
+  commit(s) from R (F file(s) changed) · Space in Changes · Incoming applies";
+  "Up to date with R" kept; "Merge conflicts: resolve in Changes → Conflicts,
+  then Git C (continue), or X (abort)" → "The merge stopped: N stored file(s)
+  conflict: … · Enter in Changes · Conflicts resolves, then C in Git · Commits
+  continues or X aborts"; "Merge committed; see Incoming" → "Merge committed ·
+  … applies"; "Merge aborted" → "Merge aborted; the repository is as it was
+  before the pull"; "Reverted in X; see Incoming" → "Reverted in X · … applies";
+  fetch and undo unchanged. Diverged history that cannot be replayed was an
+  error dialog naming `dw pull --merge`; now "History has diverged from R: …"
+  with "M in Git · Commits merges the remote's commits in", and the merge's
+  confirmation opens with its plan. `M` now opens that confirmation (fetch, then
+  the plan) instead of merging at once; it uses the Git preview key scope, so
+  `dw keys` is unchanged. A merge whose remote moved since the plan is stale.

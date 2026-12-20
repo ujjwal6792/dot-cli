@@ -1553,7 +1553,13 @@ fn advised(store: &Store, advice: &crate::operation::Advice) -> Option<crate::ne
             false,
         )),
         // Said within the lines of their commands.
-        Advice::Undo | Advice::Resolve(_) | Advice::Unlock(_) | Advice::RestoreSnapshot(_) => None,
+        Advice::Undo
+        | Advice::Resolve(_)
+        | Advice::Unlock(_)
+        | Advice::RestoreSnapshot(_)
+        | Advice::Merge
+        | Advice::FinishMerge(_)
+        | Advice::Incoming => None,
     }
 }
 
@@ -1569,7 +1575,16 @@ pub(crate) fn stop_json(kind: Kind, message: &str) -> serde_json::Value {
 
 pub fn undo_cmd(store: &Store, dry_run: bool, json: bool) -> Result<ExitCode> {
     require_initialised(store)?;
-    let done = crate::undo::undo(store, dry_run)?;
+    let done = if dry_run {
+        crate::undo::undo(store, true)?
+    } else {
+        let crate::operation::What::Ran(crate::operation::undo::Done::Undone(u)) =
+            crate::operation::undo::undo(store)?.what
+        else {
+            unreachable!("undoing needs no human")
+        };
+        u
+    };
     if json {
         print_json(&done)?;
     } else {
@@ -1857,7 +1872,11 @@ pub fn fetch_cmd(store: &Store, all: bool, dry_run: bool, json: bool) -> Result<
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let f = remote::fetch(store, all, None)?;
+    let crate::operation::What::Ran(crate::operation::pull::Done::Fetched(f)) =
+        crate::operation::pull::fetch(store, all)?.what
+    else {
+        unreachable!("fetching needs no human")
+    };
     if json {
         print_json(&f)?;
     } else {
@@ -1893,10 +1912,21 @@ pub fn pull_cmd(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let p = match action {
-        Some("continue") => remote::pull_continue(store)?,
-        Some(_) => {
-            remote::pull_abort(store)?;
+    use crate::operation::{What, pull};
+    let outcome = match action {
+        Some("continue") => pull::merge_continue(store)?,
+        Some(_) => pull::merge_abort(store)?,
+        None => pull::pull(store, from, mode)?,
+    };
+    let What::Ran(done) = outcome.what else {
+        unreachable!("pulling needs no human")
+    };
+    let p = match done {
+        pull::Done::Pulled(p) | pull::Done::Continued(p) => p,
+        // The CLI says it as the error it always was.
+        pull::Done::Diverged { message, .. } => return Err(anyhow::anyhow!(message)),
+        pull::Done::Fetched(_) => unreachable!("a pull is not a fetch"),
+        pull::Done::Aborted => {
             if json {
                 print_json(&json!({"aborted": true}))?;
             } else {
@@ -1904,7 +1934,6 @@ pub fn pull_cmd(
             }
             return Ok(ExitCode::SUCCESS);
         }
-        None => remote::pull(store, from, mode)?,
     };
     let incoming = match changes::classify(store) {
         Ok(c) => c
@@ -2237,7 +2266,11 @@ pub fn revert_cmd(store: &Store, commit: &str, dry_run: bool, json: bool) -> Res
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let c = crate::history::revert(store, commit, changes::agent(store).as_deref())?;
+    let crate::operation::What::Ran(crate::operation::undo::Done::Reverted(c)) =
+        crate::operation::undo::revert(store, commit)?.what
+    else {
+        unreachable!("reverting needs no human")
+    };
     if json {
         print_json(&c)?;
     } else {

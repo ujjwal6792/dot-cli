@@ -127,6 +127,16 @@ fn repository_merge_hunks_write_only_stored_form_and_continue() {
     let mut tui = open(b);
     tui.press('3');
     tui.press('M');
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        flat.contains("Merging takes in 1 commit(s) from origin"),
+        "{flat}"
+    );
+    tui.press('y');
     assert_eq!(tui.app.focus, dotwarden::tui::app::Panel::Changes);
     assert_eq!(
         tui.app.selected_change().map(|c| c.state),
@@ -353,4 +363,51 @@ fn the_editor_session_gives_nvim_a_diff_and_returns_the_edited_merge() {
         .collect();
     assert!(args[1].starts_with("nvim -d "), "{args:?}");
     assert_eq!(args.len(), 6, "{args:?}");
+}
+
+#[test]
+fn a_pull_whose_commits_cannot_be_replayed_offers_the_merge_with_its_plan() {
+    let (a, b) = pair();
+    write(&b, ".b", "b\n");
+    b.dw_ok(&["track", ".b", "--apply"]);
+    b.dw_ok(&["commit", "-m", "beta"]);
+    // beta's commit is already on another remote, so it is not replayed.
+    let usb = b.root.path().join("usb.git");
+    b.git(
+        &b.home,
+        &["init", "--bare", "--quiet", usb.to_str().unwrap()],
+    );
+    let repo = b.dirs().repo();
+    b.git(&repo, &["remote", "add", "usb", usb.to_str().unwrap()]);
+    b.git(&repo, &["push", "--quiet", "usb", "main"]);
+    write(&a, ".a", "l1\nI2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n");
+    a.dw_ok(&["stage", ".a"]);
+    a.dw_ok(&["commit", "-m", "alpha"]);
+    a.dw_ok(&["push", "--yes"]);
+    let mut tui = open(b);
+    let before = tui.t.git(&repo, &["rev-parse", "HEAD"]);
+    tui.press('p');
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("History has diverged from origin"), "{flat}");
+    assert!(
+        flat.contains("Merging takes in 1 commit(s) from origin (1 file(s) changed) and keeps your 1 commit(s)"),
+        "{flat}"
+    );
+    assert_eq!(
+        tui.t.git(&repo, &["rev-parse", "HEAD"]),
+        before,
+        "nothing yet"
+    );
+    tui.press('y');
+    let parents = tui.t.git(&repo, &["rev-list", "--parents", "-n1", "HEAD"]);
+    assert_eq!(parents.split_whitespace().count(), 3, "a merge commit");
+    assert!(
+        tui.said().contains("Merged 1 commit(s) from origin"),
+        "{}",
+        tui.said()
+    );
 }

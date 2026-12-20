@@ -121,7 +121,10 @@ pub enum ActionReq {
     /// `z`: take back the last local action.
     Undo,
     Pull,
-    MergePull,
+    /// `M`: fetch, then plan the merge for the confirmation.
+    MergePlan,
+    /// The merge the human confirmed.
+    MergePull(Box<crate::remote::PullPlan>),
     ContinuePull,
     AbortPull,
     Revert(String),
@@ -641,6 +644,8 @@ pub enum Dialog {
         text: String,
     },
     ConfirmRevert(String),
+    /// The merge that takes the remote's commits in, to confirm.
+    ConfirmMerge(Box<crate::remote::PullPlan>),
     /// `m`: the assignment editor.
     Assign(AssignEditor),
     /// `D` (variant), `-` (override or variable) and `w` (file) pickers.
@@ -692,6 +697,8 @@ impl Dialog {
             Dialog::Sync(_) => Scope::Sync,
             Dialog::SyncUnlock { .. } => Scope::SyncUnlock,
             Dialog::ConfirmRevert(_) => Scope::ConfirmRevert,
+            // A preview with y, as the Git panel's other confirmations.
+            Dialog::ConfirmMerge(_) => Scope::GitConfirm,
             Dialog::Assign(e) if e.variant => Scope::Variant,
             Dialog::Assign(_) => Scope::Assign,
             Dialog::Pick(p) => match p.what {
@@ -1168,7 +1175,7 @@ impl App {
                 commands.lock().expect("command log").lock(&store);
             }
             sync();
-            Payload::Action(result.map_err(|e| {
+            Payload::Action(result.map(Box::new).map_err(|e| {
                 let (kind, message) = crate::error::classify(&e);
                 Failure { kind, message }
             }))
@@ -1514,6 +1521,7 @@ impl App {
                 let touched = r.as_ref().ok().and_then(|report| report.touched);
                 match r {
                     Ok(report) => {
+                        let report = *report;
                         if report.merge_conflicts {
                             self.focus = Panel::Changes;
                             self.select_on_status = Some(State::Conflict);
@@ -1539,6 +1547,9 @@ impl App {
                         }
                         if let Some(plan) = report.sync_plan {
                             self.dialog = Some(Dialog::Sync(plan));
+                        }
+                        if let Some(plan) = report.merge_plan {
+                            self.dialog = Some(Dialog::ConfirmMerge(plan));
                         }
                         if !report.confirm_untrack.is_empty() {
                             self.dialog = Some(Dialog::ConfirmUntrack(report.confirm_untrack));
@@ -1596,6 +1607,20 @@ impl App {
                 self.keymap.key_of(Scope::Values, Act::Unlock)
             ),
             Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
+            Advice::Merge => format!(
+                "{} in Git · Commits merges the remote's commits in",
+                self.keymap.key_of(Scope::Commits, Act::Merge)
+            ),
+            Advice::FinishMerge(_) => format!(
+                "{} in Changes · Conflicts resolves, then {} in Git · Commits continues or {} aborts",
+                self.keymap.key_of(Scope::ChangesConflicts, Act::Resolve),
+                self.keymap.key_of(Scope::Commits, Act::Continue),
+                self.keymap.key_of(Scope::Commits, Act::Abort)
+            ),
+            Advice::Incoming => format!(
+                "{} in Changes · Incoming applies",
+                self.keymap.key_of(Scope::ChangesIncoming, Act::Apply)
+            ),
         }
     }
 
@@ -1853,6 +1878,14 @@ impl App {
                 _ => {
                     handled = false;
                     self.dialog = Some(Dialog::GitConfirm { op, preview, guard })
+                }
+            },
+            Dialog::ConfirmMerge(plan) => match act {
+                Act::Yes => self.request_action(ActionReq::MergePull(plan)),
+                Act::Cancel => {}
+                _ => {
+                    handled = false;
+                    self.dialog = Some(Dialog::ConfirmMerge(plan))
                 }
             },
             Dialog::ConfirmRevert(hash) => match act {
@@ -3042,7 +3075,7 @@ impl App {
                     self.dialog = Some(Dialog::ConfirmRevert(c.hash.clone()));
                 }
             }
-            Act::Merge => self.request_action(ActionReq::MergePull),
+            Act::Merge => self.request_action(ActionReq::MergePlan),
             Act::Continue => self.request_action(ActionReq::ContinuePull),
             Act::Abort => self.request_action(ActionReq::AbortPull),
             _ => return false,
@@ -3916,6 +3949,7 @@ fn report(message: String) -> ActionReport {
         detail: None,
         refused: Vec::new(),
         sync_plan: None,
+        merge_plan: None,
         advice: Vec::new(),
         touched: None,
     }
@@ -4099,6 +4133,34 @@ fn said(
     })
 }
 
+/// What a fetch, a pull or a merge did, as the report of an action: diverged
+/// history opens the merge's confirmation, and a merge that stopped on
+/// conflicts goes to them.
+fn pull_said(
+    outcome: crate::operation::Outcome<crate::operation::pull::Done>,
+) -> anyhow::Result<ActionReport> {
+    use crate::operation::{What, pull};
+    let What::Ran(done) = outcome.what else {
+        unreachable!("pulling needs no human")
+    };
+    let mut lines = done.lines();
+    match done {
+        pull::Done::Diverged { plan, .. } => {
+            // The confirmation shows the merge.
+            lines.truncate(1);
+            Ok(ActionReport {
+                merge_plan: Some(Box::new(plan)),
+                ..said(lines, &outcome.advice, outcome.touched, 0)?
+            })
+        }
+        pull::Done::Pulled(p) if !p.conflicts.is_empty() => Ok(ActionReport {
+            merge_conflicts: true,
+            ..said(lines, &outcome.advice, outcome.touched, 0)?
+        }),
+        _ => said(lines, &outcome.advice, outcome.touched, 0),
+    }
+}
+
 /// Until an agent's requests in the TUI become pending items (T35): what the CLI
 /// makes a pending item for a human to approve, an agent is refused here and
 /// nothing changes. Unlocking and storing a secret are refused by the vault.
@@ -4177,27 +4239,24 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             )))
         }
         ActionReq::Revert(hash) => {
-            let c = crate::history::revert(store, &hash, changes::agent(store).as_deref())?;
-            Ok(report(format!("Reverted in {}; see Incoming", c.short)))
+            let o = crate::operation::undo::revert(store, &hash)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.code())
         }
-        ActionReq::MergePull => {
-            let p = crate::remote::pull(store, None, crate::remote::PullMode::Merge)?;
-            let mut r = report(if p.conflicts.is_empty() {
-                "Pulled; see Incoming".into()
-            } else {
-                "Merge conflicts: resolve in Changes → Conflicts, then Git C (continue), or X (abort)".into()
-            });
-            r.merge_conflicts = !p.conflicts.is_empty();
-            Ok(r)
+        ActionReq::MergePlan => {
+            let plan = crate::operation::pull::plan_merge(store)?;
+            Ok(ActionReport {
+                merge_plan: Some(Box::new(plan)),
+                touched: Some(crate::operation::Touched {
+                    status: true,
+                    commits: true,
+                    ..crate::operation::Touched::NONE
+                }),
+                ..report(String::new())
+            })
         }
-        ActionReq::ContinuePull => {
-            crate::remote::pull_continue(store)?;
-            Ok(report("Merge committed; see Incoming".into()))
-        }
-        ActionReq::AbortPull => {
-            crate::remote::pull_abort(store)?;
-            Ok(report("Merge aborted".into()))
-        }
+        ActionReq::MergePull(plan) => pull_said(crate::operation::pull::merge(store, &plan)?),
+        ActionReq::ContinuePull => pull_said(crate::operation::pull::merge_continue(store)?),
+        ActionReq::AbortPull => pull_said(crate::operation::pull::merge_abort(store)?),
         ActionReq::Bulk {
             entries,
             drop_only,
@@ -4363,6 +4422,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail,
                 refused,
                 sync_plan: None,
+                merge_plan: None,
                 advice,
                 touched: Some(touched),
             })
@@ -4386,6 +4446,7 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 detail: None,
                 refused: Vec::new(),
                 sync_plan: None,
+                merge_plan: None,
                 advice: Vec::new(),
                 touched: Some(crate::operation::Touched {
                     hide: true,
@@ -4491,29 +4552,15 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             Ok(report(format!("Resolved {}; staged", r.path)))
         }
         ActionReq::Undo => {
-            let done = crate::undo::undo(store, false)?;
-            Ok(report(format!("Undid: {}", done.summary)))
+            let o = crate::operation::undo::undo(store)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.code())
         }
-        ActionReq::Fetch => {
-            let f = crate::remote::fetch(store, true, None)?;
-            Ok(report(match (f.ahead, f.behind) {
-                (Some(a), Some(b)) => {
-                    format!("Fetched {}: ahead {a}, behind {b}", f.remotes.join(", "))
-                }
-                _ => format!("Fetched {}", f.remotes.join(", ")),
-            }))
-        }
-        ActionReq::Pull => {
-            let p = crate::remote::pull(store, None, crate::remote::PullMode::Rebase)?;
-            Ok(report(if p.commits == 0 {
-                format!("Up to date with {}", p.remote)
-            } else {
-                format!(
-                    "Pulled {} commit(s) from {}: see the Incoming tab",
-                    p.commits, p.remote
-                )
-            }))
-        }
+        ActionReq::Fetch => pull_said(crate::operation::pull::fetch(store, true)?),
+        ActionReq::Pull => pull_said(crate::operation::pull::pull(
+            store,
+            None,
+            crate::remote::PullMode::Rebase,
+        )?),
         ActionReq::Push => {
             use crate::operation::push;
             let plan = push::plan(store, &[crate::remote::default_remote(store)?])?;

@@ -597,3 +597,234 @@ fn pending_drop() {
         got
     });
 }
+
+/// What a fetch, pull or merge did: how it pulled, or its error.
+fn pull_got(r: anyhow::Result<Outcome<dotwarden::operation::pull::Done>>) -> Got {
+    use dotwarden::operation::pull::Done;
+    match r {
+        Ok(o) => {
+            let what = match &o.what {
+                What::Ran(Done::Fetched(_)) => "fetched",
+                What::Ran(Done::Pulled(p)) => p.how,
+                What::Ran(Done::Diverged { .. }) => {
+                    assert_eq!(o.advice, [dotwarden::operation::Advice::Merge]);
+                    "diverged"
+                }
+                What::Ran(Done::Continued(_)) => "continued",
+                What::Ran(Done::Aborted) => "aborted",
+                What::Pending { .. } => "pending",
+            };
+            (what, o.exit())
+        }
+        Err(e) => failed(&e),
+    }
+}
+
+/// [`machine`] pushed to a bare `origin`.
+fn with_origin() -> (TestEnv, PathBuf) {
+    let t = machine();
+    let url = bare(&t);
+    repo_git(&t, &["remote", "add", "origin", url.to_str().unwrap()]);
+    repo_git(&t, &["push", "--quiet", "-u", "origin", "main"]);
+    (t, url)
+}
+
+/// Another machine's commit of `name` on `url`.
+fn remote_commit(t: &TestEnv, url: &std::path::Path, name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("w");
+    let (u, w) = (url.to_str().unwrap(), work.to_str().unwrap());
+    t.git(&t.home, &["clone", "--quiet", u, w]);
+    fs::write(work.join("home").join(name), "r\n").unwrap();
+    t.git(&work, &["add", "-A"]);
+    let id = ["-c", "user.name=other", "-c", "user.email=o@example.com"];
+    t.git(
+        &work,
+        &[&id[..], &["commit", "--quiet", "-m", name]].concat(),
+    );
+    t.git(&work, &["push", "--quiet", "origin", "HEAD"]);
+}
+
+/// A local commit that is already on another remote (`usb`), with `origin`
+/// moved on: it cannot be replayed, only merged.
+fn diverged(t: &TestEnv, url: &std::path::Path) {
+    write(t, ".c", "c\n");
+    t.dw_ok(&["track", ".c", "--apply"]);
+    t.dw_ok(&["commit", "-m", "local"]);
+    let usb = t.root.path().join("usb.git");
+    t.git(
+        &t.home,
+        &["init", "--bare", "--quiet", usb.to_str().unwrap()],
+    );
+    repo_git(t, &["remote", "add", "usb", usb.to_str().unwrap()]);
+    repo_git(t, &["push", "--quiet", "usb", "main"]);
+    remote_commit(t, url, "dot_r");
+}
+
+fn head(t: &TestEnv) -> String {
+    repo_git(t, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn fetch() {
+    use dotwarden::operation::pull;
+    // Fetching needs no human and has no plan that could go stale; with no
+    // remote there is nothing to fetch from.
+    let table = [
+        (Agreed, Ready, ("fetched", 0)),
+        (NotAgreed, Ready, ("fetched", 0)),
+        (Agent, Ready, ("fetched", 0)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = if matches!(state, Nothing) {
+            machine()
+        } else {
+            let (t, url) = with_origin();
+            remote_commit(&t, &url, "dot_r");
+            t
+        };
+        let before = head(&t);
+        let got = pull_got(pull::fetch(&who.store(&t), false));
+        assert_eq!(head(&t), before, "a fetch moves only the remote's refs");
+        got
+    });
+}
+
+#[test]
+fn pull() {
+    use dotwarden::operation::pull;
+    use dotwarden::remote::PullMode;
+    // Pulling needs no human. It fetches and decides under one lock, so it has
+    // no plan that could go stale.
+    let table = [
+        (Agreed, Ready, ("fast-forward", 0)),
+        (NotAgreed, Ready, ("fast-forward", 0)),
+        (Agent, Ready, ("fast-forward", 0)),
+        (Agreed, Nothing, ("up-to-date", 0)),
+        (NotAgreed, Nothing, ("up-to-date", 0)),
+        (Agent, Nothing, ("up-to-date", 0)),
+    ];
+    check(&table, |who, state| {
+        let (t, url) = with_origin();
+        if matches!(state, Ready) {
+            remote_commit(&t, &url, "dot_r");
+        }
+        pull_got(pull::pull(&who.store(&t), None, PullMode::Rebase))
+    });
+}
+
+#[test]
+fn pull_of_commits_that_cannot_be_replayed_advises_a_merge() {
+    use dotwarden::operation::pull;
+    use dotwarden::remote::PullMode;
+    for who in [Agreed, NotAgreed, Agent] {
+        let (t, url) = with_origin();
+        diverged(&t, &url);
+        let before = head(&t);
+        let got = pull_got(pull::pull(&who.store(&t), None, PullMode::Rebase));
+        assert_eq!(got, ("diverged", 1), "{who:?}");
+        assert_eq!(head(&t), before, "nothing was pulled");
+    }
+}
+
+#[test]
+fn merge() {
+    use dotwarden::operation::pull;
+    // The merge the human confirmed; stale when the remote moved since the
+    // plan.
+    let table = [
+        (Agreed, Ready, ("merged", 0)),
+        (NotAgreed, Ready, ("merged", 0)),
+        (Agent, Ready, ("merged", 0)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        (Agreed, Nothing, ("up-to-date", 0)),
+        (NotAgreed, Nothing, ("up-to-date", 0)),
+        (Agent, Nothing, ("up-to-date", 0)),
+    ];
+    check(&table, |who, state| {
+        let (t, url) = with_origin();
+        if !matches!(state, Nothing) {
+            diverged(&t, &url);
+        }
+        let store = who.store(&t);
+        let plan = pull::plan_merge(&store).unwrap();
+        if matches!(state, Stale) {
+            remote_commit(&t, &url, "dot_s");
+        }
+        let before = head(&t);
+        let got = pull_got(pull::merge(&store, &plan));
+        assert_eq!(head(&t) != before, got.0 == "merged");
+        got
+    });
+}
+
+#[test]
+fn undo() {
+    use dotwarden::operation::undo;
+    let table = [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("ran", 0)),
+        // The repository changed since the action.
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        // An empty journal.
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = if matches!(state, Nothing) {
+            let t = TestEnv::new();
+            t.dw_ok(&["init", "--name", "alpha"]);
+            t
+        } else {
+            machine()
+        };
+        if !matches!(state, Nothing) {
+            write(&t, ".b", "b\n");
+            t.dw_ok(&["track", ".b", "--apply"]);
+        }
+        if matches!(state, Stale) {
+            repo_git(&t, &["commit", "--quiet", "-m", "by hand"]);
+        }
+        let got = one_got(undo::undo(&who.store(&t)));
+        if !matches!(state, Nothing) {
+            assert_eq!(tracks_b(&t), got.0 != "ran");
+        }
+        got
+    });
+}
+
+#[test]
+fn revert() {
+    use dotwarden::operation::undo;
+    // Reverting writes a new commit and needs no human; it has no plan that
+    // could go stale. An unknown commit is an error.
+    let table = [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("ran", 0)),
+        (Agreed, Nothing, ("error", 1)),
+        (NotAgreed, Nothing, ("error", 1)),
+        (Agent, Nothing, ("error", 1)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        let commit = if matches!(state, Nothing) {
+            "0000000"
+        } else {
+            "HEAD"
+        };
+        let before = head(&t);
+        let got = one_got(undo::revert(&who.store(&t), commit));
+        assert_eq!(head(&t) != before, got.0 == "ran");
+        got
+    });
+}
