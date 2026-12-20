@@ -443,7 +443,7 @@ apply → changes_incoming.apply, confirm_apply.apply, assign.apply
 apply all → changes_incoming.apply all
 apply checked → review.apply checked
 assign → files.assign, changes_local.assign, changes_staged.assign, changes_incoming.assign, changes_conflicts.assign
-back → files.back, files.back, files.back, commit_files.back, commit_diff.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
+back → files.back, commit_files.back, commit_diff.back, staging.back, unstaging.back, sync_unlock.back, wire_path.back, onboard_input.back, onboard_gh.back, onboard_ask.back, onboard_confirm.back, onboard_pick.back, onboard_done.back, onboard_retry.back
 bigger view → global.bigger view
 both → conflict.both
 bottom → global.bottom, commit_diff.bottom, log.bottom
