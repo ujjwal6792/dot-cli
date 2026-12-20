@@ -21,12 +21,6 @@ Built
 7. `gh` (with its time limits), `hostname` and the probe hook go through the seam; opener,
    clipboard and version probes already did.
 
-Recount (step 0), non-test source
-- `Command::new`: 26. Callers of the run helpers: 30 `exec::run*`, 94
-  `store.git`/`git_cancellable`/`chezmoi` calls, 23 command builders. The ticket's 101
-  matches none of these cuts.
-- Direct spawns left then: the commit editor, the CLI delta pipe, `vault.rs` (see below).
-
 Decisions
 - The scripted adapter is thread-local; TUI jobs run on other threads and keep the real one.
 - The git check of a local remote runs at add time, not at request time: an agent's queued
@@ -35,16 +29,8 @@ Decisions
   `plan_add_item` does it too, so a queued agent request carries the absolute path. A
   re-ask for a new pane width keeps the scroll and the old diff (`ask_diff(refit)`).
 
-Tests (48 binaries, 630 passed, 0 failed)
-- `exec`: a failing tool is a typed error; a slow tool times out, a cancelled one stops (scripted).
-- `tool`: table of captured git output (nothing spawned); the message keeps the fetch-first
-  line, drops the command line and git's advice lines; chezmoi is named by its subcommand.
-- `remote`: the probe's three answers (public, not public, unreachable) with no network.
-- `tests/remote.rs`: `nonsense` and a non-repository path are refused (exit 2); `~/r.git` and
-  `./r.git` are stored absolute, a queued agent request too; a rejected push keeps `(fetch first)`.
-- `tests/tui_changes.rs`: a width change keeps the scroll (fails without `refit`); `diffview`:
-  delta gets `--width` only when a width is known.
-- No existing test changed, but one unit test in `remote.rs` asserts `Failure`, not `is_auth_failure`.
+Tests (first parts): exec/tool/remote/diffview units on the scripted adapter; tests/remote.rs;
+tests/tui_changes.rs (a width change keeps the scroll). No existing test changed.
 
 Changed messages
 - Every failed tool: "`git push -- origin main` failed (exit status: 1): <last line>" is now
