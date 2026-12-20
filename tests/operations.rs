@@ -828,3 +828,102 @@ fn revert() {
         got
     });
 }
+
+/// What a sync's run did: ran, waits for a human, stale, or its error.
+fn sync_got(r: anyhow::Result<Outcome<dotwarden::operation::sync::Done>>) -> Got {
+    use dotwarden::operation::sync::Done;
+    match r {
+        Ok(o) => {
+            let what = match &o.what {
+                What::Ran(Done::Changed(_)) => "stale",
+                What::Ran(Done::Synced(d)) if d.pending_push_id.is_some() => "pending",
+                What::Ran(Done::Synced(_)) => "ran",
+                What::Pending { .. } => unreachable!("a sync's push waits within it"),
+            };
+            (what, o.exit())
+        }
+        Err(e) => failed(&e),
+    }
+}
+
+#[test]
+fn sync() {
+    use dotwarden::operation::sync::{Planned, plan, run};
+    use dotwarden::sync::Opts;
+    // The push needs a human: it runs when a human agreed to the plan, and
+    // waits otherwise while the rest runs. Only an agreed plan goes stale;
+    // anyone else's runs as it was made, and here finds nothing left to stage.
+    let table = [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("pending", 3)),
+        (Agent, Ready, ("pending", 3)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("ran", 0)),
+        (Agent, Stale, ("ran", 0)),
+        (Agreed, Nothing, ("ran", 0)),
+        (NotAgreed, Nothing, ("ran", 0)),
+        (Agent, Nothing, ("ran", 0)),
+    ];
+    check(&table, |who, state| {
+        let (t, url) = with_origin();
+        if !matches!(state, Nothing) {
+            write(&t, ".a", "two\n");
+        }
+        let store = who.store(&t);
+        let opts = Opts::default();
+        let What::Ran(Planned::Plan(p)) = plan(&store, &opts, who.agreed()).unwrap().what else {
+            panic!("a plan")
+        };
+        if matches!(state, Stale) {
+            // The edit the plan stages is gone.
+            write(&t, ".a", "one\n");
+        }
+        let remote = || {
+            t.git(
+                &t.home,
+                &["--git-dir", url.to_str().unwrap(), "rev-parse", "main"],
+            )
+        };
+        let before = remote();
+        let got = sync_got(run(&store, &opts, &p, who.agreed(), false));
+        let pushed = remote() != before;
+        assert_eq!(
+            pushed,
+            got.0 == "ran" && matches!(state, Ready),
+            "{who:?} {state:?} {got:?}"
+        );
+        assert_eq!(
+            pending(&t),
+            if got.0 == "pending" {
+                vec!["push".to_string()]
+            } else {
+                vec![]
+            },
+            "{who:?} {state:?}"
+        );
+        got
+    });
+}
+
+#[test]
+fn sync_of_history_a_fast_forward_cannot_take_in_advises_a_pull() {
+    use dotwarden::operation::sync::{Planned, plan};
+    use dotwarden::operation::{Advice, What};
+    for who in [Agreed, NotAgreed, Agent] {
+        let (t, url) = with_origin();
+        write(&t, ".a", "two\n");
+        t.dw_ok(&["stage", ".a"]);
+        t.dw_ok(&["commit", "-m", "local"]);
+        remote_commit(&t, &url, "dot_r");
+        let before = head(&t);
+        let o = plan(
+            &who.store(&t),
+            &dotwarden::sync::Opts::default(),
+            who.agreed(),
+        )
+        .unwrap();
+        assert!(matches!(o.what, What::Ran(Planned::Diverged(_))), "{who:?}");
+        assert_eq!(o.advice, [Advice::Pull]);
+        assert_eq!(head(&t), before, "nothing was pulled");
+    }
+}

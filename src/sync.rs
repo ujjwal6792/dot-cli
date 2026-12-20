@@ -334,7 +334,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 const VAULT_SKIP: &str = "needs the vault, which is locked — run `dw vault unlock`";
 
-const NO_REMOTE: &str =
+pub(crate) const NO_REMOTE: &str =
     "no remote yet: commits stay on this machine; add one with `dw remote add origin URL`";
 
 /// The remote to pull from and push to; `None` when there is no remote at all.

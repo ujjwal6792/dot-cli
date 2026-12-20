@@ -18,6 +18,7 @@ pub mod pull;
 pub mod push;
 pub mod remotes;
 pub mod repo_items;
+pub mod sync;
 pub mod undo;
 
 use anyhow::Result;
@@ -129,6 +130,9 @@ pub enum Advice {
     FinishMerge(Vec<String>),
     /// Files came in from the repository; applying writes them to HOME.
     Incoming,
+    /// History diverged where a sync's pull does not take it in: a pull
+    /// replays the local commits on the remote's.
+    Pull,
 }
 
 /// What an operation changed, so that a screen reads again only that.
@@ -410,6 +414,29 @@ mod tests {
             ..Default::default()
         }));
         out.extend(pull_sentences());
+        out.extend(sync_sentences());
+        out
+    }
+
+    /// What a sync says.
+    fn sync_sentences() -> Vec<String> {
+        use crate::sync::Done as Ran;
+        let ran = Ran {
+            applied: vec!["~/.a".into()],
+            staged: vec!["~/.b".into()],
+            vault_locked: vec!["~/.netrc".into()],
+            commit: Some("abc123d".into()),
+            pushed: Some("main to origin".into()),
+            warnings: vec![crate::sync::NO_REMOTE.into(), "something odd".into()],
+            pending_push: Some("#1 Push main to origin".into()),
+            pending_removed: vec![
+                "removed pending #2: Push main to origin (satisfied by this push)".into(),
+            ],
+            ..Default::default()
+        };
+        let mut out = sync::Done::Synced(Box::new(ran)).lines();
+        out.extend(sync::Done::Synced(Box::default()).lines());
+        out.extend(sync::diverged_lines());
         out
     }
 

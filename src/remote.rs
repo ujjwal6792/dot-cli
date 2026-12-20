@@ -775,18 +775,16 @@ pub enum PullMode {
 
 /// Why sync does not pull diverged history itself.
 pub fn diverged_error(reference: &str, ahead: u32, behind: u32) -> anyhow::Error {
-    DwError::new(
-        Kind::Error,
-        format!(
-            "history has diverged from {reference} ({ahead} local commit(s), {behind} remote commit(s)); \
-             run `dw pull` (it replays your unpushed commits), then `dw sync` again"
-        ),
-    )
+    Diverged(format!(
+        "history has diverged from {reference} ({ahead} local commit(s), {behind} remote commit(s)); \
+         run `dw pull` (it replays your unpushed commits), then `dw sync` again"
+    ))
     .into()
 }
 
-/// A pull that cannot replay the local commits on the remote's: some are
-/// already on a remote or are merges. A merge can take the remote's in.
+/// History that diverged where a pull does not take it in: a sync's pull
+/// fast-forwards only, and a pull cannot replay local commits that are already
+/// on a remote or are merges.
 #[derive(Debug)]
 pub struct Diverged(pub String);
 

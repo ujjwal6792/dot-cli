@@ -1617,6 +1617,7 @@ impl App {
                 self.keymap.key_of(Scope::Commits, Act::Continue),
                 self.keymap.key_of(Scope::Commits, Act::Abort)
             ),
+            Advice::Pull => format!("{} pulls", self.keymap.key_of(Scope::Global, Act::Pull)),
             Advice::Incoming => format!(
                 "{} in Changes · Incoming applies",
                 self.keymap.key_of(Scope::ChangesIncoming, Act::Apply)
@@ -4167,10 +4168,6 @@ fn pull_said(
 fn agent_refusal(store: &Store, req: &ActionReq) -> Option<String> {
     changes::agent(store)?;
     let (what, way) = match req {
-        ActionReq::Sync(plan) if plan.push_commits > 0 => (
-            "pushing in a sync",
-            "`dw sync` asks a human to approve the push",
-        ),
         ActionReq::Resolve(..) => (
             "resolving a conflict",
             "`dw resolve PATH` asks a human to approve it",
@@ -4574,14 +4571,24 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             )
         }
         ActionReq::SyncPlan => {
+            use crate::operation::sync::{self as op, Planned};
             let opts = crate::sync::Opts::default();
-            let pulled = crate::sync::pull(store, &opts)?;
-            let plan = crate::sync::plan(store, &opts, Some(pulled), crate::sync::PushMode::Run)?;
+            // The plan is shown to whoever asks; y is the human's yes.
+            let outcome = op::plan(store, &opts, true)?;
+            let crate::operation::What::Ran(planned) = outcome.what else {
+                unreachable!("planning needs no human")
+            };
+            let plan = match planned {
+                Planned::Plan(plan) => plan,
+                Planned::Diverged(_) => {
+                    return said(op::diverged_lines(), &outcome.advice, outcome.touched, 0);
+                }
+            };
             if plan.is_empty() {
                 return Ok(report("Nothing to sync: everything is backed up".into()));
             }
             Ok(ActionReport {
-                sync_plan: Some(Box::new(plan)),
+                sync_plan: Some(plan),
                 ..report("Sync plan ready: y runs it".into())
             })
         }
@@ -4593,53 +4600,33 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 });
             }
             let opts = crate::sync::Opts::default();
-            let now = crate::sync::plan(
-                store,
-                &opts,
-                Some(plan.pull.clone()),
-                crate::sync::PushMode::Run,
-            )?;
+            let now = crate::operation::sync::replan(store, &opts, &plan, true)?;
             Ok(ActionReport {
                 sync_plan: Some(Box::new(now)),
                 ..report("Vault unlocked: the plan is made again; y runs it".into())
             })
         }
         ActionReq::Sync(plan) => {
+            use crate::operation::sync::{self as op, Done};
             let opts = crate::sync::Opts::default();
-            if let Some(now) =
-                crate::sync::changed_since(store, &opts, &plan, crate::sync::PushMode::Run)?
-            {
-                return Ok(ActionReport {
-                    sync_plan: Some(Box::new(now)),
-                    ..report("HOME changed since the plan was shown: review the new plan".into())
-                });
-            }
-            let done = crate::sync::run(store, &opts, &plan, crate::sync::PushMode::Run, false);
-            let lines = done.lines();
-            let left_out = match done.vault_locked.len() {
-                0 => String::new(),
-                n => format!("; {n} need the vault and were left out (S, then u unlocks)"),
+            let outcome = op::run(store, &opts, &plan, true, false)?;
+            let crate::operation::What::Ran(done) = &outcome.what else {
+                unreachable!("a sync's push waits within it")
             };
-            if let Some(stop) = &done.stop {
-                let mut text = lines;
-                text.push(format!("sync stopped: {}", stop.message));
-                anyhow::bail!(text.join("\n"));
+            let mut lines = done.lines();
+            match done {
+                Done::Changed(now) => Ok(ActionReport {
+                    sync_plan: Some(now.clone()),
+                    ..report("HOME changed since the plan was shown: review the new plan".into())
+                }),
+                Done::Synced(d) => {
+                    if let Some(stop) = &d.stop {
+                        lines.push(format!("sync stopped: {}", stop.message));
+                        return said(lines, &[], outcome.touched, stop.code);
+                    }
+                    said(lines, &outcome.advice, outcome.touched, 0)
+                }
             }
-            Ok(report(if lines.is_empty() {
-                "Synced: nothing to do".into()
-            } else {
-                format!(
-                    "Synced: {} applied, {} staged{}{}{left_out}",
-                    done.applied.len(),
-                    done.staged.len(),
-                    done.commit
-                        .as_ref()
-                        .map_or(String::new(), |c| format!(", committed {c}")),
-                    done.pushed
-                        .as_ref()
-                        .map_or(String::new(), |p| format!(", pushed {p}"))
-                )
-            }))
         }
         ActionReq::Assign(paths, edits) => {
             let mut homes = Vec::new();

@@ -42,3 +42,13 @@
   confirmation opens with its plan. `M` now opens that confirmation (fetch, then
   the plan) instead of merging at once; it uses the Git preview key scope, so
   `dw keys` is unchanged. A merge whose remote moved since the plan is stale.
+- Part 7 (sync): "Synced: N applied, M staged, committed C, pushed P; K need the
+  vault and were left out (S, then u unlocks)" → "Synced: …" naming only what
+  happened, then "~/.x need the vault, which is locked, and were left out · u
+  in Values unlocks the vault"; a sync's warnings and removed pending pushes
+  are now shown. An agent's sync was refused ("pushing in a sync is for
+  humans…") and committed nothing; now it runs as in the CLI and its push
+  waits: "waiting for a human: #N Push … · a human approves it in Pending".
+  Diverged history in the sync's pull was an error naming `dw pull`; now
+  "History has diverged from the remote; a sync's pull does not take it in · p
+  pulls". A stopped sync is still an error dialog ending "sync stopped: …".

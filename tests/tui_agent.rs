@@ -98,7 +98,7 @@ fn an_agent_pressing_push_leaves_one_pending_push_and_the_remote_unmoved() {
 }
 
 #[test]
-fn the_push_of_a_sync_is_refused_and_nothing_is_committed() {
+fn an_agents_sync_commits_and_its_push_waits_for_a_human() {
     let (t, remote) = pushed();
     write(&t, ".a", "two\n");
     let before = remote_head(&t, &remote);
@@ -106,12 +106,22 @@ fn the_push_of_a_sync_is_refused_and_nothing_is_committed() {
     let mut tui = open(t);
     tui.press('S');
     tui.press('y');
-    assert_eq!(remote_head(&tui.t, &remote), before);
-    assert_eq!(
+    assert_eq!(remote_head(&tui.t, &remote), before, "nothing pushed");
+    assert_ne!(
         tui.t.git(&tui.t.dirs().repo(), &["rev-parse", "HEAD"]),
-        local
+        local,
+        "committed as in the CLI"
     );
-    tui.says_humans_only("pushing in a sync");
+    let flat = tui
+        .screen()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        flat.contains("waiting for a human: #1 Push main to origin"),
+        "{flat}"
+    );
+    assert!(flat.contains("a human approves it in Pending"), "{flat}");
 }
 
 #[test]

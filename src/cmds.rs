@@ -1559,7 +1559,8 @@ fn advised(store: &Store, advice: &crate::operation::Advice) -> Option<crate::ne
         | Advice::RestoreSnapshot(_)
         | Advice::Merge
         | Advice::FinishMerge(_)
-        | Advice::Incoming => None,
+        | Advice::Incoming
+        | Advice::Pull => None,
     }
 }
 
@@ -2464,18 +2465,18 @@ pub fn sync_cmd(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
-    use crate::sync::{self, PushMode};
+    use crate::operation::sync::{Done, Planned};
+    use crate::operation::{What, sync as op};
     use std::io::{BufRead, IsTerminal, Write};
     require_initialised(store)?;
     let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let agent = changes::agent(store).is_some();
-    let push = if agent || (!tty && !yes) {
-        PushMode::Pending
-    } else {
-        PushMode::Run
-    };
+    // A human in a terminal sees the plan and answers; `--yes` answers for one.
+    let agreed = tty || yes;
+    let asked = tty && !yes && !agent;
     if dry_run {
-        let plan = sync::plan(store, &opts, None, push)?;
+        let push = op::push_mode(store, agreed);
+        let plan = crate::sync::plan(store, &opts, None, push)?;
         if json {
             print_json(&json!({"dry_run": true, "plan": plan}))?;
         } else {
@@ -2487,15 +2488,19 @@ pub fn sync_cmd(
     if opts.edit && !tty {
         return Err(DwError::usage("-e needs a terminal; pass -m MESSAGE instead").into());
     }
-    let pulled = sync::pull(store, &opts)?;
-    let mut plan = sync::plan(store, &opts, Some(pulled), push)?;
+    let mut plan = match op::plan(store, &opts, agreed)?.what {
+        What::Ran(Planned::Plan(plan)) => *plan,
+        // The CLI says it as the error it always was.
+        What::Ran(Planned::Diverged(message)) => return Err(anyhow::anyhow!(message)),
+        What::Pending { .. } => unreachable!("planning needs no human"),
+    };
     if tty && !agent && plan.stop.is_none() && !plan.vault_locked.is_empty() {
         println!(
             "{} need the vault, which is locked.",
             plan.vault_locked.join(", ")
         );
         if unlock_in_terminal(store) {
-            plan = sync::plan(store, &opts, Some(plan.pull.clone()), push)?;
+            plan = op::replan(store, &opts, &plan, agreed)?;
         } else {
             println!("Going on without them: they are skipped and sync exits 4.");
         }
@@ -2503,34 +2508,34 @@ pub fn sync_cmd(
     if !json {
         plan.lines().iter().for_each(|l| println!("{l}"));
     }
-    loop {
+    let done = loop {
         // A known stop with nothing to apply first, or a plan that writes nothing,
         // needs no question (R3).
-        let Some(question) = plan.question() else {
-            break;
-        };
-        if !tty || yes || agent {
-            break;
-        }
-        print!("{question} [Y/n] ");
-        std::io::stdout().flush()?;
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        if !matches!(line.trim(), "" | "y" | "Y" | "yes") {
-            return Err(anyhow::anyhow!(
-                "cancelled; nothing was changed after the pull"
-            ));
-        }
-        match sync::changed_since(store, &opts, &plan, push)? {
-            None => break,
-            Some(now) => {
-                println!("\nHOME changed since this plan was made; the plan is now:");
-                now.lines().iter().for_each(|l| println!("{l}"));
-                plan = now;
+        if let Some(question) = plan.question()
+            && asked
+        {
+            print!("{question} [Y/n] ");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line)?;
+            if !matches!(line.trim(), "" | "y" | "Y" | "yes") {
+                return Err(anyhow::anyhow!(
+                    "cancelled; nothing was changed after the pull"
+                ));
             }
         }
-    }
-    let done = sync::run(store, &opts, &plan, push, tty);
+        match op::run(store, &opts, &plan, agreed, tty)?.what {
+            What::Ran(Done::Synced(done)) => break *done,
+            What::Ran(Done::Changed(now)) => {
+                if !json {
+                    println!("\nHOME changed since this plan was made; the plan is now:");
+                    now.lines().iter().for_each(|l| println!("{l}"));
+                }
+                plan = *now;
+            }
+            What::Pending { .. } => unreachable!("a sync's push waits within it"),
+        }
+    };
     let approve = done.pending_push_id.map(|id| format!("dw approve {id}"));
     if json {
         let mut v = json!({"plan": plan, "done": done});
