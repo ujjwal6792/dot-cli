@@ -203,6 +203,16 @@ fn release(dir: &Path, archives: &[&Path]) -> PathBuf {
     dir.to_path_buf()
 }
 
+/// Build a bundle into `out`; its directory, named for the crate's version.
+fn built(out: &Path) -> PathBuf {
+    let archive = bundle(out);
+    archive.with_file_name(format!(
+        "dotwarden-{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        platform()
+    ))
+}
+
 /// `bundle` (a bundle directory) re-archived as `version`.
 fn repack(bundle: &Path, version: &str) -> PathBuf {
     let out = bundle.parent().unwrap();
@@ -257,8 +267,8 @@ fn link(p: &Path) -> String {
 fn install_sh_verifies_installs_versioned_links_and_upgrades_keeping_the_previous() {
     let t = TestEnv::new();
     let base = t.root.path().canonicalize().unwrap();
-    let archive = bundle(&base.join("out"));
-    let v1 = release(&base.join("v1"), &[&archive]);
+    let bundle_dir = built(&base.join("out"));
+    let v1 = release(&base.join("v1"), &[&repack(&bundle_dir, "1.0.0")]);
     let script = install_sh(&v1, "1.0.0", "1.0.0-rc.2");
 
     // macOS's sh, and dash (Ubuntu's sh) to keep it POSIX.
@@ -278,7 +288,10 @@ fn install_sh_verifies_installs_versioned_links_and_upgrades_keeping_the_previou
             "{out}"
         );
         let o = Command::new(&dw).arg("--version").output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dotwarden 1.0.0");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout).trim(),
+            format!("dotwarden {}", env!("CARGO_PKG_VERSION"))
+        );
 
         // Re-running keeps the verified release; with ~/.local/bin on PATH, no advice.
         let bin = format!("{}:", home.join(".local/bin").display());
@@ -291,7 +304,6 @@ fn install_sh_verifies_installs_versioned_links_and_upgrades_keeping_the_previou
 
     // An upgrade switches current and keeps the old release as previous.
     let home = base.join("home-bin-dash");
-    let bundle_dir = archive.with_file_name(format!("dotwarden-1.0.0-{}", platform()));
     let v2 = release(&base.join("v2"), &[&repack(&bundle_dir, "1.0.1")]);
     let script = install_sh(&v2, "1.0.1", "");
     let (ok, out) = run_install("/bin/sh", &script, &home, &v2, "");
@@ -436,9 +448,8 @@ fn self_update_is_disabled_for_a_source_build() {
 fn self_update_checks_updates_prereleases_rolls_back_and_refuses_a_bad_download() {
     let mut t = TestEnv::new();
     let base = t.root.path().canonicalize().unwrap();
-    let archive = bundle(&base.join("out"));
-    let bundle_dir = archive.with_file_name(format!("dotwarden-1.0.0-{}", platform()));
-    let v100 = release(&base.join("v1.0.0"), &[&archive]);
+    let bundle_dir = built(&base.join("out"));
+    let v100 = release(&base.join("v1.0.0"), &[&repack(&bundle_dir, "1.0.0")]);
     let (ok, out) = run_install(
         "/bin/sh",
         &install_sh(&v100, "1.0.0", ""),
