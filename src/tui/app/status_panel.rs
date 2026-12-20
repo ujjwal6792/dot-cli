@@ -6,8 +6,25 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
 
-use super::{App, Load};
+use super::{ActionReq, App, Load, Planned};
+use crate::tui::actions::{Act, Scope};
 use crate::tui::ui::pal;
+
+impl App {
+    pub(super) fn status_act(&mut self, act: Act) -> bool {
+        match act {
+            Act::ExportArchive => {
+                self.open(super::flows::first_export());
+                true
+            }
+            Act::UpgradeTemplates => {
+                self.request_action(ActionReq::Plan(Planned::Templates));
+                true
+            }
+            _ => false,
+        }
+    }
+}
 
 /// The Status panel: the repository, this machine and the counts.
 pub(crate) fn draw_status(f: &mut Frame, app: &App, block: Block<'static>, area: Rect) {
@@ -80,6 +97,15 @@ pub(crate) fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                     }
                 );
                 lines.extend(plain(vault, " "));
+            }
+            if s.templates_outdated {
+                lines.push(Line::styled(
+                    format!(
+                        "templates outdated · {} upgrade",
+                        app.keymap.key_of(Scope::Status, Act::UpgradeTemplates)
+                    ),
+                    Style::default().fg(pal().warning),
+                ));
             }
             let blocked = s.variants.iter().filter(|v| v.clash.is_some()).count();
             if blocked > 0 {

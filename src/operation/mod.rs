@@ -12,15 +12,18 @@
 //! its command to the typed [`Advice`], the TUI its key.
 
 pub mod apply;
+pub mod archive;
 pub mod discard;
 pub mod git;
 pub mod index;
 pub mod items;
+pub mod machine;
 pub mod pull;
 pub mod push;
 pub mod remotes;
 pub mod repo_items;
 pub mod resolve;
+pub mod snapshot;
 pub mod sync;
 pub mod undo;
 pub mod vault;

@@ -510,6 +510,7 @@ All panels (keys.global)
   push                   P
   undo                   z
   values                 V
+  snapshots              Z
   log                    @
   refresh                r
   settings               ,
@@ -540,6 +541,8 @@ Status (keys.status)
   push                   P
   undo                   z
   review                 W
+  export archive         B
+  upgrade templates      U
   previous panel         h ←
   next panel             l →
 
@@ -750,6 +753,10 @@ Git · Stash (keys.stash)
 
 Machines (keys.machines)
   preview                Enter
+  add machine            n
+  rename machine         R
+  retire machine         d
+  use machine            u
   down                   j ↓
   up                     k ↑
   previous panel         h ←
@@ -775,6 +782,9 @@ Values (keys.values)
   add secret             s
   unlock                 u
   lock                   L
+  change passphrase      p
+  recover vault          R
+  remove value           D
   help                   ?
   down                   j ↓
   up                     k ↑
@@ -783,6 +793,23 @@ Values · typing a value (keys.value_input)
   save                   Enter
   cancel                 Esc
   delete                 Backspace
+
+Snapshots (keys.snapshots)
+  files                  Enter
+  unlock                 u
+  close                  Esc
+  down                   j ↓
+  up                     k ↑
+  help                   ?
+
+Snapshot files (keys.snapshot_files)
+  check                  Space
+  restore snapshot       r
+  unlock                 u
+  back                   Esc
+  down                   j ↓
+  up                     k ↑
+  help                   ?
 
 Conflict (keys.conflict)
   local                  l
@@ -886,6 +913,15 @@ Git preview (keys.git_confirm)
   confirm                y
   cancel                 n Esc
 
+Question (keys.question)
+  yes                    y
+  cancel                 n Esc
+
+Ask (keys.ask)
+  next                   Enter
+  cancel                 Esc
+  delete                 Backspace
+
 Sync (keys.sync)
   sync                   y
   cancel                 n Esc
@@ -970,7 +1006,9 @@ Onboarding (keys.onboard_menu)
   down                   j ↓
   up                     k ↑
   choose                 Enter
+  import archive         a
   quit                   q
+  help                   ?
 
 Onboarding · question (keys.onboard_input)
   continue               Enter

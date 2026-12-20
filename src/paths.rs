@@ -133,6 +133,16 @@ impl Dirs {
     }
 }
 
+/// A path as typed into a TUI field: a leading `~` is HOME (the CLI leaves
+/// that to the shell), a relative path is from where `dw` started.
+pub fn typed(home: &Path, cwd: &Path, text: &str) -> PathBuf {
+    match text.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => cwd.join(text),
+    }
+}
+
 /// Shorten `path` for display by replacing the HOME prefix with `~`.
 pub fn tilde(home: &Path, path: &Path) -> String {
     match path.strip_prefix(home) {
@@ -145,6 +155,16 @@ pub fn tilde(home: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_path_expands_a_leading_tilde_and_is_otherwise_from_the_cwd() {
+        let (home, cwd) = (Path::new("/h"), Path::new("/w"));
+        assert_eq!(typed(home, cwd, "~/a/b"), Path::new("/h/a/b"));
+        assert_eq!(typed(home, cwd, "~"), Path::new("/h"));
+        assert_eq!(typed(home, cwd, "a/b"), Path::new("/w/a/b"));
+        assert_eq!(typed(home, cwd, "/x/y"), Path::new("/x/y"));
+        assert_eq!(typed(home, cwd, "~x/y"), Path::new("/w/~x/y"));
+    }
 
     fn env(pairs: &[(&str, &str)]) -> Env {
         pairs

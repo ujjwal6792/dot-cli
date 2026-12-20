@@ -13,20 +13,24 @@ pub(super) mod changes_panel;
 mod conflict_screen;
 pub(super) mod files_panel;
 mod filter;
+pub(super) mod flows;
 pub(super) mod git_panel;
 mod log_screen;
 pub(super) mod machines_panel;
 pub(super) mod pending_panel;
 mod settings_screen;
+pub(super) mod snapshots_screen;
 mod staging_screen;
 pub(super) mod status_panel;
 mod values_screen;
 
 pub use conflict_screen::ConflictScreen;
 pub use filter::Filter;
+pub use flows::Planned;
 pub use log_screen::LogScreen;
 pub(crate) use log_screen::log_view;
 pub use settings_screen::{Group, SettingRow, SettingsScreen, key_label};
+pub use snapshots_screen::SnapshotsScreen;
 pub use staging_screen::{StagingRow, StagingScreen, staging_rows};
 pub use values_screen::{ValueEdit, ValueInput, ValuesScreen};
 
@@ -200,6 +204,49 @@ pub enum ActionReq {
     },
     Unlock(Secret),
     Lock,
+    OpenSnapshots,
+    /// `p`, `R`: check that the passphrase can be changed before asking.
+    OpenFlow(Act),
+    PlanExport {
+        file: String,
+        pass: Secret,
+    },
+    ExportArchive {
+        file: std::path::PathBuf,
+        pass: Secret,
+        force: bool,
+    },
+    Passwd {
+        old: Secret,
+        new: Secret,
+        repeated: Secret,
+    },
+    Recover {
+        code: Secret,
+        new: Secret,
+        repeated: Secret,
+    },
+    RestoreSnapshot {
+        id: String,
+        paths: Vec<String>,
+    },
+    /// Plan one pending item for its confirmation (machines, removing a
+    /// value, upgrading the templates).
+    Plan(Planned),
+    /// `y` on that confirmation: apply the item, as a human agreed to it.
+    ApplyItem(Box<Item>),
+    /// `u` in Machines: check that this computer can be that machine.
+    PlanUse(String),
+    UseMachine(String),
+    /// `-` on a secret: check the override exists, for the confirmation.
+    PlanUnsetSecret {
+        name: String,
+        target: String,
+    },
+    UnsetSecret {
+        name: String,
+        target: String,
+    },
     /// Write this finished text over the conflicting file (HOME-relative) and stage it.
     Resolve(String, Secret),
 }
@@ -651,7 +698,7 @@ impl App {
     pub fn panels(&self) -> Vec<Panel> {
         Panel::ALL
             .into_iter()
-            .filter(|p| *p != Panel::Machines || self.shows_machines())
+            .filter(|p| *p != Panel::Machines || self.shows_machines() || self.focus == *p)
             .collect()
     }
 
@@ -1414,6 +1461,11 @@ impl App {
                 })),
             ),
             Acted::Said(message) => (Said::plain(message), None),
+            Acted::Open(layer) => (Said::opened(), Some(layer)),
+            Acted::Done(lines, touched) => (Said::new(lines, Vec::new(), touched, None), None),
+            Acted::Reloaded(lines, touched, screen) => {
+                (Said::new(lines, Vec::new(), touched, None), Some(screen))
+            }
         };
         if said.failed.is_some() {
             return self.say(said);
@@ -1479,12 +1531,22 @@ impl App {
     /// Why an action failed: busy on the message line, the rest in the
     /// details.
     fn failed(&mut self, kind: crate::error::Kind, message: String) {
+        let mut asking = false;
         match self.held.take() {
-            Some(Back::Layer(back)) => self.layers.open(back),
+            Some(Back::Layer(back)) => {
+                asking = back.scope() == Scope::Ask;
+                self.layers.open(back)
+            }
             Some(Back::Value(input)) => self.keep_input(input),
             None => {}
         }
-        if kind == crate::error::Kind::Busy {
+        if asking && kind != crate::error::Kind::Busy {
+            // A refused secret reopens its first step empty; the reason is
+            // said on the message line so no dialog covers it.
+            let first = message.lines().next().unwrap_or_default();
+            super::log::append(&self.store.dirs.state_dir(), &message);
+            self.message = Some(first.to_string());
+        } else if kind == crate::error::Kind::Busy {
             self.message = Some(
                 "Busy: another dotwarden command holds the lock; nothing was changed, try again"
                     .into(),
@@ -1672,6 +1734,7 @@ impl App {
             Scope::CommitFiles => self.commit_files_act(act),
             Scope::CommitDiff => self.commit_diff_act(act),
             Scope::Branches | Scope::Remotes | Scope::Stash => self.git_list_act(act),
+            Scope::Status => self.status_act(act),
             Scope::Machines => self.machines_act(act),
             Scope::Pending => self.pending_act(act),
             _ => false,
@@ -1690,17 +1753,17 @@ impl App {
             }
             Act::NextPanel | Act::Right => self.shift_focus(1),
             Act::PrevPanel | Act::Left => self.shift_focus(-1),
+            Act::Focus(Panel::Machines) if self.registry.is_some() => self.focus = Panel::Machines,
             Act::Focus(p) if self.cycle().contains(&p) => self.focus = p,
             Act::Browse => self.open_browser(),
-            Act::Focus(Panel::Machines) => {
-                self.message = Some("Machines shows once a second machine is registered".into())
-            }
+            Act::Focus(Panel::Machines) => self.message = Some("The machines are loading".into()),
             Act::Focus(_) => self.message = Some("No pending items".into()),
             Act::Review => self.open_review(),
             Act::Values => {
                 self.open(ValuesScreen::default());
                 self.reload_values();
             }
+            Act::Snapshots => self.request_action(ActionReq::OpenSnapshots),
             Act::Settings => self.open_settings(),
             Act::Lazygit => self.open_lazygit(),
             Act::NextMode => self.screen_mode = self.screen_mode.shifted(1),
@@ -2171,7 +2234,10 @@ pub(crate) fn advised(
             "{} in Values unlocks the vault",
             keymap.key_of(Scope::Values, Act::Unlock)
         ),
-        Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
+        Advice::RestoreSnapshot(_) => format!(
+            "{} lists the snapshot that holds what was replaced",
+            keymap.key_of(Scope::Global, Act::Snapshots)
+        ),
         Advice::Merge => format!(
             "{} in Git · Commits merges the remote's commits in",
             keymap.key_of(Scope::Commits, Act::Merge)
@@ -2619,6 +2685,50 @@ impl ActionReq {
                 Acted::Vault(crate::operation::vault::unlock(store, &pass.0)?)
             }
             ActionReq::Lock => Acted::Vault(crate::operation::vault::lock(store)?),
+            ActionReq::OpenFlow(act) => {
+                let (what, first) = match act {
+                    Act::RecoverVault => ("recovering the vault", flows::first_recover()),
+                    _ => ("changing the passphrase", flows::first_passwd()),
+                };
+                crate::operation::vault::ready(store, what)?;
+                Acted::Open(Box::new(first))
+            }
+            ActionReq::PlanExport { file, pass } => flows::plan_export(store, &file, &pass)?,
+            ActionReq::ExportArchive { file, pass, force } => {
+                flows::export(store, &file, &pass, force)?
+            }
+            ActionReq::Passwd { old, new, repeated } => Acted::Vault(
+                crate::operation::vault::passwd(store, &old.0, &new.0, &repeated.0)?,
+            ),
+            ActionReq::Recover {
+                code,
+                new,
+                repeated,
+            } => Acted::Vault(crate::operation::vault::recover(
+                store,
+                &code.0,
+                &new.0,
+                &repeated.0,
+            )?),
+            ActionReq::OpenSnapshots => snapshots_screen::load(store)?,
+            ActionReq::RestoreSnapshot { id, paths } => {
+                snapshots_screen::restore(store, &id, &paths)?
+            }
+            ActionReq::Plan(p) => flows::plan_item(store, p)?,
+            ActionReq::ApplyItem(item) => Acted::Items(crate::operation::items::run(
+                store,
+                vec![*item],
+                crate::operation::items::Mode::Apply,
+                changes::agent(store).is_none(),
+            )?),
+            ActionReq::PlanUse(name) => flows::plan_use(store, &name)?,
+            ActionReq::UseMachine(name) => flows::use_machine(store, &name)?,
+            ActionReq::PlanUnsetSecret { name, target } => {
+                flows::plan_unset_secret(store, name, target)?
+            }
+            ActionReq::UnsetSecret { name, target } => Acted::Vault(
+                crate::operation::vault::unset_secret(store, &name, &target, false)?,
+            ),
             // The human's yes in the review; the results open in a dialog.
             ActionReq::Apply(ids) => Acted::Applied(crate::operation::items::apply_pending(
                 store,
@@ -3010,6 +3120,44 @@ mod tests {
                     "Stash 1 path",
                     String::new(),
                 ));
+                None
+            }
+            Scope::Question => {
+                a.open(confirm::question(
+                    "Retire machine".into(),
+                    vec!["Retire srv?".into()],
+                    ActionReq::Lock,
+                ));
+                None
+            }
+            Scope::Ask => layer(crate::tui::layer::ask::Ask::new(
+                "Add machine",
+                "New machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",
+                crate::tui::layer::ask::AskFor::AddMachine,
+                crate::tui::input::Mask::None,
+            )),
+            Scope::Snapshots | Scope::SnapshotFiles => {
+                a.open(snapshots_screen::SnapshotsScreen {
+                    rows: vec![snapshots_screen::SnapshotRow {
+                        snap: crate::snapshot::Snapshot {
+                            id: "s1".into(),
+                            created: String::new(),
+                            created_unix: 0,
+                            reason: "discard".into(),
+                            actor: "human".into(),
+                            files: Vec::new(),
+                        },
+                        plan: vec![crate::snapshot::RestorePlan {
+                            path: ".a".into(),
+                            kind: "file".into(),
+                            replaces: true,
+                        }],
+                    }],
+                    selected: 0,
+                    in_files: scope == Scope::SnapshotFiles,
+                    file_selected: 0,
+                    checked: Default::default(),
+                });
                 None
             }
             Scope::Sync => layer(SyncAsk(plan(false))),

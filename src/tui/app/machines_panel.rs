@@ -8,9 +8,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
-use super::{App, Load};
+use super::{ActionReq, App, Load, Planned};
 use crate::tui::actions::Act;
+use crate::tui::input::Mask;
 use crate::tui::jobs::{KEY_MACHINE, Payload};
+use crate::tui::layer::ask::{Ask, AskFor};
 use crate::tui::list;
 use crate::tui::ui::pal;
 
@@ -50,9 +52,41 @@ impl App {
                     Payload::MachinePreview { name, text }
                 });
             }
+            Act::AddMachine => self.open(Ask::new(
+                "Add machine",
+                "New machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",
+                AskFor::AddMachine,
+                Mask::None,
+            )),
+            Act::RenameMachine | Act::RetireMachine | Act::UseMachine => {
+                let Some(name) = self.selected_machine() else {
+                    self.message = Some("no machine selected".into());
+                    return true;
+                };
+                match act {
+                    Act::RenameMachine => self.open(Ask::new(
+                        "Rename machine",
+                        &format!("Rename {name} to:"),
+                        AskFor::RenameMachine(name),
+                        Mask::None,
+                    )),
+                    Act::RetireMachine => {
+                        self.request_action(ActionReq::Plan(Planned::MachineRetire(name)))
+                    }
+                    _ => self.request_action(ActionReq::PlanUse(name)),
+                }
+            }
             _ => return false,
         }
         true
+    }
+
+    fn selected_machine(&self) -> Option<String> {
+        self.registry
+            .as_ref()?
+            .machines
+            .get(self.machines_selected)
+            .map(|l| l.machine.name.clone())
     }
 }
 

@@ -110,11 +110,10 @@ pub fn status(store: &Store) -> Result<ExitCode> {
 
 pub fn passwd(store: &Store) -> Result<ExitCode> {
     require_initialised(store)?;
-    human_only(store, "changing the passphrase")?;
-    vault::recipient(store)?;
+    crate::operation::vault::ready(store, "changing the passphrase")?;
     let old = vault::read_secret(store, Prompt::Passphrase, "Current passphrase")?;
     let new = vault::read_new_passphrase(store, "New passphrase")?;
-    vault::passwd(store, &old, &new)?;
+    crate::operation::vault::passwd(store, &old, &new, &new)?;
     staged_identity(
         store,
         "Passphrase changed on this machine (identity.age rewritten and staged).",
@@ -123,11 +122,10 @@ pub fn passwd(store: &Store) -> Result<ExitCode> {
 
 pub fn recover(store: &Store) -> Result<ExitCode> {
     require_initialised(store)?;
-    human_only(store, "recovering the vault")?;
-    vault::recipient(store)?;
+    crate::operation::vault::ready(store, "recovering the vault")?;
     let code = vault::read_secret(store, Prompt::RecoveryCode, "Recovery code")?;
     let new = vault::read_new_passphrase(store, "New passphrase")?;
-    vault::recover(store, &code, &new)?;
+    crate::operation::vault::recover(store, &code, &new, &new)?;
     staged_identity(
         store,
         "New passphrase set from the recovery code; vault unlocked (identity.age rewritten and staged).",
@@ -204,22 +202,11 @@ pub fn add_secret(
 
 pub fn unset_secret(store: &Store, name: &str, target: &str, dry_run: bool) -> Result<ExitCode> {
     require_initialised(store)?;
-    if dry_run {
-        let meta = crate::secrets::read_meta(&store.repo());
-        if !meta
-            .get(name)
-            .is_some_and(|m| m.targets.iter().any(|t| t == target))
-        {
-            return Err(crate::error::refuse(format!(
-                "secret {name} has no override for {target}"
-            )));
-        }
-        return done(&format!(
-            "dry run: would remove the override of {name} for {target}"
-        ));
-    }
-    crate::secrets::unset_target(store, name, target)?;
-    done(&format!("override of {name} for {target} removed (staged)"))
+    let outcome = crate::operation::vault::unset_secret(store, name, target, dry_run)?;
+    let crate::operation::What::Ran(d) = &outcome.what else {
+        unreachable!("unsetting a secret needs no approval")
+    };
+    done(&d.lines().join("\n"))
 }
 
 pub fn upgrade_templates(store: &Store, apply: bool, dry_run: bool) -> Result<ExitCode> {

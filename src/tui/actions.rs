@@ -194,6 +194,19 @@ pub enum Act {
     UnsetValue,
     Unlock,
     Lock,
+    RemoveValue,
+    Snapshots,
+    RestoreSnapshot,
+    ChangePassphrase,
+    RecoverVault,
+    ExportArchive,
+    ImportArchive,
+    // Machines, Status.
+    AddMachine,
+    RenameMachine,
+    RetireMachine,
+    UseMachine,
+    UpgradeTemplates,
     // Log.
     Actor,
     // Conflict view.
@@ -279,6 +292,8 @@ pub enum Scope {
     Pending,
     Values,
     ValueInput,
+    Snapshots,
+    SnapshotFiles,
     Conflict,
     ConflictConfirm,
     Staging,
@@ -296,6 +311,8 @@ pub enum Scope {
     ConfirmPush,
     ConfirmRevert,
     GitConfirm,
+    Question,
+    Ask,
     Sync,
     SyncLocked,
     SyncUnlock,
@@ -358,6 +375,7 @@ impl Scope {
                 | Scope::Filter
                 | Scope::Commit
                 | Scope::SyncUnlock
+                | Scope::Ask
                 | Scope::NewBranch
                 | Scope::RemoteName
                 | Scope::RemoteUrl
@@ -366,7 +384,7 @@ impl Scope {
         )
     }
 
-    pub const ALL: [Scope; 63] = [
+    pub const ALL: [Scope; 67] = [
         Scope::Global,
         Scope::Status,
         Scope::Files,
@@ -385,6 +403,8 @@ impl Scope {
         Scope::Pending,
         Scope::Values,
         Scope::ValueInput,
+        Scope::Snapshots,
+        Scope::SnapshotFiles,
         Scope::Conflict,
         Scope::ConflictConfirm,
         Scope::Staging,
@@ -402,6 +422,8 @@ impl Scope {
         Scope::ConfirmPush,
         Scope::ConfirmRevert,
         Scope::GitConfirm,
+        Scope::Question,
+        Scope::Ask,
         Scope::Sync,
         Scope::SyncLocked,
         Scope::SyncUnlock,
@@ -459,6 +481,8 @@ impl Scope {
         matches!(
             self,
             Scope::Values
+                | Scope::Snapshots
+                | Scope::SnapshotFiles
                 | Scope::Settings
                 | Scope::Conflict
                 | Scope::Staging
@@ -515,6 +539,8 @@ impl Scope {
             Scope::Machines => "Machines",
             Scope::Pending => "Pending",
             Scope::Values => "Values",
+            Scope::Snapshots => "Snapshots",
+            Scope::SnapshotFiles => "Snapshot files",
             Scope::ValueInput => "Values · typing a value",
             Scope::Conflict => "Conflict",
             Scope::ConflictConfirm => "Conflict · write",
@@ -533,6 +559,8 @@ impl Scope {
             Scope::ConfirmPush => "Push",
             Scope::ConfirmRevert => "Revert",
             Scope::GitConfirm => "Git preview",
+            Scope::Question => "Question",
+            Scope::Ask => "Ask",
             Scope::Sync | Scope::SyncLocked => "Sync",
             Scope::SyncUnlock => "Sync: unlock the vault",
             Scope::NewBranch => "New branch",
@@ -771,6 +799,13 @@ const VALUES: Action = a!(
     "Open the Values screen (variables and secrets)",
     M
 );
+const SNAPSHOTS: Action = a!(
+    Act::Snapshots,
+    &[ch('Z')],
+    "snapshots",
+    "Open the snapshots: what was replaced, to put back in HOME",
+    M
+);
 const SCROLL_PAGE_UP: Action = a!(
     Act::PageUp,
     &[code(KeyCode::PageUp)],
@@ -882,6 +917,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     PUSH,
                     UNDO,
                     VALUES,
+                    SNAPSHOTS,
                     a!(
                         Act::Log,
                         &[ch('@')],
@@ -957,7 +993,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::Focus(Panel::Machines),
                         &[ch('4')],
                         "machines",
-                        "Focus Machines (shown from two machines on)",
+                        "Focus Machines (shown from two machines on; 4 shows it with one)",
                         H
                     ),
                     a!(
@@ -1026,7 +1062,35 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
-        Scope::Status => const { &[BROWSE, SYNC, FETCH, PULL, PUSH, UNDO, REVIEW, LEFT, RIGHT] },
+        Scope::Status => {
+            const {
+                &[
+                    BROWSE,
+                    SYNC,
+                    FETCH,
+                    PULL,
+                    PUSH,
+                    UNDO,
+                    REVIEW,
+                    a!(
+                        Act::ExportArchive,
+                        &[ch('B')],
+                        "export archive",
+                        "Write the repository and the vault to an archive file (passphrase, then y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::UpgradeTemplates,
+                        &[ch('U')],
+                        "upgrade templates",
+                        "Upgrade the repository templates when they are out of date (y/n)",
+                        F,
+                    ),
+                    LEFT,
+                    RIGHT,
+                ]
+            }
+        }
         Scope::Files => {
             const {
                 &[
@@ -1572,6 +1636,34 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Preview the tracked files the selected machine would receive",
                         F,
                     ),
+                    a!(
+                        Act::AddMachine,
+                        &[ch('n')],
+                        "add machine",
+                        "Register a machine: NAME PLATFORM DISTRIBUTION [FAMILY…]",
+                        F,
+                    ),
+                    a!(
+                        Act::RenameMachine,
+                        &[ch('R')],
+                        "rename machine",
+                        "Rename the selected machine",
+                        F,
+                    ),
+                    a!(
+                        Act::RetireMachine,
+                        &[ch('d')],
+                        "retire machine",
+                        "Retire the selected machine; the entry stays, marked retired (y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::UseMachine,
+                        &[ch('u')],
+                        "use machine",
+                        "Make this computer the selected machine (y/n)",
+                        F,
+                    ),
                     DOWN,
                     UP,
                     LEFT,
@@ -1646,7 +1738,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         Act::UnsetValue,
                         &[ch('-')],
                         "unset",
-                        "Remove one override of the selected variable, or the variable when no file uses it",
+                        "Remove one override of the selected variable or secret, or the variable when no file uses it",
                         F,
                     ),
                     a!(
@@ -1671,6 +1763,27 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     a!(Act::Lock, &[ch('L')], "lock", "Lock the vault", F),
+                    a!(
+                        Act::ChangePassphrase,
+                        &[ch('p')],
+                        "change passphrase",
+                        "Change the vault passphrase (masked steps, then y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::RecoverVault,
+                        &[ch('R')],
+                        "recover vault",
+                        "Set a new passphrase from the recovery code (masked steps, then y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::RemoveValue,
+                        &[ch('D')],
+                        "remove value",
+                        "Remove the selected variable or secret (y/n)",
+                        F,
+                    ),
                     HELP,
                     DOWN,
                     UP,
@@ -2026,6 +2139,29 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
+        Scope::Question => {
+            const {
+                &[
+                    a!(Act::Yes, &[ch('y')], "yes", "Do what the question says", F),
+                    CANCEL,
+                ]
+            }
+        }
+        Scope::Ask => {
+            const {
+                &[
+                    a!(
+                        Act::Submit,
+                        &[code(KeyCode::Enter)],
+                        "next",
+                        "Go on with what was typed",
+                        F,
+                    ),
+                    ESC_CANCEL,
+                    DELETE_CHAR,
+                ]
+            }
+        }
         Scope::Sync => const { &[a!(Act::Yes, &[ch('y')], "sync", "Run the plan", F), CANCEL] },
         Scope::SyncLocked => {
             const {
@@ -2209,6 +2345,67 @@ pub fn table(scope: Scope) -> &'static [Action] {
                 ]
             }
         }
+        Scope::Snapshots => {
+            const {
+                &[
+                    a!(
+                        Act::CommitFiles,
+                        &[code(KeyCode::Enter)],
+                        "files",
+                        "List the files of the selected snapshot",
+                        F,
+                    ),
+                    a!(
+                        Act::Unlock,
+                        &[ch('u')],
+                        "unlock",
+                        "Unlock the vault (masked passphrase)",
+                        F,
+                    ),
+                    CLOSE,
+                    DOWN,
+                    UP,
+                    HELP,
+                ]
+            }
+        }
+        Scope::SnapshotFiles => {
+            const {
+                &[
+                    a!(
+                        Act::Check,
+                        &[ch(' ')],
+                        "check",
+                        "Check or uncheck the selected file; none checked means all",
+                        F,
+                    ),
+                    a!(
+                        Act::RestoreSnapshot,
+                        &[ch('r')],
+                        "restore snapshot",
+                        "Put the checked files (all when none) back in HOME (y/n)",
+                        F,
+                    ),
+                    a!(
+                        Act::Unlock,
+                        &[ch('u')],
+                        "unlock",
+                        "Unlock the vault (masked passphrase)",
+                        F,
+                    ),
+                    a!(
+                        Act::Close,
+                        &[code(KeyCode::Esc)],
+                        "back",
+                        "Back to the snapshots",
+                        F,
+                    ),
+                    DOWN,
+                    UP,
+                    HELP,
+                ]
+            }
+        }
         Scope::Log => {
             const {
                 &[
@@ -2306,7 +2503,15 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Start the highlighted path",
                         F,
                     ),
+                    a!(
+                        Act::ImportArchive,
+                        &[ch('a')],
+                        "import archive",
+                        "Restore this computer from an archive file",
+                        F,
+                    ),
                     QUIT,
+                    HELP,
                 ]
             }
         }

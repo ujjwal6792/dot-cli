@@ -22,6 +22,8 @@ pub enum PickFor {
     VariantRemove(String),
     /// `-`: the override of this variable to remove, or the variable (`""`).
     Unset(String),
+    /// `-` on a secret: the override of this secret to remove.
+    UnsetSecret(String),
     /// `w`: the tracked file to wire this variable into.
     Wire(String),
 }
@@ -63,7 +65,7 @@ impl Layer for Picker {
     fn scope(&self) -> Scope {
         match self.what {
             PickFor::VariantRemove(_) => Scope::VariantRemove,
-            PickFor::Unset(_) => Scope::ValueUnset,
+            PickFor::Unset(_) | PickFor::UnsetSecret(_) => Scope::ValueUnset,
             PickFor::Wire(_) => Scope::WirePath,
         }
     }
@@ -85,6 +87,10 @@ impl Layer for Picker {
                     PickFor::Unset(name) => ActionReq::Unset {
                         name,
                         target: (!value.is_empty()).then_some(value),
+                    },
+                    PickFor::UnsetSecret(name) => ActionReq::PlanUnsetSecret {
+                        name,
+                        target: value,
                     },
                     PickFor::Wire(name) if self.literal => {
                         // The stand-in text is typed next, on the Values screen.
@@ -126,7 +132,7 @@ impl Layer for Picker {
                     format!(" Remove variant of ~/{path} "),
                     format!("Remove which variant of ~/{path}?"),
                 ),
-                PickFor::Unset(name) => {
+                PickFor::Unset(name) | PickFor::UnsetSecret(name) => {
                     (format!(" Unset {name} "), format!("Unset what of {name}?"))
                 }
                 PickFor::Wire(name) => (

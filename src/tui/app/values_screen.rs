@@ -9,7 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use super::{ActionReq, App, Back, PickFor, Picker, Secret};
+use super::{ActionReq, App, Back, PickFor, Picker, Planned, Secret};
 use crate::tui::actions::{Act, Scope};
 use crate::tui::input::{Mask, TextInput};
 use crate::tui::jobs::{KEY_VALUES, Payload, ValuesView};
@@ -252,8 +252,20 @@ impl App {
             }
             Act::Unlock => v.input = Some(ValueInput::new(ValueEdit::Unlock, TextInput::new(""))),
             Act::Lock => self.request_action(ActionReq::Lock),
+            Act::ChangePassphrase | Act::RecoverVault => {
+                self.request_action(ActionReq::OpenFlow(act))
+            }
             Act::Wire => self.open_wire(),
             Act::UnsetValue => self.open_unset(),
+            Act::RemoveValue => {
+                if let Some(row) = v.rows.get(v.selected) {
+                    let req = ActionReq::Plan(Planned::ValueRemove {
+                        name: row.name.clone(),
+                        used: row.files.clone(),
+                    });
+                    self.request_action(req);
+                }
+            }
             Act::Edit | Act::Override => {
                 if let Some(row) = v.rows.get(v.selected) {
                     let over = act == Act::Override;
@@ -288,20 +300,18 @@ impl App {
         else {
             return;
         };
-        if row.kind == "secret" {
-            self.message = Some(format!("{} is a secret, not a variable", row.name));
-            return;
-        }
+        let secret = row.kind == "secret";
         let name = row.name.clone();
         let mut rows: Vec<(String, String)> = row
             .overrides
             .iter()
             .map(|o| (format!("override for {}", o.target), o.target.clone()))
             .collect();
-        if row.files.is_empty() {
+        if row.files.is_empty() && !secret {
             rows.push((format!("variable {name} and its overrides"), String::new()));
         }
         match rows.len() {
+            0 if secret => self.message = Some(format!("{name} has no overrides")),
             0 => {
                 let used = row
                     .files
@@ -316,6 +326,7 @@ impl App {
             1 if rows[0].1.is_empty() => {
                 self.request_action(ActionReq::Unset { name, target: None })
             }
+            _ if secret => self.open(Picker::new(PickFor::UnsetSecret(name), rows)),
             _ => self.open(Picker::new(PickFor::Unset(name), rows)),
         }
     }
@@ -351,6 +362,15 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
     let input_h = if v.input.is_some() { 4 } else { 0 };
     let [table, input] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(input_h)]).areas(area);
+    let title = match &app.status {
+        super::Load::Ready(s) if s.vault.exists => {
+            format!(
+                " Values · vault: {} ",
+                if s.vault.locked { "locked" } else { "unlocked" }
+            )
+        }
+        _ => " Values ".to_string(),
+    };
     let mut lines = vec![Line::styled(
         format!(
             "{:<18} {:<9} {:<16} {:<34} {}",
@@ -398,7 +418,7 @@ fn draw_values(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
     f.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Values ")),
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
         table,
     );
     if let Some(i) = &v.input {
