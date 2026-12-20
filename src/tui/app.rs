@@ -1290,7 +1290,10 @@ impl App {
                         None,
                     ),
                     sync::Planned::Plan(plan) => (
-                        Said::plain("Sync plan ready: y runs it".into()),
+                        Said::plain(format!(
+                            "Sync plan ready: {} runs it",
+                            self.keymap.key_of(Scope::Sync, Act::Yes)
+                        )),
                         Some(Box::new(SyncAsk(plan))),
                     ),
                 }
@@ -1298,7 +1301,10 @@ impl App {
             Acted::SyncUnlocked { plan, refused } => (
                 Said::plain(match refused {
                     Some(why) => format!("Vault not unlocked: {why}"),
-                    None => "Vault unlocked: the plan is made again; y runs it".into(),
+                    None => format!(
+                        "Vault unlocked: the plan is made again; {} runs it",
+                        self.keymap.key_of(Scope::Sync, Act::Yes)
+                    ),
                 }),
                 Some(Box::new(SyncAsk(plan))),
             ),
@@ -1538,19 +1544,20 @@ impl App {
         }
     }
 
-    fn handle_key_inner(&mut self, key: KeyEvent) {
+    /// Whether something took the key.
+    fn handle_key_inner(&mut self, key: KeyEvent) -> bool {
         self.message = None;
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return self.quit = true;
+            self.quit = true;
+            return true;
         }
         match self.keymap.resolve(self.scope(), &key) {
-            Some((scope, act)) => {
-                self.act(scope, act);
+            Some((scope, act)) => self.act(scope, act),
+            None if self.scope() == Scope::KeyCapture => {
+                self.capture_key(key);
+                true
             }
-            None if self.scope() == Scope::KeyCapture => self.capture_key(key),
-            None => {
-                self.edit_input(|i| i.key(&key));
-            }
+            None => self.edit_input(|i| i.key(&key)),
         }
     }
 
@@ -3093,6 +3100,46 @@ mod tests {
                     "{scope:?}: {} ({:?}) is listed but not handled",
                     action.name,
                     action.act
+                );
+            }
+        }
+    }
+
+    /// Every key a footer or `?` offers where it is shown, pressed there, is
+    /// taken: the footer's entries and tail, and the keys of help's first group.
+    #[test]
+    fn every_key_a_footer_or_help_offers_is_handled_there() {
+        let keymap = actions::Keymap::builtin();
+        for scope in Scope::ALL {
+            let footer = keymap.footer(scope, 10_000);
+            let mut offered: Vec<String> = footer
+                .trim_start()
+                .split(" · ")
+                .filter_map(|e| e.split_once(' ').map(|(k, _)| k))
+                .flat_map(|k| {
+                    if k == "/" {
+                        vec![k]
+                    } else {
+                        k.split('/').collect()
+                    }
+                })
+                .map(str::to_string)
+                .collect();
+            for (keys, _) in &keymap.help(scope)[0].1 {
+                offered.extend(keys.split(" / ").map(str::to_string));
+            }
+            for label in offered {
+                let k = [scope, Scope::Global]
+                    .iter()
+                    .flat_map(|s| keymap.table(*s))
+                    .flat_map(|x| x.keys.iter())
+                    .find(|k| k.label() == label)
+                    .unwrap_or_else(|| panic!("{scope:?}: {label:?} is no key of the table"));
+                let (mut a, _rx, _h) = app();
+                put_in(&mut a, scope);
+                assert!(
+                    a.handle_key_inner(KeyEvent::new(k.code, k.mods)),
+                    "{scope:?}: {label} is offered but nothing takes it"
                 );
             }
         }

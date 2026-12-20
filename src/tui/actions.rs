@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::Panel;
+use super::input::EDIT_KEYS;
 
 /// A key binding; Shift is ignored for characters (`A` arrives either way).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -763,6 +764,88 @@ const DELETE_CHAR: Action = a!(
     H,
 );
 
+const VALUES: Action = a!(
+    Act::Values,
+    &[ch('V')],
+    "values",
+    "Open the Values screen (variables and secrets)",
+    M
+);
+const SCROLL_PAGE_UP: Action = a!(
+    Act::PageUp,
+    &[code(KeyCode::PageUp)],
+    "page up",
+    "Scroll up a page",
+    H
+);
+const CLOSE: Action = a!(
+    Act::Close,
+    &[code(KeyCode::Esc)],
+    "close",
+    "Back to the panels",
+    F
+);
+const SCROLL_DOWN: Action = a!(
+    Act::Down,
+    &[J, code(KeyCode::Down)],
+    "scroll",
+    "Scroll down",
+    F
+);
+const SCROLL_UP: Action = a!(
+    Act::Up,
+    &[K, code(KeyCode::Up)],
+    "scroll up",
+    "Scroll up",
+    H
+);
+const KEEP_FILTER: Action = a!(
+    Act::Submit,
+    &[code(KeyCode::Enter)],
+    "keep",
+    "Keep the filter and return to the list",
+    F
+);
+const LIST_DOWN: Action = a!(
+    Act::Down,
+    &[code(KeyCode::Down)],
+    "down",
+    "Move down in the list",
+    H
+);
+const LIST_UP: Action = a!(
+    Act::Up,
+    &[code(KeyCode::Up)],
+    "up",
+    "Move up in the list",
+    H
+);
+const MOVE: Action = a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F);
+const SHOWN_DOWN: Action = a!(Act::Down, &[J, code(KeyCode::Down)], "down", "Move down", F);
+const SHOWN_UP: Action = a!(Act::Up, &[K, code(KeyCode::Up)], "up", "Move up", F);
+const QUIT: Action = a!(Act::Quit, &[ch('q')], "quit", "Quit dotwarden", F);
+const BACK_UNWRITTEN: Action = a!(
+    Act::Cancel,
+    &[code(KeyCode::Esc)],
+    "back",
+    "Back one step; nothing is written",
+    F
+);
+const CONTINUE: Action = a!(
+    Act::Submit,
+    &[code(KeyCode::Enter)],
+    "continue",
+    "Go on to the next step",
+    F
+);
+const BACK_KEPT: Action = a!(
+    Act::Cancel,
+    &[code(KeyCode::Esc)],
+    "back",
+    "Back one step; what was done stays",
+    F
+);
+
 /// The actions of one scope, most useful first: the footer shows them in this
 /// order and drops whole entries from the end until it fits.
 pub fn table(scope: Scope) -> &'static [Action] {
@@ -798,13 +881,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     PULL,
                     PUSH,
                     UNDO,
-                    a!(
-                        Act::Values,
-                        &[ch('V')],
-                        "values",
-                        "Open the Values screen (variables and secrets)",
-                        M,
-                    ),
+                    VALUES,
                     a!(
                         Act::Log,
                         &[ch('@')],
@@ -1016,13 +1093,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         M,
                     ),
                     HISTORY,
-                    a!(
-                        Act::Values,
-                        &[ch('V')],
-                        "values",
-                        "Open the Values screen (variables and secrets)",
-                        M,
-                    ),
+                    VALUES,
                     a!(
                         Act::Open,
                         &[ch('l'), code(KeyCode::Right), code(KeyCode::Enter)],
@@ -1374,13 +1445,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Scroll down a page",
                         H,
                     ),
-                    a!(
-                        Act::PageUp,
-                        &[code(KeyCode::PageUp)],
-                        "page up",
-                        "Scroll up a page",
-                        H,
-                    ),
+                    SCROLL_PAGE_UP,
                     a!(
                         Act::First,
                         &[ch('<'), code(KeyCode::Home)],
@@ -1555,13 +1620,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Set the default of the selected variable or secret",
                         F,
                     ),
-                    a!(
-                        Act::Close,
-                        &[code(KeyCode::Esc)],
-                        "close",
-                        "Back to the panels",
-                        F,
-                    ),
+                    CLOSE,
                     a!(
                         Act::Show,
                         &[ch(' ')],
@@ -1767,20 +1826,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Close help",
                         F,
                     ),
-                    a!(
-                        Act::Down,
-                        &[J, code(KeyCode::Down)],
-                        "scroll",
-                        "Scroll down",
-                        F
-                    ),
-                    a!(
-                        Act::Up,
-                        &[K, code(KeyCode::Up)],
-                        "scroll up",
-                        "Scroll up",
-                        H
-                    ),
+                    SCROLL_DOWN,
+                    SCROLL_UP,
                     a!(
                         Act::PageDown,
                         &[code(KeyCode::PageDown)],
@@ -1788,13 +1835,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Scroll down a page",
                         F,
                     ),
-                    a!(
-                        Act::PageUp,
-                        &[code(KeyCode::PageUp)],
-                        "page up",
-                        "Scroll up a page",
-                        H,
-                    ),
+                    SCROLL_PAGE_UP,
                 ]
             }
         }
@@ -1823,13 +1864,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
         Scope::Filter => {
             const {
                 &[
-                    a!(
-                        Act::Submit,
-                        &[code(KeyCode::Enter)],
-                        "keep",
-                        "Keep the filter and return to the list",
-                        F,
-                    ),
+                    KEEP_FILTER,
                     a!(
                         Act::Cancel,
                         &[code(KeyCode::Esc)],
@@ -1838,20 +1873,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     DELETE_CHAR,
-                    a!(
-                        Act::Down,
-                        &[code(KeyCode::Down)],
-                        "down",
-                        "Move down in the list",
-                        H,
-                    ),
-                    a!(
-                        Act::Up,
-                        &[code(KeyCode::Up)],
-                        "up",
-                        "Move up in the list",
-                        H,
-                    ),
+                    LIST_DOWN,
+                    LIST_UP,
                 ]
             }
         }
@@ -1873,7 +1896,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     ESC_CANCEL,
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    MOVE,
                     UP,
                 ]
             }
@@ -1899,20 +1922,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Close",
                         F,
                     ),
-                    a!(
-                        Act::Down,
-                        &[J, code(KeyCode::Down)],
-                        "scroll",
-                        "Scroll down",
-                        F
-                    ),
-                    a!(
-                        Act::Up,
-                        &[K, code(KeyCode::Up)],
-                        "scroll up",
-                        "Scroll up",
-                        H
-                    ),
+                    SCROLL_DOWN,
+                    SCROLL_UP,
                     PAGE_DOWN,
                     PAGE_UP,
                 ]
@@ -2131,7 +2142,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     ESC_CANCEL,
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    MOVE,
                     UP,
                 ]
             }
@@ -2147,7 +2158,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     ESC_CANCEL,
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    MOVE,
                     UP,
                 ]
             }
@@ -2163,7 +2174,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     ESC_CANCEL,
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    MOVE,
                     UP,
                 ]
             }
@@ -2193,20 +2204,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     DELETE_CHAR,
-                    a!(
-                        Act::Down,
-                        &[code(KeyCode::Down)],
-                        "down",
-                        "Move down in the list",
-                        H,
-                    ),
-                    a!(
-                        Act::Up,
-                        &[code(KeyCode::Up)],
-                        "up",
-                        "Move up in the list",
-                        H,
-                    ),
+                    LIST_DOWN,
+                    LIST_UP,
                 ]
             }
         }
@@ -2298,8 +2297,8 @@ pub fn table(scope: Scope) -> &'static [Action] {
         Scope::OnboardMenu => {
             const {
                 &[
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "down", "Move down", F),
-                    a!(Act::Up, &[K, code(KeyCode::Up)], "up", "Move up", F),
+                    SHOWN_DOWN,
+                    SHOWN_UP,
                     a!(
                         Act::Submit,
                         &[code(KeyCode::Enter)],
@@ -2307,7 +2306,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Start the highlighted path",
                         F,
                     ),
-                    a!(Act::Quit, &[ch('q')], "quit", "Quit dotwarden", F),
+                    QUIT,
                 ]
             }
         }
@@ -2321,13 +2320,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Use the answer and show what the step will do",
                         F,
                     ),
-                    a!(
-                        Act::Cancel,
-                        &[code(KeyCode::Esc)],
-                        "back",
-                        "Back one step; nothing is written",
-                        F,
-                    ),
+                    BACK_UNWRITTEN,
                     DELETE_CHAR,
                 ]
             }
@@ -2349,13 +2342,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Use an SSH URL instead of creating a repository with gh",
                         F,
                     ),
-                    a!(
-                        Act::Cancel,
-                        &[code(KeyCode::Esc)],
-                        "back",
-                        "Back one step; nothing is written",
-                        F,
-                    ),
+                    BACK_UNWRITTEN,
                     DELETE_CHAR,
                 ]
             }
@@ -2377,13 +2364,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Skip this step; it can be done later",
                         F,
                     ),
-                    a!(
-                        Act::Cancel,
-                        &[code(KeyCode::Esc)],
-                        "back",
-                        "Back one step; nothing is written",
-                        F,
-                    ),
+                    BACK_UNWRITTEN,
                 ]
             }
         }
@@ -2418,52 +2399,14 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Show what tracking the checked files will do (none: skip)",
                         F,
                     ),
-                    a!(
-                        Act::Cancel,
-                        &[code(KeyCode::Esc)],
-                        "back",
-                        "Back one step; nothing is written",
-                        F,
-                    ),
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "down", "Move down", F),
-                    a!(Act::Up, &[K, code(KeyCode::Up)], "up", "Move up", F),
+                    BACK_UNWRITTEN,
+                    SHOWN_DOWN,
+                    SHOWN_UP,
                 ]
             }
         }
-        Scope::OnboardDone => {
-            const {
-                &[
-                    a!(
-                        Act::Submit,
-                        &[code(KeyCode::Enter)],
-                        "continue",
-                        "Go on to the next step",
-                        F,
-                    ),
-                    a!(
-                        Act::Cancel,
-                        &[code(KeyCode::Esc)],
-                        "back",
-                        "Back one step; what was done stays",
-                        F,
-                    ),
-                ]
-            }
-        }
-        Scope::OnboardDoneFirst => {
-            const {
-                &[
-                    a!(
-                        Act::Submit,
-                        &[code(KeyCode::Enter)],
-                        "continue",
-                        "Go on to the next step",
-                        F,
-                    ),
-                    a!(Act::Quit, &[ch('q')], "quit", "Quit dotwarden", F),
-                ]
-            }
-        }
+        Scope::OnboardDone => const { &[CONTINUE, BACK_KEPT] },
+        Scope::OnboardDoneFirst => const { &[CONTINUE, QUIT] },
         Scope::OnboardRetry => {
             const {
                 &[
@@ -2474,13 +2417,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Try the step again",
                         F,
                     ),
-                    a!(
-                        Act::Cancel,
-                        &[code(KeyCode::Esc)],
-                        "back",
-                        "Back one step; what was done stays",
-                        F,
-                    ),
+                    BACK_KEPT,
                 ]
             }
         }
@@ -2510,13 +2447,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)",
                         F,
                     ),
-                    a!(
-                        Act::Close,
-                        &[code(KeyCode::Esc)],
-                        "close",
-                        "Back to the panels",
-                        F,
-                    ),
+                    CLOSE,
                     HELP,
                     DOWN,
                     UP,
@@ -2526,13 +2457,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
         Scope::SettingsFilter => {
             const {
                 &[
-                    a!(
-                        Act::Submit,
-                        &[code(KeyCode::Enter)],
-                        "keep",
-                        "Keep the filter and return to the list",
-                        F,
-                    ),
+                    KEEP_FILTER,
                     a!(
                         Act::Cancel,
                         &[code(KeyCode::Esc)],
@@ -2557,7 +2482,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         F,
                     ),
                     ESC_CANCEL,
-                    a!(Act::Down, &[J, code(KeyCode::Down)], "move", "Move down", F),
+                    MOVE,
                     UP,
                 ]
             }
@@ -2721,7 +2646,8 @@ impl Keymap {
     }
 
     /// Help lines: the scope's group first, then the global keys, then every
-    /// other panel and screen. Each entry is (key column, text).
+    /// other panel and screen, then the fixed keys of a text field. Each entry
+    /// is (key column, text).
     pub fn help(&self, first: Scope) -> Vec<(String, Vec<(String, String)>)> {
         const ORDER: [Scope; 22] = [
             Scope::Status,
@@ -2768,6 +2694,13 @@ impl Keymap {
                     .collect();
                 (s.title().to_string(), rows)
             })
+            .chain([(
+                "Typing in a text field".to_string(),
+                EDIT_KEYS
+                    .iter()
+                    .map(|(keys, help)| (keys.to_string(), help.to_string()))
+                    .collect(),
+            )])
             .collect()
     }
 }
