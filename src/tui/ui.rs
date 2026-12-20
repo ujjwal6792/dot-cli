@@ -200,8 +200,13 @@ pub fn layout(app: &App, area: Rect) -> Areas {
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
-    let area = f.area();
     PALETTE.set(app.palette);
+    draw_layers(f, app);
+    super::theme::fill(f.buffer_mut(), &app.palette);
+}
+
+fn draw_layers(f: &mut Frame, app: &App) {
+    let area = f.area();
     if let Some(whole) = app.layers.screen().filter(|s| s.whole()) {
         return whole.draw_on(f, area, app);
     }

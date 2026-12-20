@@ -434,6 +434,7 @@ Preferences (~/.config/dotwarden/config.toml):
   merge_tool               -                  default
   editor                   -                  default
   theme                    dark               default
+  theme.background         terminal           default
   theme.colors.accent      -                  default
   theme.colors.border      -                  default
   theme.colors.selected    -                  default
@@ -442,6 +443,7 @@ Preferences (~/.config/dotwarden/config.toml):
   theme.colors.warning     -                  default
   theme.colors.error       -                  default
   theme.colors.muted       -                  default
+  theme.colors.background  -                  default
 
 Repository-wide (shared by every machine; changed through pending items):
   default_branch           main               repository
@@ -1091,7 +1093,7 @@ $ [alpha] dw settings get nonsense
 exit 2
 --- stdout
 --- stderr
-error: unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)
+error: unknown setting `nonsense`; settings are: fetch_interval_minutes, unlock_timeout_minutes, snapshot_retention_days, snapshot_keep_per_file, backup_warn_days, diff_tool, merge_tool, editor, theme, theme.background, theme.colors.accent, theme.colors.border, theme.colors.selected, theme.colors.added, theme.colors.removed, theme.colors.warning, theme.colors.error, theme.colors.muted, theme.colors.background, default_branch, git.user_name, git.user_email, git.signing_key, git.sign_commits, git.signing_format, chezmoi.umask, and keys.<scope>.<action> (see `dw settings keys`)
 
 $ [alpha] dw machine list
 exit 0

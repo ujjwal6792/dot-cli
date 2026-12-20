@@ -20,6 +20,13 @@ pub struct Palette {
     pub muted: Color,
     pub folder: Color,
     pub note: Color,
+    /// The theme's background colour, `[theme.colors] background` overriding it.
+    pub background: Color,
+    /// Text drawn with no colour of its own on a solid background. Not a
+    /// `[theme.colors]` role.
+    pub text: Color,
+    /// `theme.background = "theme"` on a theme that has a colour: `fill` paints.
+    pub solid: bool,
 }
 
 impl Palette {
@@ -40,6 +47,9 @@ impl Palette {
                 muted: Color::DarkGray,
                 folder: Color::Blue,
                 note: Color::Magenta,
+                background: Color::Rgb(0x1c, 0x1c, 0x1c),
+                text: Color::Rgb(0xe5, 0xe5, 0xe5),
+                solid: false,
             },
             Theme::Light => Self {
                 accent: Color::Rgb(0x01, 0x84, 0xbc),
@@ -52,6 +62,9 @@ impl Palette {
                 muted: Color::Rgb(0x69, 0x6c, 0x77),
                 folder: Color::Rgb(0x40, 0x78, 0xf2),
                 note: Color::Rgb(0xa6, 0x26, 0xa4),
+                background: Color::Rgb(0xfa, 0xfa, 0xfa),
+                text: Color::Rgb(0x38, 0x3a, 0x42),
+                solid: false,
             },
             Theme::Terminal => Self {
                 accent: Color::Cyan,
@@ -64,13 +77,18 @@ impl Palette {
                 muted: Color::DarkGray,
                 folder: Color::Blue,
                 note: Color::Magenta,
+                background: Color::Reset,
+                text: Color::Reset,
+                solid: false,
             },
         }
     }
 
     /// The theme of the preferences with its `[theme.colors]` overrides.
     pub fn from_prefs(prefs: &Prefs) -> Self {
-        let mut p = Self::of(prefs.theme());
+        let theme = prefs.theme();
+        let mut p = Self::of(theme);
+        p.solid = prefs.solid_background() && theme != Theme::Terminal;
         for (role, colour) in prefs.colours() {
             let slot = match role {
                 "accent" => &mut p.accent,
@@ -80,11 +98,30 @@ impl Palette {
                 "removed" => &mut p.removed,
                 "warning" => &mut p.warning,
                 "error" => &mut p.error,
+                "background" => &mut p.background,
                 _ => &mut p.muted,
             };
             *slot = color(colour);
         }
         p
+    }
+}
+
+/// The one place a background is painted: every cell the frame left with the
+/// terminal's own background or text colour (blank cells, `Clear`ed dialogs,
+/// delta's ANSI resets, line ends) takes the palette's. Colours that were set
+/// stay. Nothing happens unless `solid`.
+pub fn fill(buf: &mut ratatui::buffer::Buffer, p: &Palette) {
+    if !p.solid {
+        return;
+    }
+    for cell in &mut buf.content {
+        if cell.bg == Color::Reset {
+            cell.bg = p.background;
+        }
+        if cell.fg == Color::Reset {
+            cell.fg = p.text;
+        }
     }
 }
 

@@ -1201,7 +1201,13 @@ through the pending list.
 - **Themes.** `theme = "dark" | "light" | "terminal"` (`terminal` uses only the
   16 ANSI colours, so the terminal's palette decides); `[theme.colors]` overrides
   roles (`accent`, `border`, `selected`, `added`, `removed`, `warning`, `error`,
-  `muted`) with `#rrggbb` or ANSI names. delta follows the theme's light/dark.
+  `muted`, `background`) with `#rrggbb` or ANSI names. delta follows the theme's
+  light/dark. `theme.background = "theme" | "terminal"` (`[theme] background`,
+  default `terminal`) chooses what is behind the text: `terminal` paints no
+  background, so the terminal's own shows; `theme` fills the whole screen,
+  dialogs and the diff pane included, with the palette's `background` role
+  (`dark` `#1c1c1c`, `light` `#fafafa`). `terminal` has no colour of its own, so
+  with it both values look the same, and Settings says so.
 - **CLI.** `dw settings list` (every key, value, default and source),
   `get KEY`, `set KEY VALUE [--dry-run]`, `unset KEY`, `keys`. Repository-wide keys
   add a pending item; agents may change preferences but not identity or signing
