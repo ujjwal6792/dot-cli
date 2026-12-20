@@ -1522,7 +1522,16 @@ fn advised(store: &Store, advice: &crate::operation::Advice) -> Option<crate::ne
             ))
         }
         Advice::Apply(ids) => crate::next::pending_apply(store, ids),
-        Advice::Undo => None,
+        Advice::Sync(remote) => Some(crate::next::Step::new(
+            store,
+            match remote {
+                None => "dw sync".to_string(),
+                Some(r) => format!("dw sync --remote {r}"),
+            },
+            false,
+        )),
+        // Said within the lines of their commands.
+        Advice::Undo | Advice::Resolve(_) | Advice::Unlock(_) | Advice::RestoreSnapshot(_) => None,
     }
 }
 
@@ -1744,39 +1753,59 @@ pub fn remote_add(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
+    use crate::operation::remotes::{self, Done};
     require_initialised(store)?;
-    let item = remote::plan_add_item(store, name, url, &pending::requester(store))?;
-    gated(store, item, yes, dry_run, json, || {
-        let lock = store.lock()?;
-        let warning = remote::add_locked(store, name, url, Some(&remote::ask_tty))?;
-        let removed = remote::forget_added(store, &lock, name, url);
-        let next = crate::next::Step::new(
-            store,
-            if name == "origin" || remote::names(store).unwrap_or_default().len() == 1 {
-                "dw sync".to_string()
-            } else {
-                format!("dw sync --remote {name}")
+    let plan = remotes::plan_add(store, name, url)?;
+    if dry_run {
+        return submit(store, vec![plan.item], false, true, json);
+    }
+    let agreed = agreed(store, std::slice::from_ref(&plan.item), yes, json)?;
+    let outcome = remotes::add(store, plan, agreed, Some(&remote::ask_tty))?;
+    decided(store, &outcome, json, |done, advice| {
+        let next: Vec<crate::next::Step> =
+            advice.iter().filter_map(|a| advised(store, a)).collect();
+        if let (
+            true,
+            Done::Added {
+                name,
+                url,
+                warning,
+                removed,
             },
-            false,
-        );
-        if json {
-            print_json(&json!({
+        ) = (json, done)
+        {
+            return print_json(&json!({
                 "added": name,
                 "url": url,
                 "warning": warning,
                 "pending_removed": removed,
-                "next": [next],
-            }))?;
-        } else {
-            println!("Added remote {name} ({url})");
-            if let Some(w) = warning {
-                println!("warning: {w}");
-            }
-            removed.iter().for_each(|l| println!("{l}"));
-            next.print(store);
+                "next": next,
+            }));
         }
-        Ok(ExitCode::SUCCESS)
+        done.lines().iter().for_each(|l| println!("{l}"));
+        next.iter().for_each(|n| n.print(store));
+        Ok(())
     })
+}
+
+/// Say what an operation did: `said` for what ran, the pending items and the
+/// hint for a human otherwise; the exit code of the outcome.
+fn decided<T>(
+    store: &Store,
+    outcome: &crate::operation::Outcome<T>,
+    json: bool,
+    said: impl FnOnce(&T, &[crate::operation::Advice]) -> Result<()>,
+) -> Result<ExitCode> {
+    use crate::operation::What;
+    match &outcome.what {
+        What::Pending { added, why } => {
+            print_pending(store, added, &outcome.advice, why.as_deref(), json)
+        }
+        What::Ran(done) => {
+            said(done, &outcome.advice)?;
+            Ok(ExitCode::from(outcome.code()))
+        }
+    }
 }
 
 pub fn remote_remove(
@@ -1786,18 +1815,25 @@ pub fn remote_remove(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode> {
+    use crate::operation::remotes;
     require_initialised(store)?;
-    let item = remote::plan_remove_item(store, name, &pending::requester(store))?;
-    gated(store, item, yes, dry_run, json, || {
-        let _lock = store.lock()?;
-        remote::remove_locked(store, name)?;
-        if json {
-            print_json(&json!({"removed": name}))?;
-        } else {
-            println!("Removed remote {name}");
-        }
-        Ok(ExitCode::SUCCESS)
-    })
+    let plan = remotes::plan_remove(store, name)?;
+    if dry_run {
+        return submit(store, vec![plan.item], false, true, json);
+    }
+    let agreed = agreed(store, std::slice::from_ref(&plan.item), yes, json)?;
+    decided(
+        store,
+        &remotes::remove(store, plan, agreed)?,
+        json,
+        |done, _| {
+            if json {
+                return print_json(&json!({"removed": name}));
+            }
+            done.lines().iter().for_each(|l| println!("{l}"));
+            Ok(())
+        },
+    )
 }
 
 pub fn remote_list(store: &Store, json: bool) -> Result<ExitCode> {
@@ -1984,19 +2020,9 @@ pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd, json: bool) -> R
             yes,
             dry_run,
         } => {
-            let item = crate::branches::plan_delete(store, &name, force)?;
-            let check = item.clone();
-            return gated(store, item, yes, dry_run, json, || {
-                let lock = store.lock()?;
-                crate::guard::recheck(store, &lock, &[check])?;
-                crate::branches::delete_locked(store, &name, force)?;
-                if json {
-                    print_json(&json!({"deleted":name}))?;
-                } else {
-                    println!("Deleted {name}");
-                }
-                Ok(ExitCode::SUCCESS)
-            });
+            use crate::operation::repo_items;
+            let plan = repo_items::plan_branch_delete(store, &name, force)?;
+            return repo_item(store, plan, yes, dry_run, json);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -2103,21 +2129,41 @@ pub fn stash_cmd(store: &Store, action: crate::cli::StashCmd, json: bool) -> Res
             }
         }
         StashCmd::Drop { id, dry_run, yes } => {
-            let item = crate::stashes::plan_drop(store, id.as_deref())?;
-            let stash = crate::stashes::get(store, id.as_deref())?;
-            return gated(store, item, yes, dry_run, json, || {
-                let _lock = store.lock()?;
-                crate::stashes::drop_locked(store, &stash.id)?;
-                if json {
-                    print_json(&json!({"dropped":stash.id}))?;
-                } else {
-                    println!("Dropped {}", stash.id);
-                }
-                Ok(ExitCode::SUCCESS)
-            });
+            use crate::operation::repo_items;
+            let plan = repo_items::plan_stash_drop(store, id.as_deref())?;
+            return repo_item(store, plan, yes, dry_run, json);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Delete a branch or drop a stash, as planned.
+fn repo_item(
+    store: &Store,
+    plan: crate::operation::repo_items::Plan,
+    yes: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    use crate::operation::repo_items::{self, Done, Plan};
+    let (Plan::BranchDelete { item, .. } | Plan::StashDrop { item, .. }) = &plan;
+    if dry_run {
+        return submit(store, vec![item.clone()], false, true, json);
+    }
+    let agreed = agreed(store, std::slice::from_ref(item), yes, json)?;
+    decided(
+        store,
+        &repo_items::run(store, plan, agreed)?,
+        json,
+        |done, _| match (json, done) {
+            (true, Done::Deleted(name)) => print_json(&json!({"deleted": name})),
+            (true, Done::Dropped(id)) => print_json(&json!({"dropped": id})),
+            (false, _) => {
+                done.lines().iter().for_each(|l| println!("{l}"));
+                Ok(())
+            }
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2216,7 +2262,16 @@ pub fn apply_cmd(
     json: bool,
 ) -> Result<ExitCode> {
     let sel = home_selectors(store, paths, all, "apply")?;
-    let a = changes::apply_incoming(store, sel.as_deref(), dry_run)?;
+    let a = if dry_run {
+        crate::operation::apply::plan(store, sel.as_deref())?
+    } else {
+        let crate::operation::What::Ran(a) =
+            crate::operation::apply::run(store, sel.as_deref())?.what
+        else {
+            unreachable!("applying needs no human")
+        };
+        a
+    };
     if json {
         print_json(&a)?;
     } else {

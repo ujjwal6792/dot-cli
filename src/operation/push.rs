@@ -3,13 +3,12 @@
 
 use anyhow::Result;
 
-use crate::error::Kind;
 use crate::lock::Lock;
 use crate::pending::Item;
 use crate::remote::{self, Pushed};
 use crate::store::Store;
 
-use super::{Asker, Outcome, Rule, Touched, What};
+use super::{Asker, Outcome, Touched, What};
 
 /// What pushing to the chosen remotes would do.
 #[derive(Debug)]
@@ -93,8 +92,13 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
         }
         Plan::Push { remotes, item } => (remotes, *item),
     };
-    let lock = store.lock()?;
-    super::recheck(store, &lock, &item, || {
+    let touched = Touched {
+        status: true,
+        commits: true,
+        pending: true,
+        ..Touched::default()
+    };
+    let fresh = || {
         Ok(match self::plan(store, &remotes)? {
             Plan::UpToDate { remotes, branch } => {
                 vec![format!(
@@ -104,37 +108,11 @@ pub fn run(store: &Store, plan: Plan, agreed: bool) -> Result<Outcome<Done>> {
             }
             Plan::Push { item, .. } => crate::approve::preview(store, &item)?.lines,
         })
-    })?;
-    let why = match super::rule(&asker, item.request.kind().human(), agreed) {
-        Rule::Pending => None,
-        Rule::Apply => match remote::push(store, &remotes) {
-            Ok(pushed) => {
-                let satisfied = satisfied(store, &lock, &pushed[0].branch, &remotes_of(&pushed));
-                return Ok(Outcome {
-                    what: What::Ran(Done::Pushed { pushed, satisfied }),
-                    advice: Vec::new(),
-                    touched: Touched {
-                        status: true,
-                        commits: true,
-                        pending: true,
-                        ..Touched::default()
-                    },
-                });
-            }
-            Err(e) if crate::error::classify(&e).0 == Kind::NeedsApproval => {
-                Some(crate::error::classify(&e).1)
-            }
-            Err(e) => return Err(e),
-        },
     };
-    let added = super::queue(store, &lock, vec![item])?;
-    Ok(Outcome {
-        advice: super::approve(&added),
-        what: What::Pending { added, why },
-        touched: Touched {
-            pending: true,
-            ..Touched::default()
-        },
+    super::gated(store, item, agreed, touched, fresh, |lock| {
+        let pushed = remote::push(store, &remotes)?;
+        let satisfied = satisfied(store, lock, &pushed[0].branch, &remotes_of(&pushed));
+        Ok((Done::Pushed { pushed, satisfied }, Vec::new()))
     })
 }
 
@@ -189,10 +167,7 @@ impl Done {
 
 /// What the outcome says, one sentence per line.
 pub fn lines(outcome: &Outcome<Done>) -> Vec<String> {
-    match &outcome.what {
-        What::Ran(done) => done.lines(),
-        What::Pending { added, why } => super::pending_lines(added, why.as_deref()),
-    }
+    outcome.lines(Done::lines)
 }
 
 #[cfg(test)]

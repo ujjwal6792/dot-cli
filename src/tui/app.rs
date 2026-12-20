@@ -1114,7 +1114,8 @@ impl App {
         if t.values {
             self.reload_values();
         }
-        if t.commits {
+        // Commits come with the branches, stashes and remotes.
+        if t.commits || t.remotes || t.branches || t.stashes {
             self.refresh_commits();
         }
         if t.tracked || t.machines {
@@ -1586,6 +1587,16 @@ impl App {
                 self.keymap.key_of(Scope::Global, Act::Review)
             ),
             Advice::Undo => format!("{} undoes", self.keymap.key_of(Scope::Global, Act::Undo)),
+            Advice::Sync(_) => format!("{} syncs", self.keymap.key_of(Scope::Global, Act::Sync)),
+            Advice::Resolve(_) => format!(
+                "{} in Changes · Conflicts resolves",
+                self.keymap.key_of(Scope::ChangesConflicts, Act::Resolve)
+            ),
+            Advice::Unlock(_) => format!(
+                "{} in Values unlocks the vault",
+                self.keymap.key_of(Scope::Values, Act::Unlock)
+            ),
+            Advice::RestoreSnapshot(_) => "the snapshot holds what was replaced".into(),
         }
     }
 
@@ -4165,75 +4176,32 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
                 GitOp::Restore(hash) => {
                     crate::restores::plan(store, hash, None, false)?;
                 }
-                GitOp::RemoteAdd(..) | GitOp::RemoteRemove(_) => {
-                    if changes::agent(store).is_some() {
-                        let requester = pending::requester(store);
-                        let item = match &op {
-                            GitOp::RemoteAdd(name, url) => {
-                                crate::remote::plan_add_item(store, name, url, &requester)?
-                            }
-                            GitOp::RemoteRemove(name) => {
-                                crate::remote::plan_remove_item(store, name, &requester)?
-                            }
-                            _ => unreachable!(),
-                        };
-                        let lock = store.lock()?;
-                        let ctx = crate::plan::Ctx::load(store)?;
-                        pending::add(
-                            store,
-                            &lock,
-                            vec![item],
-                            &crate::guard::stale_checker(store, &ctx),
-                        )?;
-                        return Ok(report("Queued for human approval".into()));
-                    }
-                    let lock = store.lock()?;
-                    return Ok(report(match &op {
-                        GitOp::RemoteAdd(name, url) => {
-                            // The y on the preview is the human confirming an unverifiable host.
-                            let w =
-                                crate::remote::add_locked(store, name, url, Some(&|_| Ok(true)))?;
-                            let mut text = match w {
-                                Some(w) => format!("Added remote {name}; {w}"),
-                                None => format!("Added remote {name}"),
-                            };
-                            for line in crate::remote::forget_added(store, &lock, name, url) {
-                                text.push_str("; ");
-                                text.push_str(&line);
-                            }
-                            text
-                        }
-                        GitOp::RemoteRemove(name) => {
-                            crate::remote::remove_locked(store, name)?;
-                            format!("Removed remote {name}")
-                        }
-                        _ => unreachable!(),
-                    }));
+                // The y on the preview is the human's yes, and confirms
+                // that a host nobody can check is private.
+                GitOp::RemoteAdd(name, url) => {
+                    use crate::operation::remotes;
+                    let plan = remotes::plan_add(store, name, url)?;
+                    let outcome = remotes::add(store, plan, true, Some(&|_| Ok(true)))?;
+                    let lines = outcome.lines(|d| d.lines());
+                    return said(lines, &outcome.advice, outcome.touched, outcome.code());
+                }
+                GitOp::RemoteRemove(name) => {
+                    use crate::operation::remotes;
+                    let plan = remotes::plan_remove(store, name)?;
+                    let outcome = remotes::remove(store, plan, true)?;
+                    let lines = outcome.lines(|d| d.lines());
+                    return said(lines, &outcome.advice, outcome.touched, outcome.code());
                 }
                 GitOp::Delete(..) | GitOp::StashDrop(_) => {
-                    let item = match &op {
-                        GitOp::Delete(n, f) => crate::branches::plan_delete(store, n, *f)?,
-                        GitOp::StashDrop(id) => crate::stashes::plan_drop(store, Some(id))?,
+                    use crate::operation::repo_items;
+                    let plan = match &op {
+                        GitOp::Delete(n, f) => repo_items::plan_branch_delete(store, n, *f)?,
+                        GitOp::StashDrop(id) => repo_items::plan_stash_drop(store, Some(id))?,
                         _ => unreachable!(),
                     };
-                    if changes::agent(store).is_some() {
-                        let lock = store.lock()?;
-                        let ctx = crate::plan::Ctx::load(store)?;
-                        pending::add(
-                            store,
-                            &lock,
-                            vec![item],
-                            &crate::guard::stale_checker(store, &ctx),
-                        )?;
-                        return Ok(report("Queued for human approval".into()));
-                    }
-                    let done = crate::review::apply_now(store, &[item])?;
-                    if let Some(bad) = done
-                        .iter()
-                        .find(|r| r.status != crate::review::Outcome::Applied)
-                    {
-                        anyhow::bail!("{}", bad.message.as_deref().unwrap_or("operation refused"));
-                    }
+                    let outcome = repo_items::run(store, plan, true)?;
+                    let lines = outcome.lines(|d| d.lines());
+                    return said(lines, &outcome.advice, outcome.touched, outcome.code());
                 }
             }
             Ok(report(format!(
@@ -4528,34 +4496,17 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             )
         }
         ActionReq::ApplyIncoming(sel) => {
-            let a = changes::apply_incoming(store, sel.as_deref(), false)?;
-            if !a.failed.is_empty() {
-                anyhow::bail!(
-                    "could not write {}: {}",
-                    a.failed.join(", "),
-                    a.error.unwrap_or_default()
-                );
-            }
-            let snap = a
-                .snapshot
-                .map_or(String::new(), |id| format!(", snapshot {id}"));
-            let replaced = if a.replaced_existing.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; replaced {} existing file(s) ({}): undo with `dw snapshot restore`",
-                    a.replaced_existing.len(),
-                    a.replaced_existing
-                        .iter()
-                        .map(|f| crate::home_paths::tilde(f))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+            use crate::operation::{What, apply};
+            let outcome = apply::run(store, sel.as_deref())?;
+            let What::Ran(a) = &outcome.what else {
+                unreachable!("applying needs no human")
             };
-            Ok(report(format!(
-                "Applied {} file(s){snap}{replaced}",
-                a.applied.len()
-            )))
+            said(
+                apply::lines(a),
+                &outcome.advice,
+                outcome.touched,
+                outcome.exit(),
+            )
         }
         ActionReq::Resolve(path, text) => {
             let r = crate::conflicts::resolve(

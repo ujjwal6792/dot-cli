@@ -11,9 +11,12 @@
 //! The sentences written here name neither a key nor a command: the CLI adds
 //! its command to the typed [`Advice`], the TUI its key.
 
+pub mod apply;
 pub mod discard;
 pub mod items;
 pub mod push;
+pub mod remotes;
+pub mod repo_items;
 
 use anyhow::Result;
 
@@ -81,6 +84,14 @@ pub enum What<T> {
 }
 
 impl<T> Outcome<T> {
+    /// What the outcome says, one sentence per line: `ran` says what ran.
+    pub fn lines(&self, ran: impl FnOnce(&T) -> Vec<String>) -> Vec<String> {
+        match &self.what {
+            What::Ran(done) => ran(done),
+            What::Pending { added, why } => pending_lines(added, why.as_deref()),
+        }
+    }
+
     /// The exit code of spec §9.
     pub fn code(&self) -> u8 {
         match self.what {
@@ -99,6 +110,15 @@ pub enum Advice {
     Apply(Vec<u64>),
     /// The last local action can be taken back.
     Undo,
+    /// Sync with this remote; `None`: the default one.
+    Sync(Option<String>),
+    /// These HOME files (relative) changed here and in the repository: a
+    /// human picks what each keeps.
+    Resolve(Vec<String>),
+    /// These files need the vault, which is locked.
+    Unlock(Vec<String>),
+    /// A snapshot holds what was replaced; `None`: the one taken first.
+    RestoreSnapshot(Option<String>),
 }
 
 /// What an operation changed, so that a screen reads again only that.
@@ -122,6 +142,19 @@ pub struct Touched {
 }
 
 impl Touched {
+    pub const NONE: Touched = Touched {
+        status: false,
+        commits: false,
+        pending: false,
+        changes: false,
+        tracked: false,
+        hide: false,
+        values: false,
+        machines: false,
+        remotes: false,
+        branches: false,
+        stashes: false,
+    };
     pub const ALL: Touched = Touched {
         status: true,
         commits: true,
@@ -190,6 +223,53 @@ pub(crate) fn approve(added: &[Added]) -> Vec<Advice> {
     vec![Advice::Approve(
         added.iter().filter_map(|a| a.item.id).collect(),
     )]
+}
+
+/// One item whose step is the operation's own, under one lock: by the rule,
+/// `run` carries it out or the item waits for a human. `run` may itself find
+/// that a human is needed (a host nobody can check): then it waits, saying
+/// why. A stale item is refused with `fresh`, the plan as things are now.
+pub(crate) fn gated<T>(
+    store: &Store,
+    item: Item,
+    agreed: bool,
+    touched: Touched,
+    fresh: impl FnOnce() -> Result<Vec<String>>,
+    run: impl FnOnce(&Lock) -> Result<(T, Vec<Advice>)>,
+) -> Result<Outcome<T>> {
+    let asker = Asker::of(store);
+    let lock = store.lock()?;
+    recheck(store, &lock, &item, fresh)?;
+    let why = match rule(&asker, item.request.kind().human(), agreed) {
+        Rule::Pending => None,
+        Rule::Apply => match run(&lock) {
+            Ok((done, advice)) => {
+                return Ok(Outcome {
+                    what: What::Ran(done),
+                    advice,
+                    touched,
+                });
+            }
+            Err(e) if crate::error::classify(&e).0 == Kind::NeedsApproval => {
+                Some(crate::error::classify(&e).1)
+            }
+            Err(e) => return Err(e),
+        },
+    };
+    let added = queue(store, &lock, vec![item])?;
+    Ok(Outcome {
+        advice: approve(&added),
+        what: What::Pending { added, why },
+        touched: Touched {
+            pending: true,
+            ..Touched::default()
+        },
+    })
+}
+
+/// An item's plan, one line each, as the pending list renders it.
+pub(crate) fn rendered(item: &Item) -> Vec<String> {
+    item.render().lines().map(str::to_string).collect()
 }
 
 /// `item` still describes the world under `lock`; otherwise a stale error
@@ -290,6 +370,35 @@ mod tests {
             );
         }
         out.extend(item_sentences(&added));
+        out.extend(
+            remotes::Done::Added {
+                name: "origin".into(),
+                url: "git@example.com:me/dots.git".into(),
+                warning: Some("could not check whether it is public".into()),
+                removed: satisfied.clone(),
+            }
+            .lines(),
+        );
+        out.extend(
+            remotes::Done::Removed {
+                name: "origin".into(),
+            }
+            .lines(),
+        );
+        out.extend(repo_items::Done::Deleted("old".into()).lines());
+        out.extend(repo_items::Done::Dropped("s1".into()).lines());
+        let files = || vec![".a".to_string(), ".config/b".to_string()];
+        out.extend(apply::lines(&crate::changes::Applied::default()));
+        out.extend(apply::lines(&crate::changes::Applied {
+            applied: files(),
+            conflicts: files(),
+            failed: files(),
+            vault_locked: files(),
+            replaced_existing: files(),
+            snapshot: Some("3".into()),
+            error: Some("permission denied".into()),
+            ..Default::default()
+        }));
         out
     }
 
