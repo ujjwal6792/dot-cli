@@ -56,6 +56,38 @@ fn walk(dir: &Path) -> BTreeSet<String> {
     out
 }
 
+/// `name version` of every crate built into dotwarden: `cargo tree`'s normal
+/// dependencies for the host. (`cargo metadata` would over-count: its resolve
+/// unifies the features dev-dependencies enable, which resolver 3 keeps out of
+/// the binary.)
+fn linked_crates() -> BTreeSet<String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let o = Command::new(cargo)
+        .args([
+            "tree",
+            "--frozen",
+            "--offline",
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+        ])
+        .arg("--manifest-path")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let (name, ver) = (w.next()?, w.next()?.strip_prefix('v')?);
+            (name != "dotwarden").then(|| format!("{name} {ver}"))
+        })
+        .collect()
+}
+
 #[test]
 fn a_bundle_has_the_spec_layout_a_matching_manifest_and_finds_its_own_tools() {
     let t = TestEnv::new();
@@ -89,6 +121,22 @@ fn a_bundle_has_the_spec_layout_a_matching_manifest_and_finds_its_own_tools() {
     );
     let gpl = fs::read_to_string(dir.join("share/licenses/git/COPYING")).unwrap();
     assert!(gpl.contains("GNU GENERAL PUBLIC LICENSE") && gpl.contains("Version 2, June 1991"));
+
+    // THIRD-PARTY names every crate the binary is built from.
+    let third = fs::read_to_string(dir.join("share/licenses/dotwarden/THIRD-PARTY")).unwrap();
+    let crates = linked_crates();
+    let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+    let direct: toml::Table = toml::from_str(&manifest.unwrap()).unwrap();
+    for dep in direct["dependencies"].as_table().unwrap().keys() {
+        assert!(
+            crates.iter().any(|c| c.split(' ').next() == Some(dep)),
+            "{dep}"
+        );
+    }
+    for c in &crates {
+        assert!(third.contains(&format!("\n{c}: ")), "THIRD-PARTY lacks {c}");
+    }
+    assert!(third.contains("Permission is hereby granted"));
 
     // The manifest lists exactly the other files, each with its SHA-256.
     let manifest = fs::read_to_string(dir.join("SHA256SUMS")).unwrap();

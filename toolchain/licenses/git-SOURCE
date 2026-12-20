@@ -12,9 +12,3 @@ The complete corresponding source code is available from:
   Git 2.56.0:           https://github.com/git/git/tree/v2.56.0
                         https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.0.tar.xz
   dugite-native build:  https://github.com/desktop/dugite-native/tree/v2.56.0-2
-
-Written offer: for three years after this release, the Dotwarden maintainers
-will provide a copy of the complete corresponding source code of the bundled
-Git, on request through the project's issue tracker at
-https://github.com/ujjwal6792/dot-cli/issues, for no more than the cost of
-physically performing the distribution.

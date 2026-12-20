@@ -5,13 +5,14 @@
 #     bin/dotwarden  bin/dw -> dotwarden
 #     libexec/chezmoi  libexec/git/  libexec/delta
 #     share/man/man1/  share/completions/
-#     share/licenses/{dotwarden,chezmoi,delta,git}/
+#     share/licenses/{dotwarden,chezmoi,delta,git}/  (dotwarden/THIRD-PARTY: crate licences)
 #     SHA256SUMS      (every other file, sha256sum/shasum -c format)
 #   <out>/dotwarden-<version>-<platform>.tar.gz
 #
 # Usage: scripts/bundle --bin PATH [--libexec DIR] [--out DIR]
 # --bin is the built dotwarden binary; --libexec defaults to <repo>/libexec as
 # written by scripts/fetch-tools (its .cache holds the tools' licences).
+# Crate licences come from `cargo tree` and the local registry (offline).
 # The version comes from `dotwarden --version`, the platform from libexec/.platform.
 # Prints the archive path on the last line.
 set -eu
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
     --bin) bin=$2; shift 2 ;;
     --libexec) libexec=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "bundle: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -73,8 +74,36 @@ licence_from() { # name member-glob dest
   [ -n "$member" ] || { echo "bundle: no licence in $archive" >&2; exit 1; }
   tar -xzOf "$archive" "$member" > "$3"
 }
+# The crates compiled into dotwarden (normal dependencies for the host), each
+# with its licence expression and the licence files of its registry package.
+third_party() { # dest
+  registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+  {
+    echo "Third-party Rust crates compiled into dotwarden"
+    echo "==============================================="
+    cargo tree --manifest-path "$root/Cargo.toml" --frozen --offline -e normal \
+      --prefix none --format '{p}|{l}' \
+      | sed 's/ (\*)$//; s/ (proc-macro)//' | grep -v '^dotwarden ' | LC_ALL=C sort -u \
+      | while IFS='|' read -r crate licence; do
+        crate_name=${crate% v*}
+        crate_ver=${crate##* v}
+        printf '\n%s %s: %s\n' "$crate_name" "$crate_ver" "${licence:-see the package}"
+        found=""
+        for f in "$registry"/*/"$crate_name-$crate_ver"/*; do
+          case "${f##*/}" in LICENSE*|LICENCE*|COPYING*|NOTICE*|UNLICENSE*) ;; *) continue ;; esac
+          [ -f "$f" ] || continue
+          found=1
+          printf -- '\n--- %s/%s ---\n\n' "$crate_name-$crate_ver" "${f##*/}"
+          cat "$f"
+        done
+        [ -n "$found" ] || printf '(no licence file in the package)\n'
+      done
+  } > "$1"
+}
+
 licence_from CHEZMOI '^(\./)?LICENSE$' "$dir/share/licenses/chezmoi/LICENSE"
 licence_from DELTA '^[^/]+/LICENSE$' "$dir/share/licenses/delta/LICENSE"
+third_party "$dir/share/licenses/dotwarden/THIRD-PARTY"
 cp "$root/toolchain/licenses/git-COPYING" "$dir/share/licenses/git/COPYING"
 cp "$root/toolchain/licenses/git-SOURCE" "$dir/share/licenses/git/SOURCE"
 
