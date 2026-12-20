@@ -270,7 +270,8 @@ pub fn set_keys(store: &Store, key: &str, keys: &str, dry_run: bool) -> Result<C
     let (_, old) = keymap::effective(&before);
     prefs::set_path(&mut doc, &refs, value.clone());
     let (_, new) = keymap::effective(&Prefs::parse(&doc.to_string()));
-    if let Some(p) = new.iter().find(|p| p.key == key && !old.contains(p)) {
+    // Any new problem refuses the write, whichever entry startup would blame.
+    if let Some(p) = new.iter().find(|p| !old.contains(p)) {
         return Err(DwError::usage(format!("{} {}; nothing was changed", p.key, p.problem)).into());
     }
     if !dry_run {
