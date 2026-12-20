@@ -288,7 +288,7 @@ pub enum Command {
         /// Switch back to the version the last update replaced.
         #[arg(long)]
         rollback: bool,
-        /// Show exactly what would change without downloading or switching anything.
+        /// Show exactly what would change without downloading a release or switching anything.
         #[arg(long)]
         dry_run: bool,
     },
