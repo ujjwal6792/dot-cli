@@ -129,13 +129,18 @@ asset names).
    git push origin v1-final
    ```
 
-4. Make `v2` the new `main` (the lease refuses if `main` moved since the fetch;
-   lift branch protection on `main` first if it forbids force pushes):
+4. Make `v2` the new `main`. This replaces `main`'s history with `v2`'s (v1
+   stays reachable through `v1-final`), and deleting `v2` closes every open pull
+   request against it. Each lease refuses if its branch moved since the fetch;
+   lift branch protection on `main` first if it forbids force pushes:
 
    ```sh
+   git fetch origin
+   git log --oneline origin/v2..v2; git log --oneline origin/main..main
+   # both empty: the local branches hold nothing the remote lacks
    git push --force-with-lease=main:"$(git rev-parse origin/main)" origin origin/v2:refs/heads/main
-   git push origin --delete v2
-   git switch main && git reset --hard origin/main   # local main, after checking it holds no work
+   git push --force-with-lease=v2:"$(git rev-parse origin/v2)" origin :v2
+   git switch -C main origin/main
    git branch -d v2
    ```
 
