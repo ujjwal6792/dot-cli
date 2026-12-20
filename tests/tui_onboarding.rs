@@ -12,6 +12,7 @@ use crossterm::event::KeyCode;
 
 use common::{TestEnv, Tui};
 use dotwarden::tui::app::Panel;
+use dotwarden::tui::onboarding::Onboarding;
 
 const SSH_URL: &str = "git@github.com:you/dotfiles.git";
 const PASS: &str = "correct horse battery";
@@ -219,14 +220,14 @@ fn an_existing_repository_opens_the_panels_not_the_onboarding() {
     let t = env();
     t.dw_ok(&["init", "--name", "mac"]);
     let tui = open(t);
-    assert!(tui.app.onboarding.is_none());
+    assert!(tui.app.top::<Onboarding>().is_none());
 }
 
 #[test]
 fn the_new_path_ends_with_a_repository_a_vault_the_gh_remote_and_a_tracked_file() {
     let (mut tui, log) = new_setup();
     new_path(&mut tui, |_, _| {});
-    assert!(tui.app.onboarding.is_none(), "{}", tui.screen());
+    assert!(tui.app.top::<Onboarding>().is_none(), "{}", tui.screen());
     assert!(tui.repo().join("dotwarden.toml").is_file());
     assert!(tui.has_vault());
     assert_eq!(tui.origin().as_deref(), Some(SSH_URL));
@@ -368,7 +369,7 @@ fn the_clone_path_ends_on_the_incoming_tab_with_the_cloned_file() {
     assert!(screen.contains("replace existing files"), "{screen}");
     assert!(screen.contains(".a"), "{screen}");
     tui.enter();
-    assert!(tui.app.onboarding.is_none());
+    assert!(tui.app.top::<Onboarding>().is_none());
     assert_eq!(tui.app.focus, Panel::Changes);
     let screen = tui.screen();
     assert!(screen.contains("incoming"), "{screen}");
@@ -471,7 +472,7 @@ fn the_import_path_asks_for_the_vault_before_the_preview_and_moves_the_secret_in
     assert!(screen.contains("Example:"), "{screen}");
     tui.answer(remote.to_str().unwrap());
     tui.press('y');
-    assert!(tui.app.onboarding.is_none(), "{}", tui.screen());
+    assert!(tui.app.top::<Onboarding>().is_none(), "{}", tui.screen());
     assert!(tui.origin().is_some());
     let tracked = tui.t.dw_ok(&["ls", ".config/gh"]);
     assert!(tracked.contains("hosts.yml"), "{tracked}");

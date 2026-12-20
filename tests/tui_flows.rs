@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use crossterm::event::KeyCode;
 
 use common::{TestEnv, Tui};
+use dotwarden::tui::actions::Scope;
+use dotwarden::tui::app::LogScreen;
 
 impl Tui {
     /// Open the file browser and put its cursor on `name`.
@@ -90,7 +92,7 @@ fn w_wires_the_variable_into_the_file_picked_by_typing() {
     let s = tui.screen();
     assert!(s.contains("/conf█ 1/2") && !s.contains("~/.other"), "{s}");
     tui.press_key(KeyCode::Enter);
-    assert!(tui.app.dialog.is_none() && tui.app.values.is_some());
+    assert_eq!(tui.app.scope(), Scope::Values);
     assert!(
         tui.said().contains("Wire FONT into ~/.conf: done"),
         "{}",
@@ -136,7 +138,7 @@ fn minus_on_an_unused_variable_without_overrides_unsets_the_variable() {
     let mut tui = Tui::start(values_env());
     tui.press('V');
     tui.press('-');
-    assert!(tui.app.dialog.is_none(), "no choice to make");
+    assert!(!tui.app.scope().is_dialog(), "no choice to make");
     assert!(
         tui.said().contains("Remove variable FONT: done"),
         "{}",
@@ -174,7 +176,7 @@ fn the_log_shows_this_sessions_commands_and_the_activity_by_actor() {
     assert!(s.contains("actor: fable") && !rows.is_empty(), "{s}");
     assert!(rows.iter().all(|l| l.contains("fable")), "{s}");
     tui.press_key(KeyCode::Esc);
-    assert!(tui.app.log.is_none());
+    assert!(tui.app.top::<LogScreen>().is_none());
 }
 
 const PASS: &str = "correct horse battery";

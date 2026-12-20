@@ -17,7 +17,8 @@ use serde_json::Value;
 use common::{TestEnv, Tui, ch, key, libexec};
 use dotwarden::store::Store;
 use dotwarden::toolchain::Toolchain;
-use dotwarden::tui::app::{Dialog, Panel};
+use dotwarden::tui::actions::Scope;
+use dotwarden::tui::app::Panel;
 use dotwarden::tui::event::Event;
 
 fn open_with(t: TestEnv, store: Store) -> Tui {
@@ -247,7 +248,7 @@ fn a_tracks_the_rest_of_the_folder_and_a_second_a_untracks_all() {
     );
 
     tui.press('a');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmUntrack(_))));
+    assert!(tui.app.scope() == Scope::ConfirmUntrack);
     assert_eq!(tracked(&tui).len(), 3, "a only asks");
     tui.press('y');
     assert!(
@@ -269,7 +270,7 @@ fn a_does_not_count_a_folder_holding_tracked_files_as_tracked() {
     assert_eq!(before.len(), 2, "{before:?}");
 
     tui.press('a');
-    assert!(tui.app.dialog.is_none(), "{}", tui.screen());
+    assert!(!tui.app.scope().is_dialog(), "{}", tui.screen());
     assert_eq!(tracked(&tui), before, "nothing was untracked");
     assert!(tui.screen().contains("nothing to track here"));
 }
@@ -290,7 +291,7 @@ fn a_asks_before_untracking_everything_esc_changes_nothing_and_z_undoes_the_untr
         "the paths are listed:\n{screen}"
     );
     tui.press_key(KeyCode::Esc);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     assert_eq!(tracked(&tui).len(), 2, "Esc changes nothing");
 
     tui.press('a');
@@ -375,7 +376,7 @@ fn a_flagged_file_is_refused_with_details_and_a_second_a_still_deselects_all() {
     assert!(!screen.contains(PLANTED), "{screen}");
 
     tui.press_key(KeyCode::Esc);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     tui.press('a');
     tui.press('y');
     assert!(
@@ -429,7 +430,7 @@ fn a_and_shift_a_keep_working_in_any_order() {
     // (key, tracked count after the press)
     for (k, n) in [('a', 3), ('A', 3), ('a', 0), ('a', 3), ('A', 3), ('a', 0)] {
         tui.press(k);
-        if tui.app.dialog.is_some() {
+        if tui.app.scope().is_dialog() {
             tui.press('y');
         }
         assert_eq!(tracked(&tui).len(), n, "after {k}: {}", tui.screen());
@@ -692,7 +693,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
     assert!(tui.screen().contains("[ ] #2"), "{}", tui.screen());
 
     tui.press_key(KeyCode::Enter);
-    assert!(matches!(tui.app.dialog, Some(Dialog::Review(_))));
+    assert!(tui.app.scope() == Scope::Review);
     let screen = tui.screen();
     assert!(screen.contains("Apply 2 pending item(s)?"), "{screen}");
     assert!(
@@ -707,7 +708,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
 
     // Escape cancels: nothing happened.
     tui.press_key(KeyCode::Esc);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     assert_eq!(git_status(&tui.t), "");
     assert_eq!(pending(&tui.t).len(), 3);
 
@@ -715,10 +716,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
     tui.press_key(KeyCode::Enter);
     tui.press_key(KeyCode::Enter);
     let screen = tui.screen();
-    assert!(
-        matches!(tui.app.dialog, Some(Dialog::Result(_))),
-        "{screen}"
-    );
+    assert!(tui.app.scope() == Scope::Result, "{screen}");
     assert!(
         screen.contains("applied") && screen.contains("Track ~/.a"),
         "{screen}"
@@ -733,7 +731,7 @@ fn enter_opens_one_review_of_the_selected_items_and_confirming_applies_them() {
         "the unchecked item stays"
     );
     tui.press_key(KeyCode::Enter); // Enter closes the result
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     let screen = tui.screen();
     assert!(
         screen.contains("✓  .a") || tui.app.tracked.is_tracked(".a"),
@@ -775,7 +773,7 @@ fn enter_with_nothing_selected_says_so() {
     tui.press('0');
     tui.press(' ');
     tui.press_key(KeyCode::Enter);
-    assert!(tui.app.dialog.is_none());
+    assert!(!tui.app.scope().is_dialog());
     assert!(tui.screen().contains("no pending items selected"));
 }
 
@@ -864,7 +862,7 @@ fn space_returns_at_once_while_a_slow_chezmoi_works_and_keys_keep_flowing() {
     tui.app.handle_event(key(KeyCode::Esc));
     assert!(start.elapsed() < Duration::from_millis(150));
     assert!(tui.app.files.selected >= 1);
-    assert!(!tui.app.show_help);
+    assert!(tui.app.scope() != Scope::Help);
     assert!(tui.screen().contains("working"), "{}", tui.screen());
     // Both actions complete, in order.
     tui.settle();

@@ -12,7 +12,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use common::{TestEnv, Tui, key_with};
 use dotwarden::changes::{Change, ChangeKind, Changes, State};
-use dotwarden::tui::app::{Dialog, Load};
+use dotwarden::tui::actions::Scope;
+use dotwarden::tui::app::Load;
 use dotwarden::tui::event::Event;
 
 impl Tui {
@@ -305,7 +306,7 @@ fn enter_keeps_the_filter_and_returns_to_the_list() {
     tui.press('/');
     tui.typed("needle");
     tui.press_key(KeyCode::Enter);
-    assert!(!tui.app.filtering);
+    assert!(tui.app.scope() != Scope::Filter);
     assert_eq!(names(&tui).len(), 3);
     let screen = tui.screen_at(110, 30);
     assert!(
@@ -464,7 +465,7 @@ fn the_incoming_tab_shows_the_diff_of_the_selected_file() {
 fn the_apply_prompt_lists_the_files_and_marks_the_one_that_replaces_a_file() {
     let mut tui = at_incoming();
     tui.press('a');
-    assert!(matches!(tui.app.dialog, Some(Dialog::ConfirmApply { .. })));
+    assert!(tui.app.scope() == Scope::ConfirmApply);
     let screen = tui.screen_at(80, 24);
     assert!(screen.contains("! ~/.c"), "{screen}");
     assert!(screen.contains("  ~/.b"), "{screen}");

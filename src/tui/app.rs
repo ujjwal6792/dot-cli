@@ -558,6 +558,12 @@ pub struct CommitBox {
     pub amend: bool,
 }
 
+impl CommitBox {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 /// The review of the pending list: every item, with what approving it would do now.
 #[derive(Debug)]
 pub struct Review {
@@ -703,6 +709,20 @@ impl Dialog {
             Dialog::SettingInput { .. } => Scope::SettingInput,
             Dialog::SettingConfirm(_) => Scope::SettingConfirm,
             Dialog::KeyCapture { .. } => Scope::KeyCapture,
+        }
+    }
+
+    /// What [`App::top`] shows of this dialog.
+    fn state(&self) -> &dyn std::any::Any {
+        match self {
+            Dialog::GitCreate(name) => name,
+            Dialog::Review(r) => r,
+            Dialog::Result(r) => r,
+            Dialog::Commit(b) => b,
+            Dialog::Sync(plan) => &**plan,
+            Dialog::Assign(e) => e,
+            Dialog::Pick(p) => p,
+            other => other,
         }
     }
 }
@@ -2775,6 +2795,33 @@ impl App {
             return Scope::Filter;
         }
         self.base_scope()
+    }
+
+    /// The state of the layer keys go to, when it is a `T`: with [`App::scope`],
+    /// how tests read the top layer.
+    pub fn top<T: std::any::Any>(&self) -> Option<&T> {
+        let top: &dyn std::any::Any = if let Some(o) = &self.onboarding {
+            &**o
+        } else if let Some(d) = &self.dialog {
+            d.state()
+        } else if let Some(m) = &self.menu {
+            m
+        } else if self.show_help || self.filtering {
+            return None;
+        } else if let Some(c) = &self.conflict {
+            c
+        } else if let Some(s) = &self.staging {
+            s
+        } else if let Some(l) = &self.log {
+            l
+        } else if let Some(s) = &self.settings {
+            s
+        } else if let Some(v) = &self.values {
+            v
+        } else {
+            return None;
+        };
+        top.downcast_ref()
     }
 
     /// The scope under help and the menu: a full screen or the focused panel.

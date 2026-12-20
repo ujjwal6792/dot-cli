@@ -8,7 +8,7 @@ use std::fs;
 use crossterm::event::KeyCode;
 
 use common::{TestEnv, Tui};
-use dotwarden::tui::app::Dialog;
+use dotwarden::tui::actions::Scope;
 
 fn open(t: TestEnv) -> Tui {
     Tui::start(t).sized(80, 24)
@@ -77,7 +77,7 @@ fn the_banner_opens_the_review_and_approving_the_agents_push_pushes_it() {
     );
 
     tui.press_key(KeyCode::Char('W'));
-    assert!(matches!(tui.app.dialog, Some(Dialog::Review(_))));
+    assert!(tui.app.scope() == Scope::Review);
     let screen = tui.rows().join("\n");
     let at = screen.find("Needs your approval").expect(&screen);
     assert!(

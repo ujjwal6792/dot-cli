@@ -23,6 +23,7 @@ use dotwarden::hide::HideRules;
 use dotwarden::paths::{Dirs, Env};
 use dotwarden::store::Store;
 use dotwarden::toolchain::Toolchain;
+use dotwarden::tui::actions::Scope;
 use dotwarden::tui::app::{App, Load, Panel};
 use dotwarden::tui::event::Event;
 use dotwarden::tui::{run_loop, ui};
@@ -499,7 +500,7 @@ fn keys_are_handled_while_a_slow_tool_is_running() {
         app.files.show_hidden,
         "key presses were applied while the tool ran"
     );
-    assert!(!app.show_help);
+    assert!(app.scope() != Scope::Help);
     assert!(app.files.selected >= 1, "j moved the selection");
     let screen = text(terminal.backend().buffer());
     assert!(

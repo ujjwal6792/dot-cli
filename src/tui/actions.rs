@@ -466,6 +466,34 @@ impl Scope {
         )
     }
 
+    /// A dialog over a panel or a screen: it shows its keys on its own last
+    /// line, and Esc closes it.
+    pub fn is_dialog(self) -> bool {
+        !(self.is_panel()
+            || self.is_screen()
+            || self.is_onboarding()
+            || matches!(
+                self,
+                Scope::Global | Scope::Help | Scope::Menu | Scope::Filter | Scope::SettingsFilter
+            ))
+    }
+
+    pub fn is_onboarding(self) -> bool {
+        matches!(
+            self,
+            Scope::OnboardMenu
+                | Scope::OnboardInput
+                | Scope::OnboardGh
+                | Scope::OnboardAsk
+                | Scope::OnboardConfirm
+                | Scope::OnboardPick
+                | Scope::OnboardDone
+                | Scope::OnboardDoneFirst
+                | Scope::OnboardRetry
+                | Scope::OnboardWorking
+        )
+    }
+
     /// Heading of the scope's group in help.
     pub fn title(self) -> &'static str {
         match self {
