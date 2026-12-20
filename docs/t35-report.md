@@ -60,3 +60,7 @@
   ~/.a", "Popped …", "Marked N file(s) from H to restore · … Incoming applies";
   stale "state changed since preview; review again" → "The repository or HOME
   changed since the plan; nothing ran" with the plan now.
+- 8a index: "Staged 2 files; note" → "Staged 2 files" with each note on its own
+  line; commit/amend say "Committed abc123d (N file(s))" / "Amended …". Staging
+  now refreshes what is tracked (unstaging a never-committed file untracks it;
+  the old full refresh hid that).

@@ -124,12 +124,15 @@ pub fn run(store: &Store, step: &Step, guard: &str) -> Result<Outcome<Ran>> {
             commits: true,
             status: true,
             changes: true,
+            tracked: true,
+            values: true,
             ..Touched::NONE
         },
         Step::StashPush | Step::StashPop(_) => Touched {
             stashes: true,
             status: true,
             changes: true,
+            tracked: true,
             ..Touched::NONE
         },
         Step::Restore(..) => Touched {

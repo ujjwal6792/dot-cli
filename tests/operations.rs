@@ -1079,3 +1079,153 @@ fn restore_mark() {
         git_got(r)
     });
 }
+
+/// What staging or committing did, or its error.
+fn index_got(r: anyhow::Result<Outcome<dotwarden::operation::index::Done>>) -> Got {
+    one_got(r)
+}
+
+fn staged_files(t: &TestEnv) -> String {
+    repo_git(t, &["diff", "--cached", "--name-only"])
+}
+
+/// Staging, unstaging and committing have no plan that could go stale: what is
+/// chosen is read when it runs.
+fn no_plan(nothing: Got) -> [(Who, State, Got); 6] {
+    [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("ran", 0)),
+        (Agreed, Nothing, nothing),
+        (NotAgreed, Nothing, nothing),
+        (Agent, Nothing, nothing),
+    ]
+}
+
+#[test]
+fn stage() {
+    use dotwarden::operation::index;
+    check(&no_plan(("error", 1)), |who, state| {
+        let t = machine();
+        if matches!(state, Ready) {
+            write(&t, ".a", "two\n");
+        }
+        let got = index_got(index::stage(&who.store(&t), None, false));
+        assert_eq!(staged_files(&t).is_empty(), matches!(state, Nothing));
+        got
+    });
+}
+
+#[test]
+fn unstage() {
+    use dotwarden::operation::index;
+    check(&no_plan(("error", 1)), |who, state| {
+        let t = machine();
+        if matches!(state, Ready) {
+            write(&t, ".a", "two\n");
+            t.dw_ok(&["stage", ".a"]);
+        }
+        let got = index_got(index::unstage(&who.store(&t), None, false));
+        assert!(staged_files(&t).is_empty());
+        got
+    });
+}
+
+#[test]
+fn stage_lines() {
+    use dotwarden::hunks::{Selection, Side};
+    use dotwarden::operation::index;
+    // Lines chosen from a diff that changed since are stale; a hunk that is
+    // not there is a usage error.
+    let table = [
+        (Agreed, Ready, ("ran", 0)),
+        (NotAgreed, Ready, ("ran", 0)),
+        (Agent, Ready, ("ran", 0)),
+        (Agreed, Stale, ("stale", 7)),
+        (NotAgreed, Stale, ("stale", 7)),
+        (Agent, Stale, ("stale", 7)),
+        (Agreed, Nothing, ("usage", 2)),
+        (NotAgreed, Nothing, ("usage", 2)),
+        (Agent, Nothing, ("usage", 2)),
+    ];
+    check(&table, |who, state| {
+        let t = machine();
+        write(&t, ".a", "two\n");
+        let store = who.store(&t);
+        let shown = dotwarden::hunks::open(&store, ".a", Side::Stage).unwrap();
+        if matches!(state, Stale) {
+            write(&t, ".a", "three\n");
+        }
+        let hunk = if matches!(state, Nothing) { 9 } else { 1 };
+        let sel = Selection {
+            hunks: vec![hunk],
+            lines: Vec::new(),
+        };
+        let got = index_got(index::lines(
+            &store,
+            ".a",
+            Side::Stage,
+            &sel,
+            Some(&shown.fingerprint),
+            false,
+        ));
+        assert_eq!(staged_files(&t).is_empty(), got.0 != "ran");
+        got
+    });
+}
+
+#[test]
+fn commit() {
+    use dotwarden::changes::CommitOpts;
+    use dotwarden::operation::index;
+    // With nothing staged there is nothing to commit.
+    check(&no_plan(("error", 1)), |who, state| {
+        let t = machine();
+        if matches!(state, Ready) {
+            write(&t, ".a", "two\n");
+            t.dw_ok(&["stage", ".a"]);
+        }
+        let before = head(&t);
+        let opts = CommitOpts {
+            messages: vec!["two".into()],
+            amend: false,
+            dry_run: false,
+            interactive: false,
+            template: None,
+        };
+        let got = index_got(index::commit(&who.store(&t), &opts));
+        assert_eq!(head(&t) != before, got.0 == "ran");
+        got
+    });
+}
+
+#[test]
+fn amend() {
+    use dotwarden::changes::CommitOpts;
+    use dotwarden::operation::index;
+    // A commit that is already on a remote cannot be amended.
+    check(&no_plan(("error", 1)), |who, state| {
+        let (t, _url) = with_origin();
+        if matches!(state, Ready) {
+            write(&t, ".a", "two\n");
+            t.dw_ok(&["stage", ".a"]);
+            t.dw_ok(&["commit", "-m", "two"]);
+        }
+        let store = who.store(&t);
+        let message = match index::amend_message(&store) {
+            Ok(m) => m,
+            Err(e) => return failed(&e),
+        };
+        let before = head(&t);
+        let opts = CommitOpts {
+            messages: vec![format!("{message} again")],
+            amend: true,
+            dry_run: false,
+            interactive: false,
+            template: None,
+        };
+        let got = index_got(index::commit(&store, &opts));
+        assert_eq!(head(&t) != before, got.0 == "ran");
+        got
+    });
+}

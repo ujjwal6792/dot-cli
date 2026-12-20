@@ -14,6 +14,7 @@
 pub mod apply;
 pub mod discard;
 pub mod git;
+pub mod index;
 pub mod items;
 pub mod pull;
 pub mod push;
@@ -422,6 +423,49 @@ mod tests {
         out.extend(pull_sentences());
         out.extend(sync_sentences());
         out.extend(git_sentences());
+        out.extend(index_sentences());
+        out
+    }
+
+    /// What staging and committing say.
+    fn index_sentences() -> Vec<String> {
+        use index::Done;
+        let files = |paths: Vec<&str>| crate::changes::Done {
+            paths: paths.into_iter().map(str::to_string).collect(),
+            skipped: Vec::new(),
+            dry_run: false,
+            notes: vec!["variable email gets a new value".into()],
+        };
+        let committed = |commit: Option<&str>, amended| crate::changes::Committed {
+            commit: commit.map(str::to_string),
+            subject: "Track ~/.a".into(),
+            files: 2,
+            amended,
+            agent: None,
+            dry_run: false,
+        };
+        let mut out = Vec::new();
+        for d in [
+            Done::Staged(files(vec![])),
+            Done::Staged(files(vec!["~/.a"])),
+            Done::Unstaged(files(vec!["~/.a", "~/.b"])),
+            Done::Lines(crate::hunks::Outcome {
+                path: "~/.a".into(),
+                side: crate::hunks::Side::Stage,
+                lines: 2,
+                dry_run: false,
+            }),
+            Done::Lines(crate::hunks::Outcome {
+                path: "~/.a".into(),
+                side: crate::hunks::Side::Unstage,
+                lines: 1,
+                dry_run: false,
+            }),
+            Done::Committed(committed(Some("abc123d"), false)),
+            Done::Committed(committed(None, true)),
+        ] {
+            out.extend(d.lines());
+        }
         out
     }
 

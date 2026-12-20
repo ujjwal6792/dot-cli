@@ -984,10 +984,14 @@ pub fn stage_cmd(
         return hunks_stage_cmd(store, stage, paths, by, dry_run, json);
     }
     let sel = home_selectors(store, paths, all, verb)?;
-    let done = if stage {
-        changes::stage(store, sel.as_deref(), dry_run)?
+    use crate::operation::{What, index};
+    let outcome = if stage {
+        index::stage(store, sel.as_deref(), dry_run)?
     } else {
-        changes::unstage(store, sel.as_deref(), dry_run)?
+        index::unstage(store, sel.as_deref(), dry_run)?
+    };
+    let What::Ran(index::Done::Staged(done) | index::Done::Unstaged(done)) = outcome.what else {
+        unreachable!("staging needs no human")
     };
     if json {
         print_json(&done)?;
@@ -1029,7 +1033,12 @@ fn hunks_stage_cmd(
     } else {
         crate::hunks::Side::Unstage
     };
-    let done = crate::hunks::apply(store, &rel, side, by, None, dry_run)?;
+    use crate::operation::{What, index};
+    let What::Ran(index::Done::Lines(done)) =
+        index::lines(store, &rel, side, by, None, dry_run)?.what
+    else {
+        unreachable!("staging needs no human")
+    };
     if json {
         print_json(&done)?;
     } else {
@@ -1081,16 +1090,17 @@ pub fn commit_cmd(
     require_initialised(store)?;
     use std::io::IsTerminal;
     let interactive = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let done = changes::commit(
-        store,
-        &CommitOpts {
-            messages,
-            amend,
-            dry_run,
-            interactive,
-            template: None,
-        },
-    )?;
+    use crate::operation::{What, index};
+    let opts = CommitOpts {
+        messages,
+        amend,
+        dry_run,
+        interactive,
+        template: None,
+    };
+    let What::Ran(index::Done::Committed(done)) = index::commit(store, &opts)?.what else {
+        unreachable!("committing needs no human")
+    };
     if json {
         print_json(&done)?;
     } else {

@@ -3941,20 +3941,6 @@ fn report(message: String) -> ActionReport {
     }
 }
 
-fn done_message(verb: &str, d: &changes::Done) -> String {
-    let mut m = match d.paths.as_slice() {
-        [one] => format!("{verb} {one}"),
-        many => format!("{verb} {} files", many.len()),
-    };
-    if !d.skipped.is_empty() {
-        m.push_str(&format!(" ({} skipped)", d.skipped.len()));
-    }
-    if let Some(n) = d.notes.first() {
-        m.push_str(&format!("; {n}"));
-    }
-    m
-}
-
 /// How often the status is read again without an action (lazygit's files
 /// refresh interval); actions and terminal focus read it at once.
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -4437,12 +4423,12 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             said(items::dropped_lines(gone), &[], outcome.touched, None)
         }
         ActionReq::Stage(sel) => {
-            let d = changes::stage(store, sel.as_deref(), false)?;
-            Ok(report(done_message("Staged", &d)))
+            let o = crate::operation::index::stage(store, sel.as_deref(), false)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::Unstage(sel) => {
-            let d = changes::unstage(store, sel.as_deref(), false)?;
-            Ok(report(done_message("Unstaged", &d)))
+            let o = crate::operation::index::unstage(store, sel.as_deref(), false)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::Hunks {
             path,
@@ -4450,40 +4436,23 @@ fn run_action(store: &Store, req: ActionReq) -> anyhow::Result<ActionReport> {
             sel,
             expect,
         } => {
-            let d = crate::hunks::apply(store, &path, side, &sel, Some(&expect), false)?;
-            Ok(report(format!(
-                "{} {} changed line(s) of {}",
-                if side == crate::hunks::Side::Stage {
-                    "Staged"
-                } else {
-                    "Unstaged"
-                },
-                d.lines,
-                d.path
-            )))
+            let o = crate::operation::index::lines(store, &path, side, &sel, Some(&expect), false)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::Commit { message, amend } => {
-            let c = changes::commit(
-                store,
-                &CommitOpts {
-                    messages: vec![message],
-                    amend,
-                    dry_run: false,
-                    interactive: false,
-                    template: None,
-                },
-            )?;
-            Ok(report(format!(
-                "{} {} ({} file(s))",
-                if amend { "Amended" } else { "Committed" },
-                c.commit.unwrap_or_default(),
-                c.files
-            )))
+            let opts = CommitOpts {
+                messages: vec![message],
+                amend,
+                dry_run: false,
+                interactive: false,
+                template: None,
+            };
+            let o = crate::operation::index::commit(store, &opts)?;
+            said(o.lines(|d| d.lines()), &o.advice, o.touched, o.kind())
         }
         ActionReq::LoadAmend => {
-            changes::ensure_amendable(store)?;
             let mut r = report(String::new());
-            r.amend_message = Some(changes::last_message(store)?);
+            r.amend_message = Some(crate::operation::index::amend_message(store)?);
             Ok(r)
         }
         ActionReq::Discard(paths) => {
