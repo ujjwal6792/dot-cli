@@ -15,9 +15,9 @@ use dotwarden::exec::{self, Call, Output, Process, Runner};
 use dotwarden::hide;
 use dotwarden::kinds::{Human, Kind, Words};
 use dotwarden::pending::{Guard, Preview};
+use dotwarden::plan::Ctx;
 use dotwarden::plan::{Change, Plan};
 use dotwarden::store::Store;
-use dotwarden::track::Ctx;
 
 /// Adds a hide rule; guarded by whether the rule is there, unless `unguarded`.
 /// Untracking `gone` (never tracked) makes its plan fail when carried out.
@@ -55,7 +55,7 @@ impl Kind for Fake {
     fn alone(&self) -> bool {
         false
     }
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let mut guard = Guard::default();
         if !self.unguarded {
             let there = hide::has_rule(&store.repo(), self.rule)?;
@@ -68,11 +68,11 @@ impl Kind for Fake {
             remove: self.gone.iter().map(|g| g.to_string()).collect(),
             ..Change::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change,
             guard,
             ..Plan::default()
-        }))
+        })
     }
 }
 
@@ -103,7 +103,7 @@ fn guards(store: &Store, fakes: &[Fake]) -> Vec<Guard> {
     let ctx = Ctx::load(store).unwrap();
     fakes
         .iter()
-        .map(|f| f.plan(store, &ctx).unwrap().unwrap().guard)
+        .map(|f| f.plan(store, &ctx).unwrap().guard)
         .collect()
 }
 
@@ -121,7 +121,6 @@ fn review(store: &Store, fakes: &[Fake], guards: &[Guard]) -> (Vec<ItemResult>, 
             requester: "human",
             guard,
             preview: &preview,
-            old: None,
         })
         .collect();
     let counting = Counting::default();
@@ -252,7 +251,7 @@ fn the_stored_preview_is_the_one_drawn_from_the_plan_carried_out() {
     t.dw_ok(&["track", ".config/x"]);
     let item = dotwarden::pending::load(&store).unwrap().items.remove(0);
     let ctx = Ctx::load(&store).unwrap();
-    let plan = item.request.kind().plan(&store, &ctx).unwrap().unwrap();
+    let plan = item.request.kind().plan(&store, &ctx).unwrap();
     let drawn = dotwarden::preview::draw(&store, &ctx, &plan).unwrap();
     assert!(!drawn.files.is_empty());
     assert_eq!(plan.guard, item.guard);

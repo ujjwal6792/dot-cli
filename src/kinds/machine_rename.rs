@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::lock::Lock;
 use crate::machines;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::repo::DATA_FILE;
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -44,8 +44,8 @@ impl Kind for MachineRename {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
-        Ok(Some(Plan {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        Ok(Plan {
             change: Change::default(),
             guard: Guard {
                 repo: machines::guard(store, &[&self.old, &self.new], true)?,
@@ -53,7 +53,7 @@ impl Kind for MachineRename {
             },
             said: machines::rename_words(store, &self.old, &self.new)?,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -86,7 +86,7 @@ mod tests {
             old: "laptop".into(),
             new: "work".into(),
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.said.data, ["machine registry: laptop → work"]);
         let keys: Vec<&str> = plan.guard.repo.keys().map(String::as_str).collect();
         assert_eq!(keys, ["data:file", "registry:laptop", "registry:work"]);

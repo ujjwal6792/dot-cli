@@ -13,8 +13,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::error::refuse;
 use crate::store::Store;
-use crate::track::refuse;
 use crate::{fsutil, repo, vault};
 
 const MAGIC: &[u8] = b"DWARCHIVE1\n";

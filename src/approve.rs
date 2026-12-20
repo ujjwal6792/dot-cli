@@ -10,7 +10,6 @@ use crate::kinds::{self, Human};
 use crate::pending::{Item, Request};
 use crate::remote;
 use crate::store::Store;
-use crate::track;
 
 const COMMITS_SHOWN: usize = 8;
 const DIFF_LINES_SHOWN: usize = 40;
@@ -80,11 +79,14 @@ pub fn preview(store: &Store, item: &Item) -> Result<Preview> {
             if diff.is_empty() {
                 lines.push(format!(
                     "no local changes are left at {}",
-                    track::tilde(path)
+                    crate::home_paths::tilde(path)
                 ));
             }
             capped(&mut lines, diff, DIFF_LINES_SHOWN);
-            format!("Discard local changes to {}?", track::tilde(path))
+            format!(
+                "Discard local changes to {}?",
+                crate::home_paths::tilde(path)
+            )
         }
         _ => {
             let rendered = item.render();

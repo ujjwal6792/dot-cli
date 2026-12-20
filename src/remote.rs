@@ -15,9 +15,9 @@ use crate::exec::{self, CancelToken};
 use crate::fsutil;
 use crate::kinds;
 use crate::pending::{Item, Request};
+use crate::plan::Ctx;
 use crate::store::Store;
 use crate::tool::{self, Failure};
-use crate::track::{self, Ctx};
 
 /// Asks a human whether a remote is private.
 pub type Confirm<'a> = &'a dyn Fn(&str) -> Result<bool>;
@@ -395,7 +395,7 @@ pub fn ask_tty(url: &str) -> Result<bool> {
 // ---- pending items -------------------------------------------------------
 
 fn item(store: &Store, requester: &str, action: Request, summary: String) -> Result<Item> {
-    track::new_item(
+    crate::plan::new_item(
         store,
         requester,
         action,
@@ -928,7 +928,7 @@ pub fn pull(store: &Store, remote: Option<&str>, mode: PullMode) -> Result<Pulle
         }
         bail!("{remote} has no branch {branch}; nothing to pull");
     }
-    crate::track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     let (ahead, behind) = counts(store, &reference)?;
     let done = |how, commits, files, conflicts| {
         Ok(Pulled {

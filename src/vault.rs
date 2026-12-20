@@ -16,9 +16,9 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::error::refuse;
 use crate::error::{DwError, Kind};
 use crate::store::Store;
-use crate::track::refuse;
 
 pub const ROOT: &str = "home/.dotwarden/vault";
 const WORK_FACTOR: u8 = 18;
@@ -194,7 +194,7 @@ fn normalise_code(code: &str) -> String {
 /// to its index).
 pub fn write_staged(store: &Store, files: &[(String, Vec<u8>)], remove: &[String]) -> Result<()> {
     let _lock = store.lock()?;
-    crate::track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     let repo = store.repo();
     for (rel, bytes) in files {
         let p = repo.join(rel);
@@ -214,7 +214,7 @@ pub fn write_staged(store: &Store, files: &[(String, Vec<u8>)], remove: &[String
         .map(|(r, _)| r.clone())
         .chain(remove.iter().cloned())
         .collect();
-    crate::track::stage(store, &all)
+    crate::staging::stage(store, &all)
 }
 
 pub(crate) fn read_wrapped(store: &Store, file: &str) -> Result<Vec<u8>> {

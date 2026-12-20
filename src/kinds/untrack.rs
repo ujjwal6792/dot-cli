@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::{assignments, repo_fingerprint, yes_no};
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Plan, Said};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -50,7 +50,7 @@ impl Kind for Untrack {
         false
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let repo = store.repo();
         let mut guard = Guard::default();
         let assigned = assignments(&repo)?;
@@ -98,12 +98,12 @@ impl Kind for Untrack {
             notes,
             ..Said::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change,
             guard,
             said,
             ..Plan::default()
-        }))
+        })
     }
 }
 
@@ -138,7 +138,7 @@ mod tests {
             assignments: vec![".a".into()],
             variants: vec![".a".into()],
         };
-        let plan = untrack.plan(&store, &ctx).unwrap().unwrap();
+        let plan = untrack.plan(&store, &ctx).unwrap();
         let change = Change {
             remove: vec![".a".into()],
             drop_variants: vec![".a".into()],
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(plan.change, change);
         assert_eq!(plan.guard.repo["assignment:.a"], "no");
         std::fs::write(&source, "changed").unwrap();
-        let later = untrack.plan(&store, &ctx).unwrap().unwrap();
+        let later = untrack.plan(&store, &ctx).unwrap();
         assert_ne!(
             later.guard, plan.guard,
             "a changed source makes the item stale"

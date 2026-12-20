@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::{FileChange, Guard};
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
 use crate::templates;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -47,7 +47,7 @@ impl Kind for UpgradeTemplates {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let repo = store.repo();
         let mut guard = Guard::default();
         for (rel, _) in templates::FILES {
@@ -82,7 +82,7 @@ impl Kind for UpgradeTemplates {
             ],
             ..Said::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -90,7 +90,7 @@ impl Kind for UpgradeTemplates {
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 

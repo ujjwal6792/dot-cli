@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::guard::home_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::repo::DATA_FILE;
 use crate::store::Store;
-use crate::track::Ctx;
 use crate::variants;
 
 use super::{Human, Kind, Words};
@@ -54,7 +54,7 @@ impl Kind for VariantAdd {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let mut guard = Guard::default();
         guard.home.insert(
             self.path.clone(),
@@ -64,7 +64,7 @@ impl Kind for VariantAdd {
             .repo
             .extend(variants::guard(store, &self.path, &self.source)?);
         let (files, said) = variants::add_words(store, self)?;
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -72,7 +72,7 @@ impl Kind for VariantAdd {
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -111,7 +111,7 @@ mod tests {
             first: true,
             source: "home/dot_a".into(),
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         let files: Vec<(&str, &str)> = plan
             .change
             .files

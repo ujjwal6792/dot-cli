@@ -7,9 +7,9 @@ use crate::conflicts::How;
 use crate::guard::home_fingerprint;
 use crate::lock::Lock;
 use crate::pending::{FileChange, Guard};
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -48,13 +48,13 @@ impl Kind for Resolve {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let mut guard = Guard::default();
         guard.home.insert(
             self.path.clone(),
             home_fingerprint(&store.dirs.home.join(&self.path)),
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files: vec![FileChange::file("overwrite", &self.path, "")],
                 ..Change::default()
@@ -67,7 +67,7 @@ impl Kind for Resolve {
                 ..Said::default()
             },
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -102,7 +102,7 @@ mod tests {
             path: ".a".into(),
             merge: false,
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].target, ".a");
         assert_eq!(plan.guard.home[".a"], "missing");
         assert!(plan.step.is_some());

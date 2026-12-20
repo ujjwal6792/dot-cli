@@ -43,6 +43,7 @@ pub mod progress;
 pub mod remote;
 pub mod render;
 pub mod repo;
+pub mod requests;
 pub mod restores;
 pub mod review;
 #[cfg(test)]
@@ -63,7 +64,6 @@ pub mod templates;
 pub mod toggle;
 pub mod tool;
 pub mod toolchain;
-pub mod track;
 pub mod tui;
 pub mod txn;
 pub mod undo;

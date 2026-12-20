@@ -467,7 +467,7 @@ fn scan_with(store: &Store, ctx: &Ctx, progress: &crate::progress::Progress) -> 
         })
         .collect();
     let new = progress.step(STEP_NEW, || {
-        track::new_files(home, &ctx.tracked, &ctx.rules, None)
+        crate::home_paths::new_files(home, &ctx.tracked, &ctx.rules, None)
     })?;
     let found = classify_facts(&Facts {
         merge: None,

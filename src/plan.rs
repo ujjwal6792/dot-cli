@@ -8,7 +8,8 @@ use anyhow::Result;
 
 use crate::hide::{self, HideRules};
 use crate::lock::Lock;
-use crate::pending::{FileChange, Guard, TrackFile};
+use crate::pending::{FileChange, Guard, Item, Preview, Request, TrackFile, now_rfc3339};
+use crate::source::{self, Tracked};
 use crate::store::Store;
 
 /// What a kind's request turns into: the typed change to the repository, the
@@ -22,6 +23,62 @@ pub struct Plan {
     pub said: Said,
     /// The kind's own step, for what the typed change does not express.
     pub step: Option<Arc<dyn Step>>,
+}
+
+/// What planning and applying need to know about the repository and hide rules.
+pub struct Ctx {
+    pub rules: HideRules,
+    pub tracked: Tracked,
+}
+
+impl Ctx {
+    pub fn load(store: &Store) -> Result<Self> {
+        Ok(Self {
+            rules: HideRules::for_store(store)?,
+            tracked: source::load(&store.repo())?,
+        })
+    }
+}
+
+/// The item for `request`: its kind makes the plan, the preview is drawn
+/// from it and the guard taken from it. `left_out` are notes on how the request
+/// was made (what it leaves out); they are not part of the plan and come first.
+pub(crate) fn new_item(
+    store: &Store,
+    requester: &str,
+    request: Request,
+    summary: String,
+    left_out: Vec<String>,
+    ctx: &Ctx,
+) -> Result<Item> {
+    let plan = planned(store, ctx, &request)?;
+    let preview = crate::preview::draw(store, ctx, &plan)?;
+    Ok(item(requester, request, summary, left_out, plan, preview))
+}
+
+pub(crate) fn planned(store: &Store, ctx: &Ctx, request: &Request) -> Result<Plan> {
+    request.kind().plan(store, ctx)
+}
+
+pub(crate) fn item(
+    requester: &str,
+    request: Request,
+    summary: String,
+    left_out: Vec<String>,
+    plan: Plan,
+    mut preview: Preview,
+) -> Item {
+    preview.notes.splice(0..0, left_out);
+    Item {
+        id: None,
+        request,
+        requester: requester.to_string(),
+        created: now_rfc3339(),
+        summary,
+        preview,
+        guard: plan.guard,
+        import: None,
+    }
 }
 
 /// A kind's own step: writes to the repository that the typed change does not

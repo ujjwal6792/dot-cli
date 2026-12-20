@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::guard::home_fingerprint;
 use crate::lock::Lock;
 use crate::pending::{FileChange, Guard};
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -48,7 +48,7 @@ impl Kind for Discard {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let home = &store.dirs.home;
         let mut guard = Guard::default();
         let mut files = Vec::new();
@@ -58,7 +58,7 @@ impl Kind for Discard {
                 .insert(f.clone(), home_fingerprint(&home.join(f)));
             files.push(FileChange::file("overwrite", f, ""));
         }
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -71,7 +71,7 @@ impl Kind for Discard {
                 ..Said::default()
             },
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -103,7 +103,7 @@ mod tests {
             path: ".a".into(),
             files: vec![".a".into()],
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].action, "overwrite");
         assert!(plan.guard.home[".a"].starts_with("file:1:"));
         assert!(plan.step.is_some());

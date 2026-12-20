@@ -19,7 +19,7 @@ pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     human_only(store, "creating the vault")?;
     if vault::exists(store) {
-        return Err(crate::track::refuse("the vault already exists".into()));
+        return Err(crate::error::refuse("the vault already exists".into()));
     }
     use std::io::IsTerminal;
     let tty = !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -40,7 +40,7 @@ pub fn init(store: &Store, json: bool) -> Result<ExitCode> {
         println!("Recovery code (shown once; store it somewhere safe, offline):");
         println!("  {code}");
         if tty && !confirm_saved()? {
-            return Err(crate::track::refuse(
+            return Err(crate::error::refuse(
                 "the recovery code was not confirmed, so no vault was created; run `dw vault init` again"
                     .into(),
             ));
@@ -216,7 +216,7 @@ pub fn unset_secret(
             .get(name)
             .is_some_and(|m| m.targets.iter().any(|t| t == target))
         {
-            return Err(crate::track::refuse(format!(
+            return Err(crate::error::refuse(format!(
                 "secret {name} has no override for {target}"
             )));
         }
@@ -239,7 +239,7 @@ pub fn upgrade_templates(
     json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
-    let ctx = crate::track::Ctx::load(store)?;
+    let ctx = crate::plan::Ctx::load(store)?;
     let item = crate::encfile::plan_upgrade(store, &ctx, &crate::pending::requester(store))?;
     crate::cmds::submit(store, vec![item], apply, dry_run, json)
 }
@@ -252,8 +252,8 @@ pub fn encrypt(
     json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
-    let hp = crate::track::resolve_home_path(store, path, &std::env::current_dir()?)?;
-    let ctx = crate::track::Ctx::load(store)?;
+    let hp = crate::home_paths::resolve_home_path(store, path, &std::env::current_dir()?)?;
+    let ctx = crate::plan::Ctx::load(store)?;
     let item = crate::encfile::plan(store, &ctx, &hp, &crate::pending::requester(store))?;
     crate::cmds::submit(store, vec![item], apply, dry_run, json)
 }

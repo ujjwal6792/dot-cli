@@ -267,7 +267,7 @@ pub fn plan_revert(store: &Store, commit: &str) -> Result<(Commit, Vec<String>)>
 pub fn revert(store: &Store, commit: &str, agent: Option<&str>) -> Result<Commit> {
     let hash = resolve(store, commit)?;
     let _lock = store.lock()?;
-    crate::track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     if store.git(&["diff", "--cached", "--quiet"]).is_err() {
         bail!("commit or unstage the staged changes before reverting");
     }

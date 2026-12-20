@@ -7,13 +7,14 @@ use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, Result, bail};
 
+use crate::error::refuse;
 use crate::hide;
 use crate::pending::{FileChange, Preview, TrackFile};
+use crate::plan::Ctx;
 use crate::plan::Plan;
 use crate::source;
 use crate::staging::CHUNK;
 use crate::store::Store;
-use crate::track::{Ctx, refuse};
 
 /// The preview of `plan` as things are now.
 pub fn draw(store: &Store, ctx: &Ctx, plan: &Plan) -> Result<Preview> {

@@ -112,7 +112,7 @@ pub(crate) fn stage_with(
                     refusals.push((Kind::Error, format!("~/{}: {reason}", c.path)))
                 }
                 Err(reason) => skipped.push(Skipped {
-                    path: track::tilde(&c.path),
+                    path: crate::home_paths::tilde(&c.path),
                     reason,
                 }),
             }
@@ -156,7 +156,7 @@ pub(crate) fn stage_with(
                 refusals.push((kind, format!("~/{}: {reason}", c.path)))
             }
             Some((_, reason)) => skipped.push(Skipped {
-                path: track::tilde(&c.path),
+                path: crate::home_paths::tilde(&c.path),
                 reason,
             }),
         }
@@ -175,7 +175,7 @@ pub(crate) fn stage_with(
             } else {
                 for f in &found {
                     skipped.push(Skipped {
-                        path: track::tilde(&f.rel),
+                        path: crate::home_paths::tilde(&f.rel),
                         reason: format!("holds a secret ({}) — {VAULT_FIRST}", f.where_text()),
                     });
                 }
@@ -244,7 +244,7 @@ pub(crate) fn stage_with(
                     refusals.push((Kind::Error, format!("~/{}: {why}", p.rel)));
                 } else {
                     skipped.push(Skipped {
-                        path: track::tilde(&p.rel),
+                        path: crate::home_paths::tilde(&p.rel),
                         reason: why,
                     });
                 }
@@ -308,7 +308,7 @@ pub(crate) fn stage_with(
                 ));
             } else {
                 skipped.push(Skipped {
-                    path: track::tilde(&f.rel),
+                    path: crate::home_paths::tilde(&f.rel),
                     reason: format!("holds a secret ({}) — {what}", f.where_text()),
                 });
             }
@@ -401,20 +401,23 @@ pub(crate) fn stage_with(
                     crate::detect::set_last_written(store, &p.rel)?;
                 }
             }
-            let changed: Vec<String> = track::unstaged(store)?.into_iter().collect();
-            track::stage(store, &changed)?;
-            if !track::unstaged(store)?.is_empty() {
+            let changed: Vec<String> = crate::staging::unstaged(store)?.into_iter().collect();
+            crate::staging::stage(store, &changed)?;
+            if !crate::staging::unstaged(store)?.is_empty() {
                 bail!("some changes could not be staged");
             }
             // A file deleted in HOME is staged by untracking it.
             for rel in &deleted {
-                let hp = track::HomePath {
+                let hp = crate::home_paths::HomePath {
                     abs: store.dirs.home.join(rel),
                     rel: rel.clone(),
                 };
-                let item = track::plan_untrack(store, &Ctx::load(store)?, &hp, "human")?;
-                let done = track::apply_items(store, locked, &[item])?;
-                if let Some(r) = done.iter().find(|r| r.status != track::Outcome::Applied) {
+                let item = crate::requests::plan_untrack(store, &Ctx::load(store)?, &hp, "human")?;
+                let done = crate::review::apply_items(store, locked, &[item])?;
+                if let Some(r) = done
+                    .iter()
+                    .find(|r| r.status != crate::review::Outcome::Applied)
+                {
                     bail!(
                         "~/{rel}: {}",
                         r.message.as_deref().unwrap_or("could not be untracked")
@@ -440,7 +443,7 @@ pub(crate) fn stage_with(
         // chezmoi's records of untracked files go once the mutation lock is free.
         drop(own);
         if held.is_none() {
-            track::cleanup_state(store, &results);
+            crate::review::cleanup_state(store, &results);
         }
     }
     Ok(Done {
@@ -449,11 +452,11 @@ pub(crate) fn stage_with(
             .chain(variant_files.iter().map(|(rel, _)| rel))
             .chain(ref_files.iter().map(|p| &p.rel))
             .chain(new_sanitized.iter().map(|(r, _)| r))
-            .map(|f| track::tilde(f))
+            .map(|f| crate::home_paths::tilde(f))
             .chain(
                 deleted
                     .iter()
-                    .map(|f| format!("{} (deleted; untracked)", track::tilde(f))),
+                    .map(|f| format!("{} (deleted; untracked)", crate::home_paths::tilde(f))),
             )
             .collect(),
         skipped,

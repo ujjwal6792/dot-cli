@@ -55,7 +55,7 @@ pub fn diff(store: &Store, sel: Option<&[String]>) -> Result<Vec<FileDiff>> {
     for c in crate::restores::list(store)? {
         if selected(sel, &c.path) {
             out.push(FileDiff {
-                path: track::tilde(&c.path),
+                path: crate::home_paths::tilde(&c.path),
                 state: if c.conflict {
                     State::Conflict
                 } else {

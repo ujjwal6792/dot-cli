@@ -11,8 +11,8 @@ use serde_json::json;
 use crate::error::{self, DwError};
 use crate::machine;
 use crate::repo::{self, DEFAULT_BRANCH};
+use crate::requests::Plan;
 use crate::store::Store;
-use crate::track::Plan;
 use crate::{cmds, doctor, onboard, remote, settings_cmds, status, tui, vault_cmds};
 
 /// Dotfiles, secrets and variables in sync across your machines.

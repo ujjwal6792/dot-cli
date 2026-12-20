@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::yes_no;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Plan};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -39,7 +39,7 @@ impl Kind for HideRemove {
         false
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("rule:{}", self.pattern),
@@ -49,11 +49,11 @@ impl Kind for HideRemove {
             remove_rules: vec![self.pattern.clone()],
             ..Change::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change,
             guard,
             ..Plan::default()
-        }))
+        })
     }
 }
 
@@ -74,7 +74,7 @@ mod tests {
         let request = HideRemove {
             pattern: ".cache/".into(),
         };
-        let plan = request.plan(&store, &ctx).unwrap().unwrap();
+        let plan = request.plan(&store, &ctx).unwrap();
         let change = Change {
             remove_rules: vec![".cache/".into()],
             ..Change::default()
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(plan.change, change);
         assert_eq!(plan.guard.repo["rule:.cache/"], "yes");
         std::fs::write(store.repo().join(HIDE_FILE), "").unwrap();
-        let later = request.plan(&store, &ctx).unwrap().unwrap();
+        let later = request.plan(&store, &ctx).unwrap();
         assert_eq!(later.guard.repo["rule:.cache/"], "no");
     }
 }

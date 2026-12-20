@@ -16,14 +16,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::assign::{self, Known};
 use crate::changes::{Change, ChangeKind, State};
+use crate::error::refuse;
+use crate::home_paths::HomePath;
 use crate::kinds;
 use crate::lock::Lock;
 use crate::pending::{self, FileChange, Item as Pending, Request};
 use crate::plan::Said;
+use crate::plan::{Ctx, new_item};
 use crate::repo;
 use crate::source::Tracked;
 use crate::store::Store;
-use crate::track::{self, Ctx, HomePath, new_item, refuse};
 use crate::variants::{self, Pick, Variant, Variants};
 
 /// Variable files, relative to the repository root.
@@ -1523,7 +1525,7 @@ pub fn propose_wires(store: &Store, lock: &Lock, rels: &[String]) -> Result<Vec<
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let check = track::stale_checker(store, &ctx);
+    let check = crate::guard::stale_checker(store, &ctx);
     Ok(pending::add(store, lock, items, &check)?
         .into_iter()
         .filter(|a| !a.already_pending)

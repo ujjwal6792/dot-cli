@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 
 use crate::lock::Lock;
+use crate::staging::{ensure_repo_clean, git_literal};
 use crate::store::Store;
-use crate::track::{ensure_repo_clean, git_literal};
 
 /// What a transaction covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

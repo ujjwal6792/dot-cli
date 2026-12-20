@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 use crate::values;
 
 use super::{Human, Kind, Words};
@@ -49,7 +49,7 @@ impl Kind for ValueWire {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let repo = store.repo();
         let (path, name) = (&self.path, &self.name);
         let mut guard = Guard::default();
@@ -69,7 +69,7 @@ impl Kind for ValueWire {
                 .insert(format!("variant:{f}"), repo_fingerprint(&repo, &f));
         }
         let (files, said) = values::wire_words(store, ctx, path, name, self.literal.as_deref());
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -77,7 +77,7 @@ impl Kind for ValueWire {
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -113,7 +113,7 @@ mod tests {
             name: "EDITOR".into(),
             literal: None,
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert!(plan.change.files.is_empty());
         assert!(plan.said.notes.is_empty());
         assert_eq!(plan.guard.repo["value:EDITOR"], "-");

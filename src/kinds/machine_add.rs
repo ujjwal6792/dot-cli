@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::lock::Lock;
 use crate::machines;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::repo::DATA_FILE;
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -45,8 +45,8 @@ impl Kind for MachineAdd {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
-        Ok(Some(Plan {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
+        Ok(Plan {
             change: Change::default(),
             guard: Guard {
                 repo: machines::guard(store, &[&self.machine.name], false)?,
@@ -54,7 +54,7 @@ impl Kind for MachineAdd {
             },
             said: machines::add_words(&self.machine),
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -88,7 +88,7 @@ mod tests {
         let (_home, store) = crate::kinds::sandbox();
         let ctx = Ctx::load(&store).unwrap();
         let req = MachineAdd { machine: laptop() };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(
             plan.said.data,
             ["register laptop (darwin/macos, families: none)"]

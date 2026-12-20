@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::lock::Lock;
 use crate::pending::{FileChange, Guard};
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::prefs;
 use crate::settings::{self, REPO_FILE};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -49,7 +49,7 @@ impl Kind for SettingSet {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let d = settings::find(&self.name)?;
         let before = settings::repo_value(&store.repo(), d);
         let mut guard = Guard::default();
@@ -82,12 +82,12 @@ impl Kind for SettingSet {
             notes,
             ..Said::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change,
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -127,7 +127,7 @@ mod tests {
             name: "default_branch".into(),
             value: Some("dev".into()),
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].source, REPO_FILE);
         assert!(plan.step.is_some());
         assert_eq!(plan.said.data, ["default_branch: (not set) → dev"]);

@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::lock::Lock;
 use crate::machines;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::repo::DATA_FILE;
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -45,8 +45,8 @@ impl Kind for MachineRetire {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
-        Ok(Some(Plan {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+        Ok(Plan {
             change: Change::default(),
             guard: Guard {
                 repo: machines::guard(store, &[&self.name], true)?,
@@ -54,7 +54,7 @@ impl Kind for MachineRetire {
             },
             said: machines::retire_words(store, ctx, &self.name)?,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -80,7 +80,7 @@ mod tests {
         let req = MachineRetire {
             name: "laptop".into(),
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(
             plan.said.data,
             ["machine registry: laptop is marked retired and kept"]

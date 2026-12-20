@@ -51,20 +51,24 @@ pub fn plan_discard(store: &Store, rel: &str, requester: &str) -> Result<Item> {
     if files.is_empty() {
         return Err(refuse(format!(
             "no local changes to discard at {}",
-            track::tilde(rel)
+            crate::home_paths::tilde(rel)
         )));
     }
     let summary = format!(
         "Discard local changes to {} (requested by {requester})",
         if files.len() == 1 {
-            track::tilde(&files[0])
+            crate::home_paths::tilde(&files[0])
         } else {
-            format!("{} files under {}", files.len(), track::tilde(rel))
+            format!(
+                "{} files under {}",
+                files.len(),
+                crate::home_paths::tilde(rel)
+            )
         }
     );
     let action = Request::Discard(kinds::Discard {
         path: rel.to_string(),
         files,
     });
-    track::new_item(store, requester, action, summary, Vec::new(), &ctx)
+    crate::plan::new_item(store, requester, action, summary, Vec::new(), &ctx)
 }

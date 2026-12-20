@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 use crate::values;
 
 use super::{Human, Kind, Words};
@@ -54,14 +54,14 @@ impl Kind for ValueRemove {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let (files, said) = values::remove_words(store, ctx, &self.name, self.secret)?;
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("value:{}", self.name),
             repo_fingerprint(&store.repo(), &values::file_of(&self.name)),
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -69,7 +69,7 @@ impl Kind for ValueRemove {
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -101,7 +101,7 @@ mod tests {
             force: false,
             secret: false,
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.change.files.len(), 1);
         assert_eq!(plan.said.data, ["remove variable EDITOR"]);
     }

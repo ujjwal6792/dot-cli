@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 use crate::values;
 
 use super::{Human, Kind, Words};
@@ -48,7 +48,7 @@ impl Kind for ValueSet {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let target = self.target.as_deref();
         let (files, said) = values::set_words(store, ctx, &self.name, target, &self.value)?;
         let mut guard = Guard::default();
@@ -56,7 +56,7 @@ impl Kind for ValueSet {
             format!("value:{}", self.name),
             repo_fingerprint(&store.repo(), &values::file_of(&self.name)),
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -64,7 +64,7 @@ impl Kind for ValueSet {
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -97,7 +97,7 @@ mod tests {
             target: None,
             value: "vim".into(),
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         let file = &plan.change.files[0];
         assert_eq!(
             (file.action.as_str(), file.source.clone()),

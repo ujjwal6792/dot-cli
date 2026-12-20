@@ -11,10 +11,12 @@ use crate::approve;
 use crate::changes::{self, CommitOpts};
 use crate::error::{self, DwError, Kind};
 use crate::pending::{self, Item};
+use crate::plan::Ctx;
 use crate::remote;
+use crate::requests::Plan;
+use crate::review::{ItemResult, Outcome};
 use crate::snapshot;
 use crate::store::Store;
-use crate::track::{self, Ctx, ItemResult, Outcome, Plan};
 use crate::vault;
 
 pub fn require_initialised(store: &Store) -> Result<()> {
@@ -104,7 +106,7 @@ fn print_results(results: &[ItemResult]) {
 }
 
 fn results_exit(results: &[ItemResult]) -> ExitCode {
-    track::result_kind(results).map_or(ExitCode::SUCCESS, |k| ExitCode::from(k.code()))
+    crate::review::result_kind(results).map_or(ExitCode::SUCCESS, |k| ExitCode::from(k.code()))
 }
 
 /// Add planned items to the pending list, show them, or apply them at once.
@@ -139,7 +141,7 @@ fn is_already_tracked(reason: &str) -> bool {
 
 /// The heading a skip is grouped under: its reason without the path, and one
 /// heading for every flagged secret whatever its line.
-fn reason_heading(s: &track::Skipped) -> String {
+fn reason_heading(s: &crate::requests::Skipped) -> String {
     if s.reason.contains("possible secret") {
         return "flagged as holding a secret".to_string();
     }
@@ -155,14 +157,14 @@ fn reason_heading(s: &track::Skipped) -> String {
 /// Skips: one `skipped ~/x: reason — what to run` line each; more than
 /// `LIST_CAP` (and not `full`) are grouped: "N already tracked" on one line, the
 /// rest by reason with a capped list under each heading, and the vault-first hint.
-fn print_skipped(store: &Store, skipped: &[track::Skipped], full: bool) {
+fn print_skipped(store: &Store, skipped: &[crate::requests::Skipped], full: bool) {
     if skipped.is_empty() {
         return;
     }
     if full || skipped.len() <= LIST_CAP {
         println!();
         for s in skipped {
-            println!("{}", track::skip_line(&s.path, &s.reason));
+            println!("{}", crate::requests::skip_line(&s.path, &s.reason));
         }
         return;
     }
@@ -171,7 +173,7 @@ fn print_skipped(store: &Store, skipped: &[track::Skipped], full: bool) {
     if !tracked.is_empty() {
         println!("\n{} already tracked", tracked.len());
     }
-    let mut groups: Vec<(String, Vec<&track::Skipped>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<&crate::requests::Skipped>)> = Vec::new();
     for s in rest {
         let heading = reason_heading(s);
         match groups.iter_mut().find(|(h, _)| *h == heading) {
@@ -197,7 +199,7 @@ fn print_skipped(store: &Store, skipped: &[track::Skipped], full: bool) {
 pub(crate) fn submit_skipping(
     store: &Store,
     items: Vec<Item>,
-    skipped: &[track::Skipped],
+    skipped: &[crate::requests::Skipped],
     apply: bool,
     dry_run: bool,
     json: bool,
@@ -237,7 +239,7 @@ struct Extras<'a> {
 fn submit_with(
     store: &Store,
     items: Vec<Item>,
-    skipped: &[track::Skipped],
+    skipped: &[crate::requests::Skipped],
     extras: Extras,
     apply: bool,
     dry_run: bool,
@@ -249,7 +251,7 @@ fn submit_with(
         verbose,
         toward_backup,
     } = extras;
-    let skipped_out = |skipped: &[track::Skipped]| print_skipped(store, skipped, verbose);
+    let skipped_out = |skipped: &[crate::requests::Skipped]| print_skipped(store, skipped, verbose);
     let print_json = |v: serde_json::Value| print_json_with(v, extra);
     if dry_run {
         let list = pending::load(store)?;
@@ -285,7 +287,7 @@ fn submit_with(
         return Ok(ExitCode::SUCCESS);
     }
     if apply {
-        let results = track::apply_now(store, &items)?;
+        let results = crate::review::apply_now(store, &items)?;
         let staged = results
             .iter()
             .any(|r| r.status == Outcome::Applied && !r.staged.is_empty());
@@ -328,9 +330,9 @@ fn submit_with(
     }
     // Planning ran without the lock; under it the items must still be fresh.
     let lock = store.lock()?;
-    track::recheck(store, &lock, &items)?;
+    crate::guard::recheck(store, &lock, &items)?;
     let ctx = Ctx::load(store)?;
-    let stale = track::stale_checker(store, &ctx);
+    let stale = crate::guard::stale_checker(store, &ctx);
     let added = pending::add(store, &lock, items, &stale)?;
     drop(lock);
     let own: Vec<u64> = added
@@ -402,7 +404,7 @@ pub fn track_cmd(
     use std::io::IsTerminal;
     require_initialised(store)?;
     let requester = pending::requester(store);
-    let planned = track::plan_paths(store, plan, paths, &cwd()?, &requester)?;
+    let planned = crate::requests::plan_paths(store, plan, paths, &cwd()?, &requester)?;
     let extras = || Extras {
         toward_backup: plan == Plan::Track,
         ..Extras::default()
@@ -539,7 +541,7 @@ pub fn hide_cmd(
     let ctx = Ctx::load(store)?;
     let mut items = Vec::new();
     for p in patterns {
-        let item = track::plan_hide(store, &ctx, add, p, &requester)?;
+        let item = crate::requests::plan_hide(store, &ctx, add, p, &requester)?;
         if !items
             .iter()
             .any(|i: &Item| i.request.key() == item.request.key())
@@ -582,7 +584,7 @@ pub fn pending_list(store: &Store, json: bool) -> Result<ExitCode> {
     let mut listed = Vec::new();
     for item in &list.items {
         listed.push(Listed {
-            stale: track::stale_reason(store, &ctx, item)?,
+            stale: crate::guard::stale_reason(store, &ctx, item)?,
             item,
             now: None,
         });
@@ -610,7 +612,7 @@ pub fn pending_show(store: &Store, id: u64, json: bool) -> Result<ExitCode> {
     let list = pending::load(store)?;
     let item = list.get(id).ok_or_else(|| pending::not_found(id))?;
     let ctx = Ctx::load(store)?;
-    let stale = track::stale_reason(store, &ctx, item)?;
+    let stale = crate::guard::stale_reason(store, &ctx, item)?;
     let now = match item.request {
         pending::Request::Push(_) => Some(approve::preview(store, item)?),
         _ => None,
@@ -722,7 +724,7 @@ pub fn pending_apply(
         let mut plan = Vec::new();
         for i in chosen {
             plan.push(Listed {
-                stale: track::stale_reason(store, &ctx, i)?,
+                stale: crate::guard::stale_reason(store, &ctx, i)?,
                 item: i,
                 now: None,
             });
@@ -746,7 +748,7 @@ pub fn pending_apply(
             ExitCode::SUCCESS
         });
     }
-    let results = track::apply_pending(store, if all { None } else { Some(ids) })?;
+    let results = crate::review::apply_pending(store, if all { None } else { Some(ids) })?;
     if json {
         print_json(&json!({"dry_run": false, "applied": results}))?;
     } else {
@@ -850,7 +852,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
     for (n, item) in chosen.iter().enumerate() {
         let id = item.id.unwrap_or_default();
         if !item.request.needs_approval() {
-            let r = track::apply_pending(store, Some(&[id]))?;
+            let r = crate::review::apply_pending(store, Some(&[id]))?;
             print_results(&r);
             results.extend(r);
             continue;
@@ -874,7 +876,7 @@ pub fn approve_cmd(store: &Store, ids: &[u64], dry_run: bool, json: bool) -> Res
         }
         match approve::ask(&p.question, p.default_yes, chosen.len() > 1)? {
             Answer::Yes => {
-                let r = track::apply_pending(store, Some(&[id]))?;
+                let r = crate::review::apply_pending(store, Some(&[id]))?;
                 // The header above named the item and its requester (R2).
                 match r.as_slice() {
                     [one] if one.status == Outcome::Applied => println!(
@@ -899,11 +901,11 @@ pub fn ls_cmd(store: &Store, path: Option<&str>, all: bool, json: bool) -> Resul
     require_initialised(store)?;
     let cwd = cwd()?;
     let hp = match path {
-        Some(p) => track::resolve_home_or_root(store, p, &cwd)?,
+        Some(p) => crate::home_paths::resolve_home_or_root(store, p, &cwd)?,
         // Without a path: the current folder when it is inside HOME, else HOME.
-        None => track::resolve_home_or_root(store, ".", &cwd).unwrap_or(None),
+        None => crate::home_paths::resolve_home_or_root(store, ".", &cwd).unwrap_or(None),
     };
-    let entries = track::ls(store, hp.as_ref(), all)?;
+    let entries = crate::ls::ls(store, hp.as_ref(), all)?;
     let shown = hp
         .as_ref()
         .map_or("~".to_string(), |h| format!("~/{}", h.rel));
@@ -941,7 +943,7 @@ fn home_selectors(
     let cwd = cwd()?;
     paths
         .iter()
-        .map(|p| Ok(track::resolve_home_path(store, p, &cwd)?.rel))
+        .map(|p| Ok(crate::home_paths::resolve_home_path(store, p, &cwd)?.rel))
         .collect::<Result<_>>()
         .map(Some)
 }
@@ -978,7 +980,7 @@ pub fn stage_cmd(
             println!("{tense} {p}");
         }
         for s in &done.skipped {
-            println!("{}", track::skip_line(&s.path, &s.reason));
+            println!("{}", crate::requests::skip_line(&s.path, &s.reason));
         }
         for n in &done.notes {
             println!("{n}");
@@ -999,7 +1001,7 @@ fn hunks_stage_cmd(
     let [path] = paths else {
         return Err(DwError::new(Kind::Usage, "--hunk and --line take exactly one file").into());
     };
-    let rel = track::resolve_home_path(store, path, &cwd()?)?.rel;
+    let rel = crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel;
     let side = if stage {
         crate::hunks::Side::Stage
     } else {
@@ -1022,7 +1024,7 @@ fn hunks_stage_cmd(
 
 pub fn hunks_cmd(store: &Store, path: &str, staged: bool, json: bool) -> Result<ExitCode> {
     require_initialised(store)?;
-    let rel = track::resolve_home_path(store, path, &cwd()?)?.rel;
+    let rel = crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel;
     let side = if staged {
         crate::hunks::Side::Unstage
     } else {
@@ -1092,7 +1094,9 @@ pub fn commit_cmd(
 pub fn diff_cmd(store: &Store, path: Option<&str>, no_pager: bool, json: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     let sel = match path {
-        Some(p) => Some(vec![track::resolve_home_path(store, p, &cwd()?)?.rel]),
+        Some(p) => Some(vec![
+            crate::home_paths::resolve_home_path(store, p, &cwd()?)?.rel,
+        ]),
         None => None,
     };
     let diffs = changes::diff(store, sel.as_deref())?;
@@ -1128,7 +1132,7 @@ pub fn discard_cmd(
     let cwd = cwd()?;
     let mut items = Vec::new();
     for p in paths {
-        let hp = track::resolve_home_path(store, p, &cwd)?;
+        let hp = crate::home_paths::resolve_home_path(store, p, &cwd)?;
         items.push(changes::plan_discard(store, &hp.rel, &requester)?);
     }
     if dry_run {
@@ -1141,7 +1145,7 @@ pub fn discard_cmd(
         }
         return request_approval(store, items, None, json);
     }
-    let results = track::apply_now(store, &items)?;
+    let results = crate::review::apply_now(store, &items)?;
     if json {
         print_json(&json!({"dry_run": false, "applied": results}))?;
     } else {
@@ -1172,7 +1176,7 @@ pub fn resolve_cmd(
         }
         let shown = match conflicts::find_merge_path(store, path)? {
             Some(p) => p,
-            None => track::resolve_home_path(store, path, &cwd()?)?.rel,
+            None => crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel,
         };
         match ask_resolution(store, &shown)? {
             Some(choice) => choice,
@@ -1185,7 +1189,7 @@ pub fn resolve_cmd(
     let merge_path = match conflicts::find_merge_path(store, path)? {
         Some(p) => Some(p),
         None if remote::merge_in_progress(store) => {
-            let home = track::resolve_home_path(store, path, &cwd()?)?.rel;
+            let home = crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel;
             conflicts::find_merge_path(store, &home)?
         }
         None => None,
@@ -1198,7 +1202,7 @@ pub fn resolve_cmd(
     if let Some(rel) = merge_path {
         return resolve_merge_cmd(store, &rel, take, merge, dry_run, json);
     }
-    let rel = track::resolve_home_path(store, path, &cwd()?)?.rel;
+    let rel = crate::home_paths::resolve_home_path(store, path, &cwd()?)?.rel;
     let how = match take {
         Some("local") => How::Local,
         Some(_) => How::Incoming,
@@ -1224,11 +1228,13 @@ pub fn resolve_cmd(
             _ => "the incoming version is written to HOME after a snapshot".to_string(),
         };
         if json {
-            print_json(&json!({"dry_run": true, "path": track::tilde(&rel), "note": note}))?;
+            print_json(
+                &json!({"dry_run": true, "path": crate::home_paths::tilde(&rel), "note": note}),
+            )?;
         } else {
             println!(
                 "Dry run: nothing was changed. {}: {note}",
-                track::tilde(&rel)
+                crate::home_paths::tilde(&rel)
             );
         }
         return Ok(ExitCode::SUCCESS);
@@ -1245,7 +1251,7 @@ pub fn resolve_cmd(
                     Kind::Conflict,
                     format!(
                         "{}: {}; resolve it in the TUI, with $EDITOR in a terminal, or with --take",
-                        track::tilde(&rel),
+                        crate::home_paths::tilde(&rel),
                         l.describe()
                     ),
                 )
@@ -1348,7 +1354,7 @@ fn ask_resolution(store: &Store, rel: &str) -> Result<Option<(Option<&'static st
     let shown = if conflicts::is_merge_path(store, rel)? {
         rel.to_string()
     } else {
-        track::tilde(rel)
+        crate::home_paths::tilde(rel)
     };
     match conflicts::load(store, rel) {
         Ok(l) => {
@@ -1391,7 +1397,7 @@ fn ask_resolution(store: &Store, rel: &str) -> Result<Option<(Option<&'static st
 }
 
 fn changes_refuse(msg: &str) -> anyhow::Error {
-    track::refuse(msg.to_string())
+    crate::error::refuse(msg.to_string())
 }
 
 /// The one place that decides who may apply items that need a human (discard,
@@ -1461,9 +1467,14 @@ fn request_approval(
     json: bool,
 ) -> Result<ExitCode> {
     let lock = store.lock()?;
-    track::recheck(store, &lock, &items)?;
+    crate::guard::recheck(store, &lock, &items)?;
     let ctx = Ctx::load(store)?;
-    let added = pending::add(store, &lock, items, &track::stale_checker(store, &ctx))?;
+    let added = pending::add(
+        store,
+        &lock,
+        items,
+        &crate::guard::stale_checker(store, &ctx),
+    )?;
     drop(lock);
     let ids: Vec<String> = added
         .iter()
@@ -1614,7 +1625,7 @@ pub fn snapshot_list(store: &Store, path: Option<&str>, json: bool) -> Result<Ex
     require_initialised(store)?;
     let snaps = match path {
         Some(p) => {
-            let hp = track::resolve_home_path(store, p, &cwd()?)?;
+            let hp = crate::home_paths::resolve_home_path(store, p, &cwd()?)?;
             snapshot::list_for(store, &hp.rel)?
         }
         None => snapshot::list(store)?,
@@ -1648,7 +1659,7 @@ pub fn snapshot_restore(
     let cwd = cwd()?;
     let rels: Vec<String> = paths
         .iter()
-        .map(|p| Ok(track::resolve_home_path(store, p, &cwd)?.rel))
+        .map(|p| Ok(crate::home_paths::resolve_home_path(store, p, &cwd)?.rel))
         .collect::<Result<_>>()?;
     if dry_run {
         let plan = snapshot::plan_restore(store, &snapshot::find(store, id)?, &rels)?;
@@ -1958,7 +1969,7 @@ pub fn branch_cmd(store: &Store, action: crate::cli::BranchCmd, json: bool) -> R
             let check = item.clone();
             return gated(store, item, yes, dry_run, json, || {
                 let lock = store.lock()?;
-                track::recheck(store, &lock, &[check])?;
+                crate::guard::recheck(store, &lock, &[check])?;
                 crate::branches::delete_locked(store, &name, force)?;
                 if json {
                     print_json(&json!({"deleted":name}))?;
@@ -2200,7 +2211,7 @@ pub fn apply_cmd(
         for f in &a.conflicts {
             println!(
                 "{}",
-                track::skip_line(
+                crate::requests::skip_line(
                     &format!("~/{f}"),
                     &format!(
                         "conflict, changed here and in the repository — run `dw resolve ~/{f}`"
@@ -2214,7 +2225,7 @@ pub fn apply_cmd(
         for f in &a.vault_locked {
             println!(
                 "{}",
-                track::skip_line(
+                crate::requests::skip_line(
                     &format!("~/{f}"),
                     "vault locked — run `dw vault unlock`, then apply again"
                 )
@@ -2512,7 +2523,7 @@ pub fn assign_cmd(
     let cwd = cwd()?;
     let mut homes = Vec::new();
     for p in paths {
-        homes.push(track::resolve_home_path(store, p, &cwd)?);
+        homes.push(crate::home_paths::resolve_home_path(store, p, &cwd)?);
     }
     let ctx = Ctx::load(store)?;
     let item = crate::machines::plan_assign(
@@ -2536,7 +2547,7 @@ pub fn variant_edit(
     json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
-    let hp = track::resolve_home_path(store, path, &cwd()?)?;
+    let hp = crate::home_paths::resolve_home_path(store, path, &cwd()?)?;
     let ctx = Ctx::load(store)?;
     let requester = pending::requester(store);
     let item = if add {
@@ -2550,7 +2561,7 @@ pub fn variant_edit(
 pub fn variant_list(store: &Store, path: Option<&str>, json: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     let only = match path {
-        Some(p) => Some(track::resolve_home_path(store, p, &cwd()?)?.rel),
+        Some(p) => Some(crate::home_paths::resolve_home_path(store, p, &cwd()?)?.rel),
         None => None,
     };
     let list = crate::variants::list(store, only.as_deref())?;
@@ -2649,7 +2660,7 @@ pub fn values_wire(
     json: bool,
 ) -> Result<ExitCode> {
     require_initialised(store)?;
-    let hp = track::resolve_home_path(store, path, &cwd()?)?;
+    let hp = crate::home_paths::resolve_home_path(store, path, &cwd()?)?;
     let ctx = Ctx::load(store)?;
     let item = crate::values::plan_wire_literal(
         store,
@@ -2698,7 +2709,9 @@ pub fn values_show(store: &Store, name: &str, json: bool) -> Result<ExitCode> {
     require_initialised(store)?;
     let rows = crate::values::list(store)?;
     let Some(r) = rows.iter().find(|r| r.name == name) else {
-        return Err(track::refuse(format!("variable {name} does not exist")));
+        return Err(crate::error::refuse(format!(
+            "variable {name} does not exist"
+        )));
     };
     if json {
         print_json(&json!({"value": r}))?;
@@ -2784,7 +2797,7 @@ pub fn machine_retire(
     let item = crate::machines::plan_retire(store, &ctx, name, &pending::requester(store))?;
     let run_item = item.clone();
     gated(store, item, yes, dry_run, json, || {
-        let results = track::apply_now(store, &[run_item])?;
+        let results = crate::review::apply_now(store, &[run_item])?;
         if json {
             print_json(&json!({"dry_run": false, "applied": results}))?;
         } else {

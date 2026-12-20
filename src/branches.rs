@@ -3,7 +3,6 @@ use crate::kinds;
 use crate::{
     pending::{Item, Request},
     store::Store,
-    track,
 };
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -56,7 +55,7 @@ fn valid(store: &Store, name: &str) -> Result<()> {
 }
 pub fn change(store: &Store, name: &str, create: bool, dry: bool) -> Result<Vec<String>> {
     let _lock = store.lock()?;
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     valid(store, name)?;
     let branches = list(store)?;
     if create && branches.iter().any(|b| b.name == name) {
@@ -122,7 +121,7 @@ pub fn check_delete(store: &Store, name: &str, force: bool) -> Result<()> {
 }
 pub fn plan_delete(store: &Store, name: &str, force: bool) -> Result<Item> {
     check_delete(store, name, force)?;
-    track::new_item(
+    crate::plan::new_item(
         store,
         &crate::pending::requester(store),
         Request::BranchDelete(kinds::BranchDelete {
@@ -134,11 +133,11 @@ pub fn plan_delete(store: &Store, name: &str, force: bool) -> Result<Item> {
             if force { "unmerged/forced " } else { "" }
         ),
         Vec::new(),
-        &track::Ctx::load(store)?,
+        &crate::plan::Ctx::load(store)?,
     )
 }
 pub fn delete_locked(store: &Store, name: &str, force: bool) -> Result<()> {
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     check_delete(store, name, force)?;
     store.git(&["branch", if force { "-D" } else { "-d" }, "--", name])?;
     Ok(())

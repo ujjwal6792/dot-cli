@@ -12,11 +12,12 @@ use std::fs;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::error::refuse;
 use crate::error::{DwError, Kind};
 use crate::fsutil;
 use crate::pending::now_rfc3339;
+use crate::staging::ensure_repo_clean;
 use crate::store::Store;
-use crate::track::{ensure_repo_clean, refuse};
 use crate::txn::{Saved, Scope, Txn};
 
 /// How many actions the journal remembers.

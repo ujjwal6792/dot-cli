@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::{home_fingerprint, yes_no};
 use crate::pending::{Guard, TrackFile};
+use crate::plan::Ctx;
 use crate::plan::{Change, Plan};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -46,7 +46,7 @@ impl Kind for Track {
         false
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let home = &store.dirs.home;
         let mut guard = Guard::default();
         for f in &self.files {
@@ -78,11 +78,11 @@ impl Kind for Track {
             record_folders,
             ..Change::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change,
             guard,
             ..Plan::default()
-        }))
+        })
     }
 }
 
@@ -111,7 +111,7 @@ mod tests {
                 symlink: false,
             }],
         };
-        let plan = track.plan(&store, &ctx).unwrap().unwrap();
+        let plan = track.plan(&store, &ctx).unwrap();
         let change = Change {
             add: track.files.clone(),
             record_folders: vec![".config/x".into()],
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(plan.change, change);
         assert_eq!(plan.guard.repo["folder:.config/x"], "no");
         std::fs::write(home.join(".config/x/a"), "changed").unwrap();
-        let later = track.plan(&store, &ctx).unwrap().unwrap();
+        let later = track.plan(&store, &ctx).unwrap();
         assert_ne!(
             later.guard, plan.guard,
             "a changed file makes the item stale"

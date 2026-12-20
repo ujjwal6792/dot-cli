@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::lock::Lock;
 use crate::machines;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::repo::DATA_FILE;
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -48,8 +48,8 @@ impl Kind for Assign {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
-        Ok(Some(Plan {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
+        Ok(Plan {
             change: Change::default(),
             guard: Guard {
                 repo: machines::assign_guard(store, self)?,
@@ -57,7 +57,7 @@ impl Kind for Assign {
             },
             said: machines::assign_words(store, ctx, self)?,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -95,7 +95,7 @@ mod tests {
                 exclude: Vec::new(),
             }],
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.said.data.len(), 1);
         assert!(plan.said.data[0].starts_with("~/.a: "));
         assert_eq!(plan.guard.repo["assigned:.a"], "-");

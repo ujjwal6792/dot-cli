@@ -20,8 +20,9 @@ use crate::error::DwError;
 use crate::exec;
 use crate::kinds;
 use crate::pending::{Item, Request, tilde_rel};
+use crate::plan::Ctx;
+use crate::requests::{Plan, Planned, Skipped};
 use crate::store::Store;
-use crate::track::{self, Ctx, Plan, Planned, Skipped};
 
 /// Where import items came from: shown in the item and the commit message.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,7 +170,7 @@ fn sort_out(store: &Store, ctx: &Ctx, listed: &[String]) -> (BTreeSet<String>, V
         } else {
             format!("./{raw}")
         };
-        let hp = match track::resolve_home_path(store, &arg, home) {
+        let hp = match crate::home_paths::resolve_home_path(store, &arg, home) {
             Ok(hp) => hp,
             Err(e) => {
                 skipped.push(Skipped {
@@ -190,7 +191,7 @@ fn sort_out(store: &Store, ctx: &Ctx, listed: &[String]) -> (BTreeSet<String>, V
         if let Some(why) = ctx.rules.track_refusal(&hp.abs, &hp.rel, meta.is_dir()) {
             skipped.push(skip(why));
         } else if meta.is_dir() {
-            match track::walk_folder(home, &hp.rel, &ctx.rules, None) {
+            match crate::home_paths::walk_folder(home, &hp.rel, &ctx.rules, None) {
                 Ok(w) => files.extend(w.files.into_iter().map(|f| f.path)),
                 Err(e) => skipped.push(skip(format!("{e:#}"))),
             }
@@ -237,7 +238,7 @@ fn group(home: &Path, ctx: &Ctx, listed: &BTreeSet<String>) -> Grouping {
     let mut memo: HashMap<String, bool> = HashMap::new();
     let mut complete = |d: &str| -> bool {
         *memo.entry(d.to_string()).or_insert_with(|| {
-            track::any_file(home, d, &ctx.rules, &mut |f| !listed.contains(f))
+            crate::home_paths::any_file(home, d, &ctx.rules, &mut |f| !listed.contains(f))
                 .is_ok_and(|unlisted| !unlisted)
         })
     };
@@ -284,7 +285,7 @@ pub fn plan(store: &Store, from: &From, cwd: &Path, requester: &str) -> Result<I
         .chain(grouping.files.iter().cloned())
         .collect();
     let (mut planned, _) =
-        track::plan_each(store, Plan::Track, &args, &store.dirs.home, requester)?;
+        crate::requests::plan_each(store, Plan::Track, &args, &store.dirs.home, requester)?;
     // A tracked folder leaves flagged files out without a vault (they stay
     // New); name them here too, like the files refused one by one.
     if !crate::vault::exists(store) {

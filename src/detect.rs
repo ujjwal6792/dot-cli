@@ -12,10 +12,11 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result};
 use regex::Regex;
 
+use crate::error::refuse;
 use crate::kinds;
 use crate::pending::{Item, Request};
+use crate::plan::{Ctx, new_item};
 use crate::store::Store;
-use crate::track::{self, Ctx, new_item, refuse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -403,7 +404,8 @@ pub fn moves(store: &Store, ctx: &Ctx, rel: &str, text: &str, requester: &str) -
     let mut items = Vec::new();
     let flagged: Vec<Hit> = scan_text(text).into_iter().filter(|h| !h.generic).collect();
     if store_whole(rel, text, &flagged)
-        && let Ok(hp) = track::resolve_home_path(store, &format!("~/{rel}"), &store.dirs.home)
+        && let Ok(hp) =
+            crate::home_paths::resolve_home_path(store, &format!("~/{rel}"), &store.dirs.home)
         && let Ok(item) = crate::encfile::plan(store, ctx, &hp, requester)
     {
         items.push(item);

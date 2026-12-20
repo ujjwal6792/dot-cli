@@ -1,6 +1,6 @@
-//! Planning track, untrack and hide-rule items with an exact preview (spec §5,
-//! §8). Resolving HOME paths, guards, toggling, applying and `ls` live in their
-//! own modules; their names are re-exported here until callers move.
+//! Turning the HOME paths and hide rules a person names into track, untrack
+//! and hide items (spec §5, §8): the request, the summary and the notes on what
+//! a folder walk left out. The kinds make the plans.
 
 use std::fs;
 use std::path::Path;
@@ -8,94 +8,14 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use crate::error::{DwError, Kind};
-use crate::hide::{self, HideRules};
-use crate::kinds;
-use crate::pending::{Item, Preview, Request, TrackFile, now_rfc3339};
-use crate::source::{self, Tracked};
+use crate::error::{DwError, Kind, refuse};
+use crate::guard::assignments;
+use crate::hide;
+use crate::home_paths::{HomePath, resolve_home_path, tilde, walk_folder};
+use crate::kinds::{self, plural};
+use crate::pending::{Item, Request, TrackFile};
+use crate::plan::{Ctx, item, new_item, planned};
 use crate::store::Store;
-
-pub(crate) use crate::guard::{assignments, home_fingerprint, repo_fingerprint};
-pub use crate::guard::{compute_guard, recheck, stale_checker, stale_reason};
-pub use crate::home_paths::{
-    HomePath, Walk, any_file, new_files, resolve_home_or_root, resolve_home_path, tilde,
-    walk_folder,
-};
-pub use crate::ls::{LsEntry, ls, ls_entry, state_label};
-pub use crate::review::{
-    ItemResult, Outcome, apply_items, apply_now, apply_pending, cleanup_state, result_kind,
-};
-pub(crate) use crate::staging::{ensure_repo_clean, git_literal, stage, unstaged};
-pub use crate::toggle::{Toggled, toggle, toggle_hide, toggle_many};
-
-/// What planning and applying need to know about the repository and hide rules.
-pub struct Ctx {
-    pub rules: HideRules,
-    pub tracked: Tracked,
-}
-
-impl Ctx {
-    pub fn load(store: &Store) -> Result<Self> {
-        Ok(Self {
-            rules: HideRules::for_store(store)?,
-            tracked: source::load(&store.repo())?,
-        })
-    }
-}
-
-// ---- planning ----------------------------------------------------------
-
-pub(crate) fn refuse(message: String) -> anyhow::Error {
-    DwError::new(Kind::Error, message).into()
-}
-
-/// The item for `request`: its kind makes the plan, the preview is drawn
-/// from it and the guard taken from it. `left_out` are notes on how the request
-/// was made (what it leaves out); they are not part of the plan and come first.
-pub(crate) fn new_item(
-    store: &Store,
-    requester: &str,
-    request: Request,
-    summary: String,
-    left_out: Vec<String>,
-    ctx: &Ctx,
-) -> Result<Item> {
-    let plan = planned(store, ctx, &request)?;
-    let preview = crate::preview::draw(store, ctx, &plan)?;
-    Ok(item(requester, request, summary, left_out, plan, preview))
-}
-
-fn planned(store: &Store, ctx: &Ctx, request: &Request) -> Result<crate::plan::Plan> {
-    request
-        .kind()
-        .plan(store, ctx)?
-        .with_context(|| format!("{} items make no plan yet", request.kind_name()))
-}
-
-fn item(
-    requester: &str,
-    request: Request,
-    summary: String,
-    left_out: Vec<String>,
-    plan: crate::plan::Plan,
-    mut preview: Preview,
-) -> Item {
-    preview.notes.splice(0..0, left_out);
-    Item {
-        id: None,
-        request,
-        requester: requester.to_string(),
-        created: now_rfc3339(),
-        summary,
-        preview,
-        guard: plan.guard,
-        import: None,
-    }
-}
-
-pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
 
 /// A track request and what the folder walk left out of it.
 struct TrackPrep {

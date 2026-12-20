@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -43,18 +43,18 @@ impl Kind for RemoteRemove {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let mut guard = Guard::default();
         guard.repo.insert(
             format!("remote:{}", self.name),
             crate::remote::state(store, &self.name),
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change::default(),
             guard,
             said: Said::default(),
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -82,7 +82,7 @@ mod tests {
         let req = RemoteRemove {
             name: "backup".into(),
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.guard.repo["remote:backup"], "/srv/dots.git");
         assert!(plan.said.notes.is_empty());
     }

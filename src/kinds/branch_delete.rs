@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -44,7 +44,7 @@ impl Kind for BranchDelete {
         true
     }
 
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let name = &self.name;
         let mut guard = Guard::default();
         guard.repo.insert(
@@ -61,7 +61,7 @@ impl Kind for BranchDelete {
             "branch:head".into(),
             crate::history::resolve(store, "HEAD")?,
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change::default(),
             guard,
             said: Said {
@@ -71,7 +71,7 @@ impl Kind for BranchDelete {
                 ..Said::default()
             },
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -98,7 +98,7 @@ mod tests {
             name: "old".into(),
             force: false,
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.guard.repo["branch:current"], "main");
         assert_eq!(
             plan.guard.repo["branch:old"].trim_end(),

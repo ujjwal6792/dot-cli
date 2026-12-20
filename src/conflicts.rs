@@ -17,13 +17,14 @@ use serde::Serialize;
 use similar::{DiffTag, TextDiff};
 
 use crate::changes::{self, Place, State};
+use crate::error::refuse;
 use crate::error::{DwError, Kind};
 use crate::kinds;
 use crate::lock::Lock;
 use crate::pending::{Item, Request};
+use crate::plan::Ctx;
 use crate::snapshot;
 use crate::store::Store;
-use crate::track::{self, Ctx, refuse};
 use crate::txn::{self, Scope, Txn, TxnError};
 
 /// How many commits are searched for the base content.
@@ -630,7 +631,7 @@ pub fn resolve_locked(
         _ => "merge",
     };
     let mut out = Resolved {
-        path: track::tilde(rel),
+        path: crate::home_paths::tilde(rel),
         resolution: name,
         snapshot: None,
     };
@@ -704,7 +705,7 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
     }
     let summary = format!(
         "Resolve the conflict at {} with the {} (requested by {requester})",
-        track::tilde(rel),
+        crate::home_paths::tilde(rel),
         if merge {
             "automatic merge"
         } else {
@@ -715,7 +716,7 @@ pub fn plan_resolve(store: &Store, rel: &str, merge: bool, requester: &str) -> R
         path: rel.to_string(),
         merge,
     });
-    track::new_item(store, requester, action, summary, Vec::new(), &ctx)
+    crate::plan::new_item(store, requester, action, summary, Vec::new(), &ctx)
 }
 
 // ---- editor -----------------------------------------------------------------

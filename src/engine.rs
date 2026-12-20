@@ -16,15 +16,16 @@ use serde::Serialize;
 
 use crate::guard::stale_text;
 use crate::hide;
+use crate::kinds::plural;
 use crate::kinds::{Kind, Words};
 use crate::lock::Lock;
 use crate::pending::{Guard, Item, Preview};
+use crate::plan::Ctx;
 use crate::plan::{Change, Plan, clash};
 use crate::repo::DATA_FILE;
 use crate::source;
 use crate::staging::{CHUNK, ensure_repo_clean, verify_and_stage};
 use crate::store::Store;
-use crate::track::{Ctx, plural};
 use crate::txn::{Scope, Txn};
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -58,8 +59,6 @@ pub struct Entry<'a> {
     pub requester: &'a str,
     pub guard: &'a Guard,
     pub preview: &'a Preview,
-    /// The item, for kinds still applied the old way (until T34 parts 5 and 6).
-    pub old: Option<&'a Item>,
 }
 
 impl<'a> From<&'a Item> for Entry<'a> {
@@ -71,7 +70,6 @@ impl<'a> From<&'a Item> for Entry<'a> {
             requester: &item.requester,
             guard: &item.guard,
             preview: &item.preview,
-            old: Some(item),
         }
     }
 }
@@ -90,11 +88,10 @@ impl Entry<'_> {
     }
 
     /// Its plan as things are now, and why it is stale when it is.
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<(Plan, Option<String>)>> {
-        Ok(self.kind.plan(store, ctx)?.map(|plan| {
-            let stale = stale_text(self.guard, &plan.guard);
-            (plan, stale)
-        }))
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<(Plan, Option<String>)> {
+        let plan = self.kind.plan(store, ctx)?;
+        let stale = stale_text(self.guard, &plan.guard);
+        Ok((plan, stale))
     }
 }
 
@@ -200,11 +197,10 @@ fn apply_run(
         let mut live: Vec<(usize, Plan)> = Vec::new();
         for (n, entry) in run.iter().enumerate() {
             match entry.plan(store, &ctx)? {
-                Some((_, Some(reason))) => {
+                (_, Some(reason)) => {
                     slots[n] = Some(entry.result(Outcome::Stale, Some(reason), vec![]));
                 }
-                Some((plan, None)) => live.push((n, plan)),
-                None => bail!("{} items cannot share a transaction yet", entry.kind.name()),
+                (plan, None) => live.push((n, plan)),
             }
         }
         if live.len() >= 2
@@ -244,8 +240,8 @@ fn apply_run(
         }
         let ctx = Ctx::load(store)?;
         slots[n] = Some(match entry.plan(store, &ctx)? {
-            Some((_, Some(reason))) => entry.result(Outcome::Stale, Some(reason), vec![]),
-            Some((plan, None)) => {
+            (_, Some(reason)) => entry.result(Outcome::Stale, Some(reason), vec![]),
+            (plan, None) => {
                 let parts = [(&plan, entry.preview)];
                 let txn = Txn::already_clean(store, lock, scope([&plan]))?;
                 match txn.run(|| carry_out(store, lock, &ctx, &parts, entry.requester)) {
@@ -261,7 +257,6 @@ fn apply_run(
                     }
                 }
             }
-            None => bail!("{} items make no plan", entry.kind.name()),
         });
     }
     if !tracked_now.is_empty() {

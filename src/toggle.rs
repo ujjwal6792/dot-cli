@@ -5,13 +5,15 @@ use std::fs;
 
 use anyhow::Result;
 
+use crate::error::refuse;
 use crate::guard::{recheck, stale_checker, stale_reason};
 use crate::hide;
 use crate::home_paths::HomePath;
 use crate::kinds;
 use crate::pending::{self, Item, Request};
+use crate::plan::Ctx;
+use crate::requests::{plan_hide, plan_track_many, plan_untrack};
 use crate::store::Store;
-use crate::track::{Ctx, plan_hide, plan_track_many, plan_untrack, refuse};
 
 // ---- toggling (TUI Space) ------------------------------------------------
 

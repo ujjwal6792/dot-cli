@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::guard::repo_fingerprint;
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 use crate::values;
 
 use super::{Human, Kind, Words};
@@ -46,7 +46,7 @@ impl Kind for ValueUnset {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let target = self.target.as_deref();
         let (files, said) = values::unset_words(store, ctx, &self.name, target)?;
         let mut guard = Guard::default();
@@ -54,7 +54,7 @@ impl Kind for ValueUnset {
             format!("value:{}", self.name),
             repo_fingerprint(&store.repo(), &values::file_of(&self.name)),
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change {
                 files,
                 ..Change::default()
@@ -62,7 +62,7 @@ impl Kind for ValueUnset {
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -90,7 +90,7 @@ mod tests {
             name: "EDITOR".into(),
             target: None,
         };
-        let plan = req.plan(&store, &ctx).unwrap().unwrap();
+        let plan = req.plan(&store, &ctx).unwrap();
         assert_eq!(plan.change.files[0].action, "remove");
         assert_eq!(plan.said.data, ["remove variable EDITOR and its overrides"]);
         assert_ne!(plan.guard.repo["value:EDITOR"], "-");

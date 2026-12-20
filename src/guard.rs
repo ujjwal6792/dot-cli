@@ -12,9 +12,9 @@ use anyhow::Result;
 use crate::error::{DwError, Kind};
 use crate::lock::Lock;
 use crate::pending::{Guard, Item, Request};
+use crate::plan::Ctx;
 use crate::repo::DATA_FILE;
 use crate::store::Store;
-use crate::track::Ctx;
 
 fn unix_nanos(m: &fs::Metadata) -> u128 {
     m.modified()
@@ -115,10 +115,7 @@ pub(crate) fn yes_no(b: bool) -> String {
 
 /// Everything the outcome of `action` depends on, as it is right now.
 pub fn compute_guard(store: &Store, ctx: &Ctx, action: &Request) -> Result<Guard> {
-    match action.kind().plan(store, ctx)? {
-        Some(plan) => Ok(plan.guard),
-        None => anyhow::bail!("{} items make no plan", action.kind_name()),
-    }
+    Ok(action.kind().plan(store, ctx)?.guard)
 }
 
 fn describe_key(home_side: bool, key: &str) -> String {

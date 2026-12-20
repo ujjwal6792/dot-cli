@@ -349,7 +349,7 @@ pub fn collect_with(
             if merging || classify {
                 Ok(Vec::new())
             } else {
-                crate::track::new_files(&store.dirs.home, &tracked, &rules, cancel)
+                crate::home_paths::new_files(&store.dirs.home, &tracked, &rules, cancel)
             }
         });
         let changes = if classify {
@@ -388,7 +388,7 @@ pub fn collect_with(
         let value_changes = if merging || changes.list.is_empty() {
             Vec::new()
         } else {
-            crate::values::value_changes(store, &crate::track::Ctx::load(store)?, &changes.list)?
+            crate::values::value_changes(store, &crate::plan::Ctx::load(store)?, &changes.list)?
         };
         let variants = match if merging {
             None

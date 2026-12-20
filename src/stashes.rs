@@ -4,7 +4,6 @@ use crate::{
     changes,
     git_state::{HomeFile, SourceView},
     store::Store,
-    track,
     txn::{Scope, Txn},
 };
 use anyhow::{Context, Result, bail};
@@ -60,7 +59,7 @@ pub fn get(store: &Store, id: Option<&str>) -> Result<Stash> {
 }
 pub fn push(store: &Store, dry: bool) -> Result<Stash> {
     let lock = store.lock()?;
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     if !crate::restores::list(store)?.is_empty() {
         bail!("review or clear restore candidates before stashing");
     }
@@ -214,9 +213,10 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
         }
         changes::restore_last_written(store, &stash.paths.iter().map(String::as_str).collect())?;
         for p in &stash.paths {
-            stash
-                .clean
-                .insert(p.clone(), track::home_fingerprint(&store.dirs.home.join(p)));
+            stash.clean.insert(
+                p.clone(),
+                crate::guard::home_fingerprint(&store.dirs.home.join(p)),
+            );
         }
         crate::fsutil::write_atomic(&d.join("meta.json"), serde_json::to_vec(&stash)?)?;
         Ok(())
@@ -226,7 +226,7 @@ pub fn push(store: &Store, dry: bool) -> Result<Stash> {
 }
 pub fn pop(store: &Store, id: Option<&str>, dry: bool) -> Result<Stash> {
     let lock = store.lock()?;
-    track::ensure_repo_clean(store)?;
+    crate::staging::ensure_repo_clean(store)?;
     let stash = get(store, id)?;
     if crate::history::resolve(store, "HEAD")? != stash.base
         || store
@@ -245,7 +245,7 @@ pub fn pop(store: &Store, id: Option<&str>, dry: bool) -> Result<Stash> {
         );
     }
     for p in &stash.paths {
-        if stash.clean.get(p) != Some(&track::home_fingerprint(&store.dirs.home.join(p))) {
+        if stash.clean.get(p) != Some(&crate::guard::home_fingerprint(&store.dirs.home.join(p))) {
             return Err(crate::error::DwError::new(
                 crate::error::Kind::Conflict,
                 format!("~/{p} changed since stash push; stash retained"),
@@ -302,7 +302,7 @@ pub fn drop_locked(store: &Store, id: &str) -> Result<()> {
 }
 pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item> {
     let stash = get(store, id)?;
-    track::new_item(
+    crate::plan::new_item(
         store,
         &crate::pending::requester(store),
         crate::pending::Request::StashDrop(kinds::StashDrop {
@@ -315,6 +315,6 @@ pub fn plan_drop(store: &Store, id: Option<&str>) -> Result<crate::pending::Item
             stash.index_paths.join(", ")
         ),
         Vec::new(),
-        &track::Ctx::load(store)?,
+        &crate::plan::Ctx::load(store)?,
     )
 }

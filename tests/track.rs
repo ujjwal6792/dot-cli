@@ -1035,9 +1035,9 @@ fn rollback_restores_the_repository_exactly_even_after_files_and_data_were_writt
     write(&t, "bad/x", "x");
     write(&t, "bad/y", "y");
     let store = t.store();
-    let mut items = dotwarden::track::plan_paths(
+    let mut items = dotwarden::requests::plan_paths(
         &store,
-        dotwarden::track::Plan::Track,
+        dotwarden::requests::Plan::Track,
         &["bad".to_string()],
         &t.home,
         "human",
@@ -1051,8 +1051,8 @@ fn rollback_restores_the_repository_exactly_even_after_files_and_data_were_writt
     let head_before = t.git(&repo(&t), &["rev-parse", "HEAD"]);
     let tree_before = digest(&repo(&t));
 
-    let results = dotwarden::track::apply_now(&store, &items).unwrap();
-    assert_eq!(results[0].status, dotwarden::track::Outcome::Failed);
+    let results = dotwarden::review::apply_now(&store, &items).unwrap();
+    assert_eq!(results[0].status, dotwarden::review::Outcome::Failed);
     assert!(
         results[0]
             .message
@@ -1067,17 +1067,17 @@ fn rollback_restores_the_repository_exactly_even_after_files_and_data_were_writt
     assert_eq!(digest(&repo(&t)), tree_before);
     assert!(!repo(&t).join("home/bad").exists());
     // The same plan, untampered, applies.
-    let items = dotwarden::track::plan_paths(
+    let items = dotwarden::requests::plan_paths(
         &store,
-        dotwarden::track::Plan::Track,
+        dotwarden::requests::Plan::Track,
         &["bad".to_string()],
         &t.home,
         "human",
     )
     .unwrap()
     .items;
-    let results = dotwarden::track::apply_now(&store, &items).unwrap();
-    assert_eq!(results[0].status, dotwarden::track::Outcome::Applied);
+    let results = dotwarden::review::apply_now(&store, &items).unwrap();
+    assert_eq!(results[0].status, dotwarden::review::Outcome::Applied);
 }
 
 #[test]
@@ -1444,9 +1444,9 @@ fn a_rolled_back_track_restores_chezmoi_state() {
     ok(&t, &["track", ".kept", "--apply"]);
     write(&t, "bad/x", "x");
     let store = t.store();
-    let mut items = dotwarden::track::plan_paths(
+    let mut items = dotwarden::requests::plan_paths(
         &store,
-        dotwarden::track::Plan::Track,
+        dotwarden::requests::Plan::Track,
         &["bad".to_string()],
         &t.home,
         "human",
@@ -1456,8 +1456,8 @@ fn a_rolled_back_track_restores_chezmoi_state() {
     items[0].preview.files[0].source = "home/bogus".into();
     let before = entry_keys(&t);
     assert!(before.contains(&key(&t, ".kept")));
-    let results = dotwarden::track::apply_now(&store, &items).unwrap();
-    assert_eq!(results[0].status, dotwarden::track::Outcome::Failed);
+    let results = dotwarden::review::apply_now(&store, &items).unwrap();
+    assert_eq!(results[0].status, dotwarden::review::Outcome::Failed);
     assert_eq!(
         entry_keys(&t),
         before,
@@ -1499,16 +1499,16 @@ fn state_cleanup_leaves_entries_of_paths_that_were_tracked_again_meanwhile() {
     write(&t, ".again", "x");
     ok(&t, &["track", ".again", "--apply"]);
     let store = t.store();
-    let fake = dotwarden::track::ItemResult {
+    let fake = dotwarden::review::ItemResult {
         id: None,
         kind: "untrack",
         summary: "x".into(),
-        status: dotwarden::track::Outcome::Applied,
+        status: dotwarden::review::Outcome::Applied,
         message: None,
         staged: vec![],
         forgotten: vec![".again".into()],
     };
-    let warnings = dotwarden::track::cleanup_state(&store, &[fake]);
+    let warnings = dotwarden::review::cleanup_state(&store, &[fake]);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(
         entry_keys(&t).contains(&key(&t, ".again")),

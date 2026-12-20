@@ -6,9 +6,9 @@ use std::ffi::OsStr;
 
 use anyhow::{Result, bail};
 
+use crate::error::refuse;
 use crate::exec;
 use crate::store::Store;
-use crate::track::refuse;
 
 /// Paths handed to one chezmoi or git invocation.
 pub(crate) const CHUNK: usize = 400;

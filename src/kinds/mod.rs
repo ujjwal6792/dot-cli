@@ -4,9 +4,9 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::plan::Ctx;
 use crate::plan::Plan;
 use crate::store::Store;
-use crate::track::Ctx;
 
 pub mod assign;
 pub mod branch_delete;
@@ -106,11 +106,14 @@ pub trait Kind {
     /// Whether it applies in a transaction of its own rather than together
     /// with the items next to it in a review.
     fn alone(&self) -> bool;
-    /// The plan for this request as things are now. `None` while the kind is
-    /// still applied the old way (until T34 parts 5 and 6).
-    fn plan(&self, _store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
-        Ok(None)
-    }
+    /// The plan for this request as things are now: what applying it changes,
+    /// its guard and its words.
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan>;
+}
+
+/// `n` and the word for one or many: "2 files".
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// What applying an item needs from a human.

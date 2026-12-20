@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::guard::{home_fingerprint, repo_fingerprint};
 use crate::lock::Lock;
 use crate::pending::{FileChange, Guard};
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -50,7 +50,7 @@ impl Kind for SecretMove {
         true
     }
 
-    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, ctx: &Ctx) -> Result<Plan> {
         let repo = store.repo();
         let (path, name) = (&self.path, &self.name);
         let entry = ctx.tracked.files.get(path);
@@ -87,12 +87,12 @@ impl Kind for SecretMove {
             ],
             ..Said::default()
         };
-        Ok(Some(Plan {
+        Ok(Plan {
             change,
             guard,
             said,
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 

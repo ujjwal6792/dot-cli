@@ -14,8 +14,8 @@ use super::app::{App, BulkEntry, Dialog, Load, Panel, Review, ScreenMode};
 use super::theme::Palette;
 use crate::paths::tilde;
 use crate::prefs::Theme;
+use crate::review::Outcome;
 use crate::source::TrackState;
-use crate::track::Outcome;
 
 thread_local! {
     static PALETTE: Cell<Palette> = Cell::new(Palette::of(Theme::Dark));
@@ -1681,7 +1681,7 @@ fn state_text(app: &App, e: &super::files::Entry) -> String {
     let state = if e.hidden {
         "hidden".to_string()
     } else {
-        crate::track::state_label(app.tracked.state_of(&rel, e.is_dir)).to_string()
+        crate::ls::state_label(app.tracked.state_of(&rel, e.is_dir)).to_string()
     };
     match marks.get(&rel) {
         Some(p) => format!("[{state}] pending: {p}"),

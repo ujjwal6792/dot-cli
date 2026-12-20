@@ -14,13 +14,15 @@ use serde::Serialize;
 use toml_edit::{ArrayOfTables, Item, Table, value};
 
 use crate::assign::{self, Known};
+use crate::error::refuse;
+use crate::home_paths::HomePath;
 use crate::kinds;
 use crate::machine::Machine;
 use crate::pending::{FileChange, Item as Pending, Request};
 use crate::plan::Said;
+use crate::plan::{Ctx, new_item};
 use crate::repo::{self, DATA_FILE};
 use crate::store::Store;
-use crate::track::{self, Ctx, HomePath, new_item, refuse};
 
 /// Variant contents, relative to the repository root.
 pub const DIR: &str = "home/.dotwarden/variants";
@@ -498,7 +500,7 @@ pub fn guard(store: &Store, path: &str, source: &str) -> Result<BTreeMap<String,
         (format!("variants:{path}"), vars.fingerprint(path)),
         (
             format!("tracked:{path}"),
-            track::repo_fingerprint(&repo, source),
+            crate::guard::repo_fingerprint(&repo, source),
         ),
     ]))
 }

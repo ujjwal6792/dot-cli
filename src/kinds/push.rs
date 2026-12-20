@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::lock::Lock;
 use crate::pending::Guard;
+use crate::plan::Ctx;
 use crate::plan::{Change, Done, Plan, Said, Step};
 use crate::store::Store;
-use crate::track::Ctx;
 
 use super::{Human, Kind, Words};
 
@@ -48,7 +48,7 @@ impl Kind for Push {
 
     /// A push pushes what is there at approval (spec §6): a moved HEAD does
     /// not make it stale, another branch or remote does.
-    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Option<Plan>> {
+    fn plan(&self, store: &Store, _ctx: &Ctx) -> Result<Plan> {
         let mut guard = Guard::default();
         for r in &self.remotes {
             guard
@@ -59,7 +59,7 @@ impl Kind for Push {
             "branch:current".into(),
             crate::remote::current_branch(store).unwrap_or_else(|_| "-".into()),
         );
-        Ok(Some(Plan {
+        Ok(Plan {
             change: Change::default(),
             guard,
             said: Said {
@@ -67,7 +67,7 @@ impl Kind for Push {
                 ..Said::default()
             },
             step: Some(Arc::new(self.clone())),
-        }))
+        })
     }
 }
 
@@ -125,7 +125,7 @@ mod tests {
             remotes: vec!["origin".into()],
             branch: "main".into(),
         };
-        let plan = push.plan(&store, &ctx).unwrap().unwrap();
+        let plan = push.plan(&store, &ctx).unwrap();
         assert_eq!(plan.guard.repo["branch:current"], "main");
         assert_eq!(plan.guard.repo["remote:origin"], "/srv/dots.git");
 
