@@ -1,59 +1,59 @@
 # T15 report: distribution and multi-machine acceptance
 ## Built
-1. Version 1.0.0 in `Cargo.toml` (no golden prints the version).
-2. `scripts/bundle`: host bundle `dotwarden-<v>-<platform>[.tar.gz]` with binary, `dw`
-   link, pinned libexec tools, licences (MIT `LICENSE`, git GPLv2 + source links,
-   THIRD-PARTY crate licences), man pages, completions, `SHA256SUMS` manifest.
-3. `scripts/install.sh` (template, `@VERSION@`/`@PRERELEASE@`): verifies release sums and
-   the manifest, installs to `~/.local/share/dotwarden/releases/<v>`, switches
-   `current`/`previous`, advises PATH, refuses unpublished targets on stable.
-4. `dw self-update [--check|--pre|--rollback|--dry-run] [--json]` (`src/self_update.rs`):
-   system `curl` and `tar`, `sha2` checks, keeps only current and previous; disabled
-   (exit 1) unless the binary is `~/.local/share/dotwarden/releases/<v>/bin/dotwarden`.
-5. `.github/workflows/release.yml`: checks on macOS 14 and Ubuntu 22.04, bundles
-   (darwin-arm64 always, linux-amd64 on `-rc` tags), fills install.sh, writes the
-   release `SHA256SUMS`, creates the GitHub Release (Rust 1.93.1, as v1).
-6. `tests/acceptance.rs`: mac, ubuntu and cachyos HOMEs on one bare remote.
-7. `docs/release.md`: release contents, release SHA256SUMS, cutting `v1.0.0-rc.1`,
-   going-public checklist (none run).
+1. Version 1.0.0 in `Cargo.toml`; each rc gets a commit with its exact version.
+2. `scripts/bundle`: `dotwarden-<v>-<platform>[.tar.gz]` with binary, `dw` link, libexec
+   tools, licences (THIRD-PARTY ends with the MIT and Apache-2.0 texts once), man
+   pages, completions, `SHA256SUMS` manifest; refuses a git-SOURCE without GIT_VERSION.
+3. `scripts/install.sh`: one `main`, unpacks under `releases/.tmp.*`, https-only curl
+   unless `DOTWARDEN_DOWNLOAD_URL` is set, verifies sums and a manifest listing
+   `bin/dotwarden`, switches `current`/`previous`.
+4. `dw self-update [--check|--pre|--rollback|--dry-run] [--json]`: system `curl`/`tar`,
+   keeps current and previous, removes only version-named directories (warns after
+   the switch), sweeps stale `.self-update-*`; agents refused (exit 3) except
+   `--check`/`--dry-run` (spec §8 line added).
+5. Workflow: version tags only, semver check before `sed`, `concurrency` group; a
+   stable install.sh names only a prerelease newer than itself.
+6. `tests/acceptance.rs`: mac, ubuntu, cachyos on one remote; Linux entries built by
+   `machine::detect_from`; retired cachy's sync fails as spec §3 says.
+7. `docs/release.md`: cutting an rc (any-version `sed`, `push --atomic`), going public
+   (fetch, leases on both pushes, history replaced and v2 PRs close, v1-final vs
+   v1's workflow with `gh workflow disable`, comments/reviews in the skim).
 
 ## Decisions
-- The workflow requires the tag to equal `Cargo.toml`'s version, and the bundle is
-  named from `dotwarden --version`. Cutting `v1.0.0-rc.1` therefore needs a
-  `version = "1.0.0-rc.1"` commit. The ticket says "1.0.0 in Cargo.toml; first tag
-  v1.0.0-rc.1": the owner should confirm this reading.
-- OS identity: detection has no override. The acceptance tests rewrite each clone's
-  registry entry (as `tests/variants.rs`, `values.rs` and `vault.rs` already do); no
-  production change. `dw machine use` would still see darwin; os-release parsing is
-  unit-tested in `src/machine.rs`.
-- self-update reads the GitHub releases list (test seam `DOTWARDEN_RELEASE_INDEX`);
-  the v1 `v0.x` releases are ignored (lower versions, other asset names).
+- OS identity has no override: tests rewrite each clone's registry entry from
+  `detect_from` output; no production change.
+- Canonical texts are in `toolchain/licenses/{MIT,Apache-2.0}`: MIT is the SPDX text
+  (body equals `LICENSE`); Apache-2.0 is the registry's most common copy (139 crates),
+  taken offline.
 
 ## Tests
-- fmt and clippy `-D warnings` clean; full suite: 797 passed, 0 failed (55 binaries).
-- `tests/release.rs`: bundle layout and manifest; install.sh install and upgrade (sh,
-  dash), refusals; self-update check/pre/dry-run/update/rollback/bad checksum, and
-  disabled for a source build.
-- `tests/acceptance.rs` (2 long tests): assignments, variants, values and a
-  per-machine secret on each machine; incoming, conflict + resolve, import, retire,
-  sync convergence, archive restore on a fresh HOME.
-- Hand breaks: dropping install.sh's or self-update's checks each failed its test.
+- fmt and clippy `-D warnings` clean; full suite: 797 passed, 0 failed (55 binaries; new checks sit in existing tests).
+- rc proof: with `Cargo.toml` at `1.0.0-rc.1` (not committed), `tests/release.rs`
+  (5), `tests/acceptance.rs` (2) and the self-update unit tests (3) passed.
+- New checks: manifest without `bin/dotwarden` (install.sh); agent `--check`/`--dry-run`
+  pass, update/rollback exit 3; stale work dir swept; non-version dirs kept; bad
+  prerelease identifiers ignored; licence texts appended once.
+- Hand breaks: the old `tests/release.rs` at rc.1 failed; dropping the agent check
+  failed the self-update test; a git-SOURCE naming 2.55.0 stopped the bundle.
+- The workflow's tag check was run as a script: rejects `v1.0.0;rm`, `v1-final`,
+  `v01.0.0`; the prerelease pick was run on a scratch repo's tags.
 
-## Line counts (raw +/−; real = raw minus licence texts; nothing moved)
-| Part | Commits | Raw | Real |
+## Line counts (review round; real = ignoring whitespace and licence texts)
+| Fix | Commit | Raw | Real |
 |---|---|---|---|
-| 1 version | 30de5b3 | 2+/2− | 4 |
-| 2 bundle | 58a7782, 97f91ef | 671+/0− | 311 (LICENSE, git-COPYING excluded) |
-| 3 install.sh | c380c08 | 334+/0− | 334 |
-| 4 self-update | fb76759, 73e289a | 798+/2− | 800 |
-| 5 workflow | 6d62cbb, 7845850 | 104+/2− | 106 |
-| 6 acceptance | 493784f | 340+/0− | 340 |
-| 7 docs | 55591ea | 154+/0− | 154 |
+| 1 version in tests | 560048f | 18+/7− | 25 |
+| 2 going-public pushes | 1892eb9 | 9+/4− | 13 |
+| 3 install.sh | 6ae99c6 | 124+/78− | 56 (re-indent into `main`) |
+| 4 self-update | 822653a | 99+/19− | 118 |
+| 5 workflow | 9bd0056 | 20+/5− | 25 |
+| 6 release.md | 746e1c9 | 23+/14− | 37 |
+| 7 acceptance | a1b5879 | 17+/8− | 25 |
+| 8 licences | 81ad182 | 237+/1− | 16 |
 
 None passed the stop limits; no existing CLI text, golden or TUI test changed.
 ## Gaps
-- The workflow is unproven until a tag runs it: only its YAML was parsed and its
-  `run:` steps shellchecked (no actionlint, no network).
-- While `dot-cli` is private, install.sh's `curl` cannot fetch assets; docs/release.md
-  installs the rc from a `gh release download` directory instead.
-- Linux bundles and install.sh on Linux are left to the owner's real machines.
+- `ln -sfn` replaces `current` by unlink then symlink, so it is briefly missing.
+- Actions are pinned by tag, not SHA (resolving SHAs needs the network).
+- The workflow is unproven until a tag runs it (YAML parsed, `run:` steps shellchecked).
+- While `dot-cli` is private, install.sh cannot fetch assets; release.md installs the rc
+  from a `gh release download` directory. Linux runs are left to real machines.
