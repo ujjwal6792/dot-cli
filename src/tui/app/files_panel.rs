@@ -13,7 +13,7 @@ use crate::changes::Place;
 use crate::source::TrackState;
 use crate::tui::actions::Act;
 use crate::tui::ui::{
-    Areas, border, draw_main, filter_line, inside, pal, panel_block, variant_badge,
+    Areas, border, draw_main, filter_line, inside, list_drawn, pal, panel_block, variant_badge,
 };
 
 impl App {
@@ -246,6 +246,7 @@ pub(crate) fn draw_browser(f: &mut Frame, app: &App, a: &Areas) {
         draw_parent(f, app, a.parent);
     }
     let block = panel_block(app, Panel::Files);
+    app.hits.borrow_mut().panels.push((Panel::Files, a.files));
     draw_files(f, app, block, a.files);
     if !a.main.is_empty() {
         draw_main(f, app, a.main);
@@ -397,11 +398,13 @@ pub(crate) fn draw_files(f: &mut Frame, app: &App, block: Block<'static>, area: 
             body,
         );
     }
+    let len = items.len();
     let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED));
     let mut state = ListState::default()
         .with_offset(app.files.offset)
         .with_selected(Some(app.files.selected));
     f.render_stateful_widget(list, body, &mut state);
+    list_drawn(app, Panel::Files, body, &state, len);
 }
 
 fn marker_for(app: &App, e: &crate::tui::files::Entry, rel: &str) -> (&'static str, Style) {

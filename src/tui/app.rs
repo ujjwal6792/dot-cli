@@ -4,9 +4,11 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 
 pub(super) mod changes_panel;
@@ -45,7 +47,7 @@ use super::jobs::{
 use super::layer::help::Help;
 use super::layer::outcome::{Details, Results};
 use super::layer::sync::SyncAsk;
-use super::layer::{Cx, Layer, Look, Stack, Step, confirm};
+use super::layer::{Cx, Kind, Layer, Look, Stack, Step, confirm};
 use crate::assign;
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::hide::HideRules;
@@ -567,7 +569,15 @@ pub struct App {
     pub palette: super::theme::Palette,
     /// Change marker of the preferences file last loaded.
     prefs_stamp: crate::prefs::Stamp,
+    /// Where the last draw put the panels and their rows; the one thing
+    /// drawing writes.
+    pub hits: std::cell::RefCell<super::ui::Hits>,
+    /// The last click on a row, when a second one there makes a double-click.
+    last_click: Option<(Panel, usize, Instant)>,
 }
+
+/// How soon a second click on the same row is a double-click.
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl App {
     pub fn new(store: Arc<Store>, rules: HideRules, tx: Sender<Event>) -> Self {
@@ -635,6 +645,8 @@ impl App {
             keymap: actions::Keymap::default(),
             palette: super::theme::Palette::of(crate::prefs::Theme::Dark),
             prefs_stamp: None,
+            hits: Default::default(),
+            last_click: None,
         }
         .with_prefs()
     }
@@ -999,11 +1011,7 @@ impl App {
             }
             Event::Input(TermEvent::Paste(text)) => self.paste(&text),
             Event::Input(TermEvent::Resize(w, h)) => self.size = (w, h),
-            Event::Input(TermEvent::Mouse(m)) => match m.kind {
-                MouseEventKind::ScrollDown => self.scroll_main(3),
-                MouseEventKind::ScrollUp => self.scroll_main(-3),
-                _ => {}
-            },
+            Event::Input(TermEvent::Mouse(m)) => self.mouse(m, Instant::now()),
             Event::Input(TermEvent::FocusGained) if !self.onboarding() => {
                 self.refresh_status();
                 self.refresh_tracking();
@@ -1634,8 +1642,94 @@ impl App {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         let before = self.focus;
+        self.last_click = None;
         self.handle_key_inner(key);
         self.focus_moved(before);
+    }
+
+    /// A mouse event that came at `at`. Like a key it reaches only the top
+    /// layer: the wheel scrolls an open dialog or overlay instead of what is
+    /// under it, and a click acts only while no layer is open (a click
+    /// outside a dialog does nothing; its keys close it).
+    pub fn mouse(&mut self, m: MouseEvent, at: Instant) {
+        match m.kind {
+            MouseEventKind::ScrollDown => self.wheel(Act::Down, 3),
+            MouseEventKind::ScrollUp => self.wheel(Act::Up, -3),
+            MouseEventKind::Down(MouseButton::Left) => self.click(m.column, m.row, at),
+            _ => {}
+        }
+    }
+
+    fn wheel(&mut self, step: Act, lines: isize) {
+        match self.layers.top().map(|l| l.kind()) {
+            Some(Kind::Dialog) => {
+                self.act(self.scope(), step);
+            }
+            Some(Kind::Overlay) if !self.filtering() => {
+                self.act(self.scope(), step);
+            }
+            _ => self.scroll_main(lines),
+        }
+    }
+
+    /// A click focuses the panel under it and selects the row there; a second
+    /// click on that row within [`DOUBLE_CLICK`] is Enter. Mapped through
+    /// where the last draw put things.
+    fn click(&mut self, x: u16, y: u16, at: Instant) {
+        let last = self.last_click.take();
+        if !self.layers.is_empty() {
+            return;
+        }
+        let Some((panel, row)) = self.hits.borrow().at(x, y) else {
+            return;
+        };
+        self.message = None;
+        let before = self.focus;
+        match panel {
+            Panel::Files => self.open_browser(),
+            p => self.focus = p,
+        }
+        if let Some(i) = row {
+            self.select_row(panel, i);
+        }
+        self.focus_moved(before);
+        let Some(i) = row else { return };
+        let again = last.is_some_and(|(p, r, t)| {
+            p == panel && r == i && at.saturating_duration_since(t) <= DOUBLE_CLICK
+        });
+        if again {
+            self.handle_key(KeyEvent::from(KeyCode::Enter));
+        } else {
+            self.last_click = Some((panel, i, at));
+        }
+    }
+
+    /// Put `panel`'s cursor on row `i`, as moving to it with the keys would.
+    fn select_row(&mut self, panel: Panel, i: usize) {
+        match panel {
+            Panel::Changes if self.changes_selected != i => {
+                self.changes_selected = i;
+                self.request_diff();
+            }
+            Panel::Files if self.files.selected != i => {
+                self.files.selected = i;
+                self.request_preview();
+            }
+            Panel::Pending => self.pending_selected = i,
+            Panel::Machines => self.machines_selected = i,
+            Panel::Git => match (self.git_tab, self.commit_level) {
+                (0, 0) => {
+                    self.commit_selected = i;
+                    self.commit_diff();
+                }
+                (0, _) => {
+                    self.commit_file_selected = i;
+                    self.commit_diff();
+                }
+                _ => self.git_selected = i,
+            },
+            _ => {}
+        }
     }
 
     /// What follows a key or a click that may have moved the focus from `before`.

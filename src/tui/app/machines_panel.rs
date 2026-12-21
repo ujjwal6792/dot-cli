@@ -8,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
-use super::{ActionReq, App, Load, Planned};
+use super::{ActionReq, App, Load, Panel, Planned};
 use crate::tui::actions::Act;
 use crate::tui::input::Mask;
 use crate::tui::jobs::{KEY_MACHINE, Payload};
@@ -135,6 +135,7 @@ pub(crate) fn draw_machines(
             area,
         );
     }
+    let (len, rows) = (items.len(), block.inner(area));
     let mut state = ListState::default().with_selected(Some(app.machines_selected));
     f.render_stateful_widget(
         List::new(items)
@@ -143,4 +144,5 @@ pub(crate) fn draw_machines(
         area,
         &mut state,
     );
+    crate::tui::ui::list_drawn(app, Panel::Machines, rows, &state, len);
 }

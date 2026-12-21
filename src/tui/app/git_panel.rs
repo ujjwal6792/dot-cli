@@ -355,7 +355,7 @@ pub(crate) fn draw_git(f: &mut Frame, app: &App, block: Block<'static>, area: Re
                     .collect(),
             )
         };
-        return git_list(f, block, area, rows, empty, app.git_selected, yellow);
+        return git_list(f, app, block, area, rows, empty, app.git_selected, yellow);
     }
     if app.commit_level > 0 {
         let rows: Vec<String> = app.commit_files.iter().map(|f| f.0.clone()).collect();
@@ -366,6 +366,7 @@ pub(crate) fn draw_git(f: &mut Frame, app: &App, block: Block<'static>, area: Re
         };
         return git_list(
             f,
+            app,
             block,
             area,
             rows,
@@ -401,6 +402,7 @@ pub(crate) fn draw_git(f: &mut Frame, app: &App, block: Block<'static>, area: Re
         .collect();
     git_list(
         f,
+        app,
         block,
         area,
         rows,
@@ -411,8 +413,10 @@ pub(crate) fn draw_git(f: &mut Frame, app: &App, block: Block<'static>, area: Re
 }
 
 /// The Git panel's list: rows shortened to the panel, or what fills it.
+#[allow(clippy::too_many_arguments)]
 fn git_list(
     f: &mut Frame,
+    app: &App,
     block: Block<'static>,
     area: Rect,
     rows: Vec<String>,
@@ -432,6 +436,7 @@ fn git_list(
     // The block's borders and the two-column `› ` marker.
     let width = usize::from(area.width.saturating_sub(4));
     let rows: Vec<String> = rows.iter().map(|r| shorten(r, width)).collect();
+    let (len, inner) = (rows.len(), block.inner(area));
     let mut state = ListState::default().with_selected(Some(selected));
     f.render_stateful_widget(
         List::new(rows)
@@ -441,6 +446,7 @@ fn git_list(
         area,
         &mut state,
     );
+    crate::tui::ui::list_drawn(app, Panel::Git, inner, &state, len);
 }
 
 /// `text` cut to `width` columns at a word boundary with `…`; never wider.

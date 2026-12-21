@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, ListState, Paragraph, Wrap};
 
 use std::cell::Cell;
 
@@ -114,6 +114,49 @@ impl Areas {
     }
 }
 
+/// Where the last draw put each panel and the rows of each list: a click is
+/// mapped through these, never through a layout worked out again.
+#[derive(Debug, Default, Clone)]
+pub struct Hits {
+    pub panels: Vec<(Panel, Rect)>,
+    pub lists: Vec<ListHit>,
+}
+
+/// A panel's list as drawn: the area of its rows, the first row shown and
+/// how many rows there are.
+#[derive(Debug, Clone, Copy)]
+pub struct ListHit {
+    pub panel: Panel,
+    pub area: Rect,
+    pub first: usize,
+    pub len: usize,
+}
+
+impl Hits {
+    /// The panel under the cell `(x, y)`, and the list row there if one is.
+    pub fn at(&self, x: u16, y: u16) -> Option<(Panel, Option<usize>)> {
+        let cell = ratatui::layout::Position::new(x, y);
+        let (panel, _) = self.panels.iter().find(|(_, r)| r.contains(cell))?;
+        let row = self
+            .lists
+            .iter()
+            .find(|l| l.panel == *panel && l.area.contains(cell))
+            .map(|l| (l.first + usize::from(y - l.area.y), l.len))
+            .and_then(|(i, len)| (i < len).then_some(i));
+        Some((*panel, row))
+    }
+}
+
+/// Note where `panel`'s list put its rows: `state` as the draw left it.
+pub(crate) fn list_drawn(app: &App, panel: Panel, area: Rect, state: &ListState, len: usize) {
+    app.hits.borrow_mut().lists.push(ListHit {
+        panel,
+        area,
+        first: state.offset(),
+        len,
+    });
+}
+
 /// `r` without its border.
 pub(crate) fn inside(r: Rect) -> Rect {
     Block::default().borders(Borders::ALL).inner(r)
@@ -207,6 +250,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 
 fn draw_layers(f: &mut Frame, app: &App) {
     let area = f.area();
+    *app.hits.borrow_mut() = Hits::default();
     if let Some(whole) = app.layers.screen().filter(|s| s.whole()) {
         return whole.draw_on(f, area, app);
     }
@@ -416,6 +460,7 @@ fn draw_left(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_panel(f: &mut Frame, app: &App, panel: Panel, area: Rect, expanded: bool) {
+    app.hits.borrow_mut().panels.push((panel, area));
     let block = panel_block(app, panel);
     match panel {
         Panel::Files if expanded => draw_files(f, app, block, area),

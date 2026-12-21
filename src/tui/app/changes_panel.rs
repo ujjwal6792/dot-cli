@@ -15,7 +15,7 @@ use crate::tui::actions::Act;
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_DIFF, Payload};
 use crate::tui::list;
-use crate::tui::ui::{filter_line, pal, variant_badge};
+use crate::tui::ui::{filter_line, list_drawn, pal, variant_badge};
 
 impl App {
     /// The changes the `/` filter lets through, flat.
@@ -540,12 +540,14 @@ pub(crate) fn draw_changes(
             body,
         );
     }
+    let len = items.len();
     let mut state = ListState::default().with_selected(Some(app.changes_selected));
     f.render_stateful_widget(
         List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
         body,
         &mut state,
     );
+    list_drawn(app, Panel::Changes, body, &state, len);
 }
 
 /// R7: an empty list names what fills it and the key: first what waits to be
