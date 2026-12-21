@@ -4,9 +4,11 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crossterm::event::{
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 
 pub(super) mod changes_panel;
@@ -45,7 +47,7 @@ use super::jobs::{
 use super::layer::help::Help;
 use super::layer::outcome::{Details, Results};
 use super::layer::sync::SyncAsk;
-use super::layer::{Cx, Layer, Look, Stack, Step, confirm};
+use super::layer::{Cx, Kind, Layer, Look, Stack, Step, confirm};
 use crate::assign;
 use crate::changes::{self, Change, CommitOpts, Place, State};
 use crate::hide::HideRules;
@@ -122,6 +124,8 @@ pub enum ActionReq {
     /// Stage (or, from the Staged tab, unstage) these HOME paths, relative to
     /// HOME; `None` is every change that can be.
     Stage(Option<Vec<String>>),
+    /// Stage these HOME paths of a range as `a` would: skip, do not refuse.
+    StageRange(Vec<String>),
     Unstage(Option<Vec<String>>),
     /// Stage or unstage selected hunks and lines of one file, as shown.
     Hunks {
@@ -516,6 +520,9 @@ pub struct App {
     pub pending_selected: usize,
     /// Anchor row of a `v` range selection in Files.
     pub range_anchor: Option<usize>,
+    /// Anchor row of a `v` range selection in Changes; ends when the focus
+    /// leaves Changes.
+    pub changes_anchor: Option<usize>,
     /// One-line feedback shown in the footer until the next key press.
     pub message: Option<String>,
     /// Paths in the current folder that a toggle refused in this session; `a`
@@ -564,7 +571,15 @@ pub struct App {
     pub palette: super::theme::Palette,
     /// Change marker of the preferences file last loaded.
     prefs_stamp: crate::prefs::Stamp,
+    /// Where the last draw put the panels and their rows; the one thing
+    /// drawing writes.
+    pub hits: std::cell::RefCell<super::ui::Hits>,
+    /// The last click on a row, when a second one there makes a double-click.
+    last_click: Option<(Panel, usize, Instant)>,
 }
+
+/// How soon a second click on the same row is a double-click.
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl App {
     pub fn new(store: Arc<Store>, rules: HideRules, tx: Sender<Event>) -> Self {
@@ -606,6 +621,7 @@ impl App {
             seen: BTreeSet::new(),
             pending_selected: 0,
             range_anchor: None,
+            changes_anchor: None,
             message: None,
             changes_selected: 0,
             closed: BTreeSet::new(),
@@ -631,6 +647,8 @@ impl App {
             keymap: actions::Keymap::default(),
             palette: super::theme::Palette::of(crate::prefs::Theme::Dark),
             prefs_stamp: None,
+            hits: Default::default(),
+            last_click: None,
         }
         .with_prefs()
     }
@@ -994,12 +1012,12 @@ impl App {
                 self.handle_key(key)
             }
             Event::Input(TermEvent::Paste(text)) => self.paste(&text),
-            Event::Input(TermEvent::Resize(w, h)) => self.size = (w, h),
-            Event::Input(TermEvent::Mouse(m)) => match m.kind {
-                MouseEventKind::ScrollDown => self.scroll_main(3),
-                MouseEventKind::ScrollUp => self.scroll_main(-3),
-                _ => {}
-            },
+            Event::Input(TermEvent::Resize(w, h)) => {
+                // Nothing is where the last draw put it any more.
+                self.hits.borrow_mut().clear();
+                self.size = (w, h);
+            }
+            Event::Input(TermEvent::Mouse(m)) => self.mouse(m, Instant::now()),
             Event::Input(TermEvent::FocusGained) if !self.onboarding() => {
                 self.refresh_status();
                 self.refresh_tracking();
@@ -1094,10 +1112,15 @@ impl App {
                     super::log::append(&self.store.dirs.state_dir(), &steps.summary());
                 }
                 drop(steps);
+                let ranged = self.changes_anchor.map(|_| self.change_row_paths());
                 self.status = match r {
                     Ok(s) => Load::Ready(*s),
                     Err(e) => Load::Failed(e),
                 };
+                // The range is rows; once they stand for other paths it ends.
+                if ranged.is_some_and(|before| before != self.change_row_paths()) {
+                    self.changes_anchor = None;
+                }
                 if self.status_again {
                     self.refresh_status();
                 }
@@ -1630,9 +1653,125 @@ impl App {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         let before = self.focus;
+        self.last_click = None;
         self.handle_key_inner(key);
+        self.focus_moved(before);
+    }
+
+    /// A mouse event that came at `at`. Like a key it reaches only the top
+    /// layer: the wheel scrolls an open dialog or overlay instead of what is
+    /// under it, and a click acts only while no layer is open (a click
+    /// outside a dialog does nothing; its keys close it).
+    pub fn mouse(&mut self, m: MouseEvent, at: Instant) {
+        match m.kind {
+            MouseEventKind::ScrollDown => self.wheel(Act::Down, 3),
+            MouseEventKind::ScrollUp => self.wheel(Act::Up, -3),
+            MouseEventKind::Down(MouseButton::Left) => self.click(m.column, m.row, at),
+            _ => {}
+        }
+    }
+
+    fn wheel(&mut self, step: Act, lines: isize) {
+        match self.layers.top().map(|l| l.kind()) {
+            Some(Kind::Dialog) => {
+                self.act(self.scope(), step);
+            }
+            Some(Kind::Overlay) if !self.filtering() => {
+                self.act(self.scope(), step);
+            }
+            // Of the screens only the log scrolls; the main view under the
+            // others is hidden.
+            _ => match self.layers.screen() {
+                Some(s) if !(s as &dyn std::any::Any).is::<LogScreen>() => {}
+                _ => self.scroll_main(lines),
+            },
+        }
+    }
+
+    /// A click focuses the panel under it and selects the row there; a second
+    /// click on that row within [`DOUBLE_CLICK`] is Enter. Mapped through
+    /// where the last draw put things.
+    fn click(&mut self, x: u16, y: u16, at: Instant) {
+        let last = self.last_click.take();
+        if !self.layers.is_empty() {
+            return;
+        }
+        let Some((panel, row)) = self.hits.borrow().at(x, y) else {
+            return;
+        };
+        self.message = None;
+        let before = self.focus;
+        match panel {
+            Panel::Files => self.open_browser(),
+            p => self.focus = p,
+        }
+        let row = row.and_then(|i| self.select_row(panel, i));
+        self.focus_moved(before);
+        let Some(i) = row else { return };
+        let again = last.is_some_and(|(p, r, t)| {
+            p == panel && r == i && at.saturating_duration_since(t) <= DOUBLE_CLICK
+        });
+        if again {
+            self.handle_key(KeyEvent::from(KeyCode::Enter));
+        } else {
+            self.last_click = Some((panel, i, at));
+        }
+    }
+
+    /// Put `panel`'s cursor on row `i`, as moving to it with the keys would:
+    /// the row as the list is now, should it have shrunk since it was drawn.
+    fn select_row(&mut self, panel: Panel, i: usize) -> Option<usize> {
+        let len = match panel {
+            Panel::Changes => self.change_tree().len(),
+            Panel::Files => self.files.visible().len(),
+            Panel::Pending => self.pending.items.len(),
+            Panel::Machines => self.machine_count(),
+            Panel::Git => match (self.git_tab, self.commit_level) {
+                (0, 0) => self.commits.len(),
+                (0, _) => self.commit_files.len(),
+                (1, _) => self.branches.len(),
+                (2, _) => self.remotes.len(),
+                _ => self.stashes.len(),
+            },
+            Panel::Status => 0,
+        };
+        let i = i.min(len.checked_sub(1)?);
+        match panel {
+            Panel::Changes if self.changes_selected != i => {
+                self.changes_selected = i;
+                self.request_diff();
+            }
+            Panel::Files if self.files.selected != i => {
+                self.files.selected = i;
+                self.request_preview();
+            }
+            Panel::Pending => self.pending_selected = i,
+            Panel::Machines => self.machines_selected = i,
+            Panel::Git => match (self.git_tab, self.commit_level) {
+                (0, 0) if self.commit_selected != i => {
+                    self.commit_selected = i;
+                    self.commit_diff();
+                }
+                (0, 0) => {}
+                (0, _) if self.commit_file_selected != i => {
+                    self.commit_file_selected = i;
+                    self.commit_diff();
+                }
+                (0, _) => {}
+                _ => self.git_selected = i,
+            },
+            _ => {}
+        }
+        Some(i)
+    }
+
+    /// What follows a key or a click that may have moved the focus from `before`.
+    fn focus_moved(&mut self, before: Panel) {
         if self.focus != before {
             self.main_scroll = 0;
+        }
+        if self.focus != Panel::Changes {
+            self.changes_anchor = None;
         }
         if self.focus == Panel::Git && before != Panel::Git {
             self.commit_diff();
@@ -1682,6 +1821,8 @@ impl App {
         match self.focus {
             Panel::Status => Scope::Status,
             Panel::Files => Scope::Files,
+            // Over a range Space stages, whatever row the cursor is on.
+            Panel::Changes if self.changes_anchor.is_some() => Scope::ChangesLocal,
             // The keys of the selected row: a folder, or a file's most urgent change.
             Panel::Changes => match self.selected_row() {
                 Some(super::tree::Row::Dir { .. }) => Scope::ChangesDir,
@@ -2461,6 +2602,9 @@ impl ActionReq {
                 sel.as_deref(),
                 false,
             )?),
+            ActionReq::StageRange(paths) => {
+                Acted::Index(crate::operation::index::stage_as_all(store, &paths)?)
+            }
             ActionReq::Unstage(sel) => Acted::Index(crate::operation::index::unstage(
                 store,
                 sel.as_deref(),

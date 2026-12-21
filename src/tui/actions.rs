@@ -692,6 +692,13 @@ const HISTORY: Action = a!(
     "Show the commits of the selected file on the Git Commits tab",
     M,
 );
+const RANGE: Action = a!(
+    Act::Range,
+    &[ch('v')],
+    "range",
+    "Start or end a range selection; Space then acts on it",
+    M,
+);
 const COMMIT: Action = a!(
     Act::Commit,
     &[ch('c')],
@@ -1142,13 +1149,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                         "Store the selected tracked file encrypted; z undoes",
                         M,
                     ),
-                    a!(
-                        Act::Range,
-                        &[ch('v')],
-                        "range",
-                        "Start or end a range selection; Space then acts on it",
-                        M,
-                    ),
+                    RANGE,
                     a!(
                         Act::DropAll,
                         &[ch('A')],
@@ -1231,6 +1232,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     UNDO,
                     BROWSE,
                     STAGE_ALL,
+                    RANGE,
                     COLLAPSE_ALL,
                     EXPAND_ALL,
                     FILTER,
@@ -1280,6 +1282,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    RANGE,
                     COLLAPSE_ALL,
                     EXPAND_ALL,
                     FILTER,
@@ -1322,6 +1325,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    RANGE,
                     COLLAPSE_ALL,
                     EXPAND_ALL,
                     FILTER,
@@ -1359,6 +1363,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    RANGE,
                     COLLAPSE_ALL,
                     EXPAND_ALL,
                     FILTER,
@@ -1388,6 +1393,7 @@ pub fn table(scope: Scope) -> &'static [Action] {
                     OPEN_FILE,
                     COPY_PATH,
                     HISTORY,
+                    RANGE,
                     COLLAPSE_ALL,
                     EXPAND_ALL,
                     FILTER,

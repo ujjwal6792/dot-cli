@@ -8,12 +8,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{
+    Event as TermEvent, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 use common::{TestEnv, Tui, key_with};
 use dotwarden::changes::{Change, ChangeKind, Changes, State};
 use dotwarden::tui::actions::Scope;
-use dotwarden::tui::app::Load;
+use dotwarden::tui::app::{DOUBLE_CLICK, Load, Panel};
 use dotwarden::tui::event::Event;
 
 impl Tui {
@@ -537,4 +539,183 @@ fn a_merge_with_no_conflict_left_says_so_instead_of_nothing_tracked() {
         "{changes}"
     );
     assert!(!changes.contains("Nothing tracked"), "{changes}");
+}
+
+// ---- the mouse (T20b) ------------------------------------------------------------
+
+fn mouse(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+impl Tui {
+    /// The first cell of `text` as drawn at 80×24; drawing notes where the
+    /// panels and rows went, which a click is mapped through.
+    fn cell_of(&mut self, text: &str) -> (u16, u16) {
+        let rows = self.rows_at(80, 24);
+        let (y, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} is not drawn:\n{}", rows.join("\n")));
+        let x = row[..row.find(text).unwrap()].chars().count();
+        (x as u16, y as u16)
+    }
+
+    fn click(&mut self, text: &str, at: Instant) {
+        let (x, y) = self.cell_of(text);
+        self.click_at(x, y, at);
+    }
+
+    fn click_at(&mut self, x: u16, y: u16, at: Instant) {
+        // As the event loop does: a draw comes before each event.
+        self.rows_at(80, 24);
+        let left = MouseEventKind::Down(MouseButton::Left);
+        self.app.mouse(mouse(left, x, y), at);
+        self.settle();
+    }
+
+    fn wheel(&mut self, kind: MouseEventKind) {
+        self.app
+            .handle_event(Event::Input(TermEvent::Mouse(mouse(kind, 50, 10))));
+        self.rows_at(80, 24);
+    }
+}
+
+/// Rows of Changes: the folder, a.conf, b.conf, c.conf.
+fn nested() -> TestEnv {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    write(&t, ".config/app/a.conf", "a\n");
+    write(&t, ".config/app/b.conf", "b\n");
+    t.dw_ok(&["track", ".config/app", "--apply"]);
+    t.dw_ok(&["commit", "-m", "base"]);
+    write(&t, ".config/app/a.conf", "a2\n");
+    write(&t, ".config/app/b.conf", "b2\n");
+    write(&t, ".config/app/c.conf", "c\n");
+    t
+}
+
+#[test]
+fn the_wheel_scrolls_the_main_view_and_never_under_help_or_settings() {
+    let mut tui = at_diff(80, 24);
+    tui.wheel(MouseEventKind::ScrollDown);
+    assert_eq!(tui.app.main_scroll, 3);
+    tui.wheel(MouseEventKind::ScrollUp);
+    assert_eq!(tui.app.main_scroll, 0);
+
+    tui.press('?');
+    let before = tui.screen_at(80, 24);
+    tui.wheel(MouseEventKind::ScrollDown);
+    assert_ne!(tui.screen_at(80, 24), before, "help scrolled");
+    assert_eq!(tui.app.main_scroll, 0, "the diff under help did not");
+    tui.esc();
+
+    // Settings covers the diff, so the wheel leaves it alone.
+    tui.wheel(MouseEventKind::ScrollDown);
+    tui.press(',');
+    assert_eq!(tui.app.scope(), Scope::Settings);
+    let before = tui.app.main_scroll;
+    tui.wheel(MouseEventKind::ScrollDown);
+    assert_eq!(
+        tui.app.main_scroll, before,
+        "the hidden diff under Settings"
+    );
+}
+
+#[test]
+fn a_click_focuses_a_panel_and_selects_a_row_and_never_reaches_under_a_dialog() {
+    let mut tui = Tui::start(nested());
+    tui.press('1');
+    let t0 = Instant::now();
+    tui.click("Changes", t0);
+    assert_eq!(tui.app.focus, Panel::Changes);
+    tui.click("M b.conf", t0);
+    assert_eq!(tui.app.changes_selected, 2);
+    assert!(tui.screen_at(80, 24).contains("b2"), "b.conf's diff shows");
+
+    // d on b.conf asks first; clicks on the rows and panels under the
+    // question do nothing, and the question stays.
+    let (a, git) = (tui.cell_of("M a.conf"), tui.cell_of("Git"));
+    tui.press('d');
+    assert_eq!(tui.app.scope(), Scope::ConfirmDiscard);
+    tui.click_at(a.0, a.1, t0 + Duration::from_secs(5));
+    tui.click_at(git.0, git.1, t0 + Duration::from_secs(6));
+    assert_eq!(tui.app.scope(), Scope::ConfirmDiscard);
+    assert_eq!(
+        (tui.app.focus, tui.app.changes_selected),
+        (Panel::Changes, 2)
+    );
+    tui.esc();
+    tui.click("Git", t0 + Duration::from_secs(7));
+    assert_eq!(tui.app.focus, Panel::Git);
+}
+
+#[test]
+fn a_double_click_is_enter_and_two_slow_clicks_are_not() {
+    let mut tui = Tui::start(nested());
+    tui.press('2');
+    let t0 = Instant::now();
+    tui.click("▾ .config/app/", t0);
+    tui.click("▾ .config/app/", t0 + DOUBLE_CLICK / 2);
+    assert_eq!(tui.app.change_tree().len(), 1, "Enter closed the folder");
+
+    let t1 = t0 + Duration::from_secs(5);
+    tui.click("▸ .config/app/", t1);
+    tui.click(
+        "▸ .config/app/",
+        t1 + DOUBLE_CLICK + Duration::from_millis(1),
+    );
+    assert_eq!(tui.app.change_tree().len(), 1, "too slow: two clicks");
+
+    // In the browser a double-click opens the folder.
+    tui.press('t');
+    tui.click(".config/", t1 + Duration::from_secs(5));
+    tui.click(".config/", t1 + Duration::from_secs(5));
+    assert!(
+        tui.app.files.cwd.ends_with(".config"),
+        "{:?}",
+        tui.app.files.cwd
+    );
+}
+
+#[test]
+fn a_double_click_in_a_scrolled_list_is_enter_on_that_row() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    for i in 0..30 {
+        write(&t, &format!("d/f{i:02}"), "x\n");
+    }
+    t.dw_ok(&["track", "d", "--apply"]);
+    t.dw_ok(&["commit", "-m", "base"]);
+    for i in 0..30 {
+        write(&t, &format!("d/f{i:02}"), "y\n");
+    }
+    let mut tui = Tui::start(t);
+    tui.press('2');
+    for _ in 0..30 {
+        tui.press('j');
+    }
+    tui.rows_at(80, 24);
+    let list = *tui
+        .app
+        .hits
+        .borrow()
+        .lists
+        .iter()
+        .find(|l| l.panel == Panel::Changes)
+        .unwrap();
+    assert!(list.first > 0, "the list scrolled: {list:?}");
+
+    // The top line shows a row above the cursor; both clicks land on it.
+    let t0 = Instant::now();
+    tui.click_at(list.area.x + 4, list.area.y, t0);
+    assert_eq!(tui.app.changes_selected, list.first);
+    tui.click_at(list.area.x + 4, list.area.y, t0 + DOUBLE_CLICK / 2);
+    assert_eq!(tui.app.scope(), Scope::Staging, "Enter opened its lines");
+    assert_eq!(tui.app.changes_selected, list.first);
 }

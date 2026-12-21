@@ -13,7 +13,7 @@ use crate::pending::{self, Item, List};
 use crate::tui::actions::Act;
 use crate::tui::jobs::Payload;
 use crate::tui::list;
-use crate::tui::ui::{pal, panel_block};
+use crate::tui::ui::{drawn_offset, list_drawn, pal, panel_block};
 
 impl App {
     pub(super) fn set_pending(&mut self, list: List) {
@@ -167,6 +167,7 @@ impl App {
 
 pub(crate) fn draw_pending(f: &mut Frame, app: &App, area: Rect) {
     let block = panel_block(app, Panel::Pending);
+    app.hits.borrow_mut().panels.push((Panel::Pending, area));
     draw_pending_list(f, app, block, area);
 }
 
@@ -195,6 +196,7 @@ pub(crate) fn draw_pending_list(f: &mut Frame, app: &App, block: Block<'static>,
             ))
         })
         .collect();
+    let (len, rows) = (items.len(), block.inner(area));
     let list = ratatui::widgets::List::new(items)
         .block(block)
         .highlight_style(if app.focus == Panel::Pending {
@@ -202,7 +204,9 @@ pub(crate) fn draw_pending_list(f: &mut Frame, app: &App, block: Block<'static>,
         } else {
             Style::default()
         });
-    let mut state = ListState::default();
-    state.select(Some(app.pending_selected));
+    let mut state = ListState::default()
+        .with_offset(drawn_offset(app, Panel::Pending, len, rows))
+        .with_selected(Some(app.pending_selected));
     f.render_stateful_widget(list, area, &mut state);
+    list_drawn(app, Panel::Pending, rows, &state, len);
 }

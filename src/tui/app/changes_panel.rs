@@ -15,7 +15,7 @@ use crate::tui::actions::Act;
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_DIFF, Payload};
 use crate::tui::list;
-use crate::tui::ui::{filter_line, pal, variant_badge};
+use crate::tui::ui::{drawn_offset, filter_line, list_drawn, pal, variant_badge};
 
 impl App {
     /// The changes the `/` filter lets through, flat.
@@ -198,10 +198,102 @@ impl App {
         true
     }
 
+    /// Rows `start..=end` of the Changes tree covered by the `v` range.
+    pub fn changes_range_rows(&self) -> Option<(usize, usize)> {
+        let a = self.changes_anchor?;
+        let last = self.change_tree().len().checked_sub(1)?;
+        let b = self.changes_selected;
+        Some((a.min(b).min(last), a.max(b).min(last)))
+    }
+
+    /// What each row of the Changes tree stands for: a folder's path (with a
+    /// trailing `/`) or a file's. A range holds only while these stay put.
+    pub(super) fn change_row_paths(&self) -> Vec<String> {
+        use crate::tui::tree::{Row, tree_path};
+        let names = self.repository_names();
+        self.change_tree()
+            .iter()
+            .map(|row| match row {
+                Row::Dir { path, .. } => format!("{path}/"),
+                Row::File { changes, .. } => tree_path(&changes[0], &names),
+            })
+            .collect()
+    }
+
+    /// Space on a `v` range, as `a` on every change: stage the range's local
+    /// changes, or unstage its staged ones when nothing is left to stage. A
+    /// folder row counts every file below it; incoming changes and conflicts
+    /// are left alone, and a file `a` would skip is skipped and reported. The
+    /// range ends.
+    fn stage_range(&mut self) {
+        use crate::tui::tree::{Row, tree_path};
+        let Some((lo, hi)) = self.changes_range_rows() else {
+            return;
+        };
+        self.changes_anchor = None;
+        let names = self.repository_names();
+        let tree = self.change_tree();
+        let mut picked: Vec<Change> = Vec::new();
+        for row in &tree[lo..=hi] {
+            match row {
+                Row::File { changes, .. } => picked.extend(changes.iter().cloned()),
+                Row::Dir { path, .. } => {
+                    let below = format!("{path}/");
+                    picked.extend(
+                        self.change_rows()
+                            .into_iter()
+                            .filter(|c| tree_path(c, &names).starts_with(&below))
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        let paths = |keep: &dyn Fn(&Change) -> bool| -> Vec<String> {
+            let set: std::collections::BTreeSet<String> = picked
+                .iter()
+                .filter(|c| keep(c))
+                .map(|c| c.path.clone())
+                .collect();
+            set.into_iter().collect()
+        };
+        let local = paths(&|c| matches!(c.state, State::Local | State::New));
+        let staged = paths(&|c| c.state == State::Staged && c.place == Place::Home);
+        if !local.is_empty() {
+            self.request_action(ActionReq::StageRange(local));
+        } else if !staged.is_empty() {
+            self.request_action(ActionReq::Unstage(Some(staged)));
+        } else {
+            self.message = Some("nothing to stage in the range".into());
+        }
+    }
+
     pub(super) fn changes_act(&mut self, act: Act) -> bool {
         let rows = self.change_tree().len();
         let before = self.changes_selected;
         let selected = self.selected_change();
+        if self.changes_anchor.is_some() {
+            match act {
+                Act::Stage => {
+                    self.stage_range();
+                    return true;
+                }
+                Act::ClearFilter => {
+                    self.changes_anchor = None;
+                    return true;
+                }
+                // The range takes the keys of a local change; Enter stages
+                // lines only of a file that has some.
+                Act::Lines
+                    if selected
+                        .as_ref()
+                        .is_some_and(|c| matches!(c.state, State::Incoming | State::Conflict)) =>
+                {
+                    self.message = Some("v ends the range, then Enter acts on this file".into());
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if let Some(crate::tui::tree::Row::Dir { path, open, .. }) = self.selected_row()
             && self.folder_act(act, path, open)
         {
@@ -217,12 +309,23 @@ impl App {
                 }
                 return true;
             }
+            Act::Range if rows > 0 => {
+                self.changes_anchor = match self.changes_anchor {
+                    Some(_) => None,
+                    None => Some(self.changes_selected),
+                };
+            }
+            Act::Range => {}
             Act::CollapseAll => {
                 self.closed =
                     crate::tui::tree::all_dirs(&self.change_rows(), &self.repository_names());
+                self.changes_anchor = None;
                 self.changes_selected = 0;
             }
-            Act::ExpandAll => self.closed.clear(),
+            Act::ExpandAll => {
+                self.changes_anchor = None;
+                self.closed.clear();
+            }
             Act::Filter => {
                 self.start_filter();
                 return true;
@@ -387,10 +490,12 @@ pub(crate) fn draw_changes(
         );
         f.render_widget(Paragraph::new(line), filter);
     }
+    let range = app.changes_range_rows();
     let items: Vec<ListItem> = app
         .change_tree()
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(at, row)| {
             let indent = Span::raw("  ".repeat(row.depth()));
             let spans = match row {
                 crate::tui::tree::Row::Dir {
@@ -427,7 +532,12 @@ pub(crate) fn draw_changes(
                     spans
                 }
             };
-            ListItem::new(Line::from(spans))
+            let item = ListItem::new(Line::from(spans));
+            if range.is_some_and(|(lo, hi)| (lo..=hi).contains(&at)) {
+                item.style(Style::default().bg(pal().selected))
+            } else {
+                item
+            }
         })
         .collect();
     if items.is_empty() {
@@ -445,12 +555,16 @@ pub(crate) fn draw_changes(
             body,
         );
     }
-    let mut state = ListState::default().with_selected(Some(app.changes_selected));
+    let len = items.len();
+    let mut state = ListState::default()
+        .with_offset(drawn_offset(app, Panel::Changes, len, body))
+        .with_selected(Some(app.changes_selected));
     f.render_stateful_widget(
         List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
         body,
         &mut state,
     );
+    list_drawn(app, Panel::Changes, body, &state, len);
 }
 
 /// R7: an empty list names what fills it and the key: first what waits to be
