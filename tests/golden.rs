@@ -514,11 +514,19 @@ fn one_machine(json: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn one_machine_json() {
     one_machine(true);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn one_machine_text() {
     one_machine(false);
 }
@@ -618,11 +626,19 @@ fn two_machines(json: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn two_machines_json() {
     two_machines(true);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn two_machines_text() {
     two_machines(false);
 }
@@ -657,11 +673,19 @@ fn import(json: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn import_json() {
     import(true);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn import_text() {
     import(false);
 }
