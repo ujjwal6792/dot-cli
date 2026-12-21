@@ -44,7 +44,7 @@ jobs:
         run: scripts/fetch-tools
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - name: Shell scripts
         if: runner.os == 'Linux'
         run: shellcheck -s sh -e SC1007 scripts/install.sh scripts/bundle scripts/fetch-tools scripts/gen-share
