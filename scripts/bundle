@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     *) echo "bundle: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$bin" ] && [ -n "$out" ] || { echo "bundle: --bin and --out are required" >&2; exit 2; }
+if [ -z "$bin" ] || [ -z "$out" ]; then echo "bundle: --bin and --out are required" >&2; exit 2; fi
 [ -x "$bin" ] || { echo "bundle: not an executable: $bin" >&2; exit 1; }
 [ -f "$libexec/.platform" ] || { echo "bundle: $libexec has no .platform: run scripts/fetch-tools" >&2; exit 1; }
 

@@ -51,7 +51,7 @@ fetch() { # name
   file=$(get "${name}_FILE_${key}")
   want=$(get "${name}_SHA256_${key}")
   base=$(get "${name}_URL_BASE")
-  [ -n "$file" ] && [ -n "$want" ] || { echo "fetch-tools: no pin for $name on $platform" >&2; exit 1; }
+  if [ -z "$file" ] || [ -z "$want" ]; then echo "fetch-tools: no pin for $name on $platform" >&2; exit 1; fi
   archive="$dest/.cache/$file"
   if [ ! -f "$archive" ] || [ "$(sha256_of "$archive")" != "$want" ]; then
     echo "fetch-tools: downloading $file"
