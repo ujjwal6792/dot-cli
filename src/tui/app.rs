@@ -1748,14 +1748,16 @@ impl App {
             Panel::Pending => self.pending_selected = i,
             Panel::Machines => self.machines_selected = i,
             Panel::Git => match (self.git_tab, self.commit_level) {
-                (0, 0) => {
+                (0, 0) if self.commit_selected != i => {
                     self.commit_selected = i;
                     self.commit_diff();
                 }
-                (0, _) => {
+                (0, 0) => {}
+                (0, _) if self.commit_file_selected != i => {
                     self.commit_file_selected = i;
                     self.commit_diff();
                 }
+                (0, _) => {}
                 _ => self.git_selected = i,
             },
             _ => {}
