@@ -7,7 +7,7 @@ use std::fs;
 
 use crossterm::event::KeyCode;
 
-use common::{TestEnv, Tui};
+use common::{TestEnv, Tui, play_mac};
 use dotwarden::tui::app::{AssignEditor, Panel};
 
 fn open(t: TestEnv) -> Tui {
@@ -17,10 +17,12 @@ fn open(t: TestEnv) -> Tui {
     tui
 }
 
-/// Two tracked files: `.a` includes darwin, `.b` has no assignment. srv is a linux machine.
+/// Two tracked files: `.a` includes darwin, `.b` has no assignment. alpha plays a
+/// Mac and srv is a linux machine.
 fn setup() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&t, "alpha");
     t.dw_ok(&[
         "machine",
         "add",

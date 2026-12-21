@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crossterm::event::KeyCode;
 
-use common::{TestEnv, Tui};
+use common::{TestEnv, Tui, play_mac};
 use dotwarden::tui::actions::Scope;
 use dotwarden::tui::app::LogScreen;
 
@@ -31,6 +31,7 @@ impl Tui {
 fn values_env() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&t, "alpha");
     fs::write(t.home.join(".conf"), "font = Menlo\n").unwrap();
     fs::write(t.home.join(".other"), "x\n").unwrap();
     t.dw_ok(&["track", ".conf", ".other", "--apply"]);

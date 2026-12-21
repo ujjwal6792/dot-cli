@@ -171,6 +171,38 @@ impl TestEnv {
     }
 }
 
+/// The os-release of the Ubuntu a test machine plays.
+pub const UBUNTU: &str = "ID=ubuntu\nID_LIKE=debian\n";
+
+/// Rewrites `name`'s registry entry to what detection gives on `os` (reading
+/// `os_release` on Linux), whatever computer the test runs on, and stages it.
+/// False when it already said so. Detection reads the real computer, and the
+/// registry entry is what assignments, variants and values target by.
+pub fn register_as(t: &TestEnv, name: &str, os: &str, os_release: Option<&str>) -> bool {
+    let repo = t.dirs().repo();
+    let mut machines = dotwarden::repo::read_registry(&repo).unwrap();
+    let m = machines.iter_mut().find(|m| m.name == name).unwrap();
+    *m = dotwarden::machine::detect_from(os, os_release)
+        .unwrap()
+        .into_machine(name);
+    dotwarden::repo::write_registry(&repo, &machines).unwrap();
+    t.git(&repo, &["add", "-A"]);
+    !t.git(&repo, &["status", "--porcelain"]).is_empty()
+}
+
+/// `name` plays `os` on any host: [`register_as`], committed when that changed
+/// the entry.
+pub fn play(t: &TestEnv, name: &str, os: &str, os_release: Option<&str>) {
+    if register_as(t, name, os, os_release) {
+        t.dw_ok(&["commit", "-m", &format!("{name} plays {os}")]);
+    }
+}
+
+/// `name` plays a Mac (darwin/macos) on any host.
+pub fn play_mac(t: &TestEnv, name: &str) {
+    play(t, name, "macos", None);
+}
+
 /// A key press with modifiers, as the terminal sends it.
 pub fn key_with(code: KeyCode, modifiers: KeyModifiers) -> Event {
     Event::Input(TermEvent::Key(KeyEvent {

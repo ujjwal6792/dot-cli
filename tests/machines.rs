@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{TestEnv, snapshot};
+use common::{TestEnv, play_mac, snapshot};
 use serde_json::Value;
 
 struct Run {
@@ -48,10 +48,11 @@ fn repo(t: &TestEnv) -> PathBuf {
     t.dirs().repo()
 }
 
-/// A single machine `alpha` (darwin/macos) with a linux server `srv` registered.
+/// A single machine `alpha` (playing darwin/macos) with a linux server `srv` registered.
 fn alpha_and_srv() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&t, "alpha");
     t.dw_ok(&[
         "machine",
         "add",
@@ -578,26 +579,24 @@ fn a_machine_renamed_elsewhere_is_detected_and_machine_use_repoints_it() {
 
     assert_eq!(run_with(&b, true, &["machine", "use", "bee"]).code, 3);
     assert_eq!(dw(&b, &["machine", "use", "ghost"]).code, 1);
-    a.dw_ok(&[
+    // `machine use` compares with this computer's detection, so beta and bee
+    // are whatever the host is and srv is the other platform.
+    let (platform, distribution) = match dotwarden::machine::detect().unwrap().platform.as_str() {
+        "darwin" => ("linux", "ubuntu"),
+        _ => ("darwin", "macos"),
+    };
+    let srv = [
         "machine",
         "add",
         "srv",
         "--platform",
-        "linux",
+        platform,
         "--distribution",
-        "ubuntu",
+        distribution,
         "--apply",
-    ]);
-    b.dw_ok(&[
-        "machine",
-        "add",
-        "srv",
-        "--platform",
-        "linux",
-        "--distribution",
-        "ubuntu",
-        "--apply",
-    ]);
+    ];
+    a.dw_ok(&srv);
+    b.dw_ok(&srv);
     let wrong = dw(&b, &["machine", "use", "srv"]);
     assert_eq!(wrong.code, 1);
     assert!(wrong.err.contains("this computer is"), "{}", wrong.err);
