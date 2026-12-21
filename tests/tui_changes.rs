@@ -760,6 +760,54 @@ fn changes_is_a_tree_whose_folders_open_close_and_stage_whole() {
 }
 
 #[test]
+fn v_ranges_over_changes_and_space_stages_the_range_as_a_does() {
+    let mut tui = open(nested()).sized(80, 24);
+    let staged = |tui: &Tui| -> Vec<String> {
+        let mut s: Vec<String> = tui
+            .changes()
+            .into_iter()
+            .filter(|c| c.ends_with(":staged"))
+            .collect();
+        s.sort();
+        s
+    };
+    // Rows: the folder, a.conf, b.conf, c.conf. b.conf staged alone first.
+    tui.press('j');
+    tui.press('j');
+    tui.press(' ');
+    assert_eq!(staged(&tui), [".config/app/b.conf:staged"]);
+
+    // a.conf and b.conf: a mixed range. Space stages what is left to stage,
+    // whatever row the cursor ends on, and c.conf outside it stays.
+    tui.press('k');
+    tui.press('v');
+    tui.press('j');
+    assert_eq!(tui.app.changes_range_rows(), Some((1, 2)));
+    assert_eq!(tui.app.scope(), Scope::ChangesLocal, "the range's keys");
+    assert!(tui.screen().contains("M  b.conf"), "{}", tui.screen());
+    tui.press(' ');
+    assert_eq!(
+        staged(&tui),
+        [".config/app/a.conf:staged", ".config/app/b.conf:staged"]
+    );
+    assert_eq!(tui.app.changes_range_rows(), None, "the range ends");
+
+    // Nothing left to stage in it: Space unstages the range.
+    tui.press('v');
+    tui.press('k');
+    tui.press(' ');
+    assert!(staged(&tui).is_empty(), "{:?}", tui.changes());
+
+    // Esc ends the range; Space then stages the cursor row alone.
+    tui.press('v');
+    tui.press('j');
+    tui.esc();
+    assert_eq!(tui.app.changes_range_rows(), None);
+    tui.press(' ');
+    assert_eq!(staged(&tui), [".config/app/b.conf:staged"]);
+}
+
+#[test]
 fn m_u_and_a_have_their_own_colours() {
     let mut tui = open(nested());
     // Staged, the new c.conf shows A; a.conf shows M; unstaged, c.conf shows U.

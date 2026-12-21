@@ -595,6 +595,7 @@ Changes · Local (keys.changes_local)
   open in app            o
   copy path              y
   history                H
+  range                  v
   close all              -
   open all               =
   filter                 /
@@ -613,6 +614,7 @@ Changes · Folder (keys.changes_dir)
   undo                   z
   track                  t
   stage all              a
+  range                  v
   close all              -
   open all               =
   filter                 /
@@ -639,6 +641,7 @@ Changes · Staged (keys.changes_staged)
   open in app            o
   copy path              y
   history                H
+  range                  v
   close all              -
   open all               =
   filter                 /
@@ -660,6 +663,7 @@ Changes · Incoming (keys.changes_incoming)
   open in app            o
   copy path              y
   history                H
+  range                  v
   close all              -
   open all               =
   filter                 /
@@ -679,6 +683,7 @@ Changes · Conflicts (keys.changes_conflicts)
   open in app            o
   copy path              y
   history                H
+  range                  v
   close all              -
   open all               =
   filter                 /

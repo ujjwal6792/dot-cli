@@ -516,6 +516,9 @@ pub struct App {
     pub pending_selected: usize,
     /// Anchor row of a `v` range selection in Files.
     pub range_anchor: Option<usize>,
+    /// Anchor row of a `v` range selection in Changes; ends when the focus
+    /// leaves Changes.
+    pub changes_anchor: Option<usize>,
     /// One-line feedback shown in the footer until the next key press.
     pub message: Option<String>,
     /// Paths in the current folder that a toggle refused in this session; `a`
@@ -606,6 +609,7 @@ impl App {
             seen: BTreeSet::new(),
             pending_selected: 0,
             range_anchor: None,
+            changes_anchor: None,
             message: None,
             changes_selected: 0,
             closed: BTreeSet::new(),
@@ -1631,8 +1635,16 @@ impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
         let before = self.focus;
         self.handle_key_inner(key);
+        self.focus_moved(before);
+    }
+
+    /// What follows a key or a click that may have moved the focus from `before`.
+    fn focus_moved(&mut self, before: Panel) {
         if self.focus != before {
             self.main_scroll = 0;
+        }
+        if self.focus != Panel::Changes {
+            self.changes_anchor = None;
         }
         if self.focus == Panel::Git && before != Panel::Git {
             self.commit_diff();
@@ -1682,6 +1694,8 @@ impl App {
         match self.focus {
             Panel::Status => Scope::Status,
             Panel::Files => Scope::Files,
+            // Over a range Space stages, whatever row the cursor is on.
+            Panel::Changes if self.changes_anchor.is_some() => Scope::ChangesLocal,
             // The keys of the selected row: a folder, or a file's most urgent change.
             Panel::Changes => match self.selected_row() {
                 Some(super::tree::Row::Dir { .. }) => Scope::ChangesDir,

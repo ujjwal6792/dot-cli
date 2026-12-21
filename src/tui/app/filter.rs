@@ -44,6 +44,7 @@ impl App {
             self.range_anchor = None;
             self.request_preview();
         } else {
+            self.changes_anchor = None;
             self.changes_selected = 0;
             self.request_diff();
         }

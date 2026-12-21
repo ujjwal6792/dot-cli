@@ -87,6 +87,7 @@ changes_local · editor · e · menu · Edit the selected file in $EDITOR
 changes_local · open in app · o · menu · Open the selected file with the system opener
 changes_local · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
 changes_local · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_local · range · v · menu · Start or end a range selection; Space then acts on it
 changes_local · close all · - · menu · Close every folder of the Changes tree
 changes_local · open all · = · menu · Open every folder of the Changes tree
 changes_local · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
@@ -103,6 +104,7 @@ changes_dir · pull · p · footer · Bring the branch up to the remote's; HOME 
 changes_dir · undo · z · footer · Undo the last local action (track, untrack, stage, commit, discard, …)
 changes_dir · track · t · footer · Open the file browser to track or untrack files (Esc comes back)
 changes_dir · stage all · a · footer · Stage every local change; when none is left, unstage everything
+changes_dir · range · v · menu · Start or end a range selection; Space then acts on it
 changes_dir · close all · - · menu · Close every folder of the Changes tree
 changes_dir · open all · = · menu · Open every folder of the Changes tree
 changes_dir · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
@@ -127,6 +129,7 @@ changes_staged · editor · e · menu · Edit the selected file in $EDITOR
 changes_staged · open in app · o · menu · Open the selected file with the system opener
 changes_staged · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
 changes_staged · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_staged · range · v · menu · Start or end a range selection; Space then acts on it
 changes_staged · close all · - · menu · Close every folder of the Changes tree
 changes_staged · open all · = · menu · Open every folder of the Changes tree
 changes_staged · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
@@ -146,6 +149,7 @@ changes_incoming · editor · e · menu · Edit the selected file in $EDITOR
 changes_incoming · open in app · o · menu · Open the selected file with the system opener
 changes_incoming · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
 changes_incoming · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_incoming · range · v · menu · Start or end a range selection; Space then acts on it
 changes_incoming · close all · - · menu · Close every folder of the Changes tree
 changes_incoming · open all · = · menu · Open every folder of the Changes tree
 changes_incoming · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
@@ -163,6 +167,7 @@ changes_conflicts · editor · e · menu · Edit the selected file in $EDITOR
 changes_conflicts · open in app · o · menu · Open the selected file with the system opener
 changes_conflicts · copy path · y · menu · Copy the selected file's path (~/…) to the clipboard
 changes_conflicts · history · H · menu · Show the commits of the selected file on the Git Commits tab
+changes_conflicts · range · v · menu · Start or end a range selection; Space then acts on it
 changes_conflicts · close all · - · menu · Close every folder of the Changes tree
 changes_conflicts · open all · = · menu · Open every folder of the Changes tree
 changes_conflicts · filter · / · menu · Narrow the list to the names containing what you type (Enter keeps it, Esc clears it)
@@ -551,7 +556,7 @@ previous tab → commits.previous tab, branches.previous tab, remotes.previous t
 pull → global.pull, status.pull, changes_local.pull, changes_dir.pull, changes_staged.pull, commits.pull
 push → global.push, status.push, changes_local.push, changes_dir.push, changes_staged.push, commits.push, confirm_push.push
 quit → global.quit, onboard_menu.quit, onboard_done_first.quit
-range → files.range
+range → files.range, changes_local.range, changes_dir.range, changes_staged.range, changes_incoming.range, changes_conflicts.range
 recover vault → values.recover vault
 refresh → global.refresh
 remove → remotes.remove
