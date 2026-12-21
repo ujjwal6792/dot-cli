@@ -223,7 +223,8 @@ impl App {
     /// Space on a `v` range, as `a` on every change: stage the range's local
     /// changes, or unstage its staged ones when nothing is left to stage. A
     /// folder row counts every file below it; incoming changes and conflicts
-    /// are left alone. The range ends.
+    /// are left alone, and a file `a` would skip is skipped and reported. The
+    /// range ends.
     fn stage_range(&mut self) {
         use crate::tui::tree::{Row, tree_path};
         let Some((lo, hi)) = self.changes_range_rows() else {
@@ -258,7 +259,7 @@ impl App {
         let local = paths(&|c| matches!(c.state, State::Local | State::New));
         let staged = paths(&|c| c.state == State::Staged && c.place == Place::Home);
         if !local.is_empty() {
-            self.request_action(ActionReq::Stage(Some(local)));
+            self.request_action(ActionReq::StageRange(local));
         } else if !staged.is_empty() {
             self.request_action(ActionReq::Unstage(Some(staged)));
         } else {

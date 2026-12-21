@@ -760,6 +760,28 @@ fn changes_is_a_tree_whose_folders_open_close_and_stage_whole() {
 }
 
 #[test]
+fn a_range_skips_what_a_skips_and_stages_the_rest() {
+    let t = nested();
+    let token = "ghp_Abcdefghijklmnopqrstuvwxyz0123456789";
+    write(&t, ".config/app/token", &format!("token = {token}\n"));
+    let mut tui = open(t).sized(80, 24);
+    // Rows: the folder, a.conf, b.conf, c.conf, token; no vault.
+    for _ in 0..3 {
+        tui.press('j');
+    }
+    tui.press('v');
+    tui.press('j');
+    tui.press(' ');
+    let staged: Vec<String> = tui
+        .changes()
+        .into_iter()
+        .filter(|c| c.ends_with(":staged"))
+        .collect();
+    assert_eq!(staged, [".config/app/c.conf:staged"], "{}", tui.screen());
+    assert!(tui.screen().contains("1 skipped"), "{}", tui.screen());
+}
+
+#[test]
 fn a_refresh_that_moves_the_rows_ends_the_range() {
     let mut tui = open(nested()).sized(80, 24);
     // Rows: the folder, a.conf, b.conf, c.conf; the range is a.conf..b.conf.

@@ -46,6 +46,36 @@ pub fn stage(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<Out
     ))
 }
 
+/// Stage `paths` as staging everything would: of them, what that skips (a
+/// secret without a vault, a template whose change is only its mode) is
+/// skipped and reported, not refused, and the rest is staged.
+pub fn stage_as_all(store: &Store, paths: &[String]) -> Result<Outcome<Done>> {
+    let skips = changes::stage(store, None, true).map_or_else(|_| Vec::new(), |d| d.skipped);
+    let named = |s: &changes::Skipped| paths.iter().any(|p| crate::home_paths::tilde(p) == s.path);
+    let skipped: Vec<changes::Skipped> = skips.into_iter().filter(|s| named(s)).collect();
+    let rest: Vec<String> = paths
+        .iter()
+        .filter(|p| {
+            !skipped
+                .iter()
+                .any(|s| s.path == crate::home_paths::tilde(p))
+        })
+        .cloned()
+        .collect();
+    let mut done = if rest.is_empty() {
+        changes::Done {
+            paths: Vec::new(),
+            skipped: Vec::new(),
+            dry_run: false,
+            notes: Vec::new(),
+        }
+    } else {
+        changes::stage(store, Some(&rest), false)?
+    };
+    done.skipped.extend(skipped);
+    Ok(ran(Done::Staged(done), INDEX))
+}
+
 pub fn unstage(store: &Store, sel: Option<&[String]>, dry_run: bool) -> Result<Outcome<Done>> {
     Ok(ran(
         Done::Unstaged(changes::unstage(store, sel, dry_run)?),

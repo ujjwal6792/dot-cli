@@ -124,6 +124,8 @@ pub enum ActionReq {
     /// Stage (or, from the Staged tab, unstage) these HOME paths, relative to
     /// HOME; `None` is every change that can be.
     Stage(Option<Vec<String>>),
+    /// Stage these HOME paths of a range as `a` would: skip, do not refuse.
+    StageRange(Vec<String>),
     Unstage(Option<Vec<String>>),
     /// Stage or unstage selected hunks and lines of one file, as shown.
     Hunks {
@@ -2579,6 +2581,9 @@ impl ActionReq {
                 sel.as_deref(),
                 false,
             )?),
+            ActionReq::StageRange(paths) => {
+                Acted::Index(crate::operation::index::stage_as_all(store, &paths)?)
+            }
             ActionReq::Unstage(sel) => Acted::Index(crate::operation::index::unstage(
                 store,
                 sel.as_deref(),
