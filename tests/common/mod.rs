@@ -175,8 +175,8 @@ impl TestEnv {
 pub const UBUNTU: &str = "ID=ubuntu\nID_LIKE=debian\n";
 
 /// Rewrites `name`'s registry entry to what detection gives on `os` (reading
-/// `os_release` on Linux), whatever computer the test runs on, and stages it.
-/// False when it already said so. Detection reads the real computer, and the
+/// `os_release` on Linux), whatever computer the test runs on, and stages the
+/// registry only. False when it already said so. Detection reads the real computer, and the
 /// registry entry is what assignments, variants and values target by.
 pub fn register_as(t: &TestEnv, name: &str, os: &str, os_release: Option<&str>) -> bool {
     let repo = t.dirs().repo();
@@ -186,8 +186,10 @@ pub fn register_as(t: &TestEnv, name: &str, os: &str, os_release: Option<&str>) 
         .unwrap()
         .into_machine(name);
     dotwarden::repo::write_registry(&repo, &machines).unwrap();
-    t.git(&repo, &["add", "-A"]);
-    !t.git(&repo, &["status", "--porcelain"]).is_empty()
+    let dir = dotwarden::repo::MACHINES_DIR;
+    t.git(&repo, &["add", "-A", "--", dir]);
+    !t.git(&repo, &["diff", "--cached", "--name-only", "--", dir])
+        .is_empty()
 }
 
 /// `name` plays `os` on any host: [`register_as`], committed when that changed

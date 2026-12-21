@@ -6,7 +6,8 @@
   and `UBUNTU` (the os-release a machine playing Ubuntu reads).
 - Each test machine that assignments, variants or values target plays a fixed
   OS: the test's own machine `macos`, the second computer of the value,
-  variant and vault pairs `linux` with `UBUNTU`.
+  variant and vault pairs `linux` with `UBUNTU` (vault's `srv` gains `debian`);
+  `track` and `txn` too. `register_as` stages only the registry.
 - The six golden scenes are macOS only (owner's decision, below).
 - `release.yml`: both OSes run `cargo test --locked --no-fail-fast`; the
   narrowed Linux line is gone. `docs/t15-report.md`'s gap line says so.
@@ -29,9 +30,8 @@ test's machine became linux/ubuntu/[debian] instead of darwin/macos/[].
   so the run likely never reached them): `values`, `variants`, `vault` pairs
   rewrote `"darwin"` to `"linux"` in the clone's registry text, a no-op on
   Linux, so `dw commit` refused "nothing is staged" (at least 19 tests, counted
-  from truncated output). Now `play`.
-- `track` `a_file_assigned_away_…`: skipped its check on Linux; now plays a
-  Mac and asserts on every host.
+  from truncated output). Now `play`. `track`'s assigned-away check, skipped
+  on Linux, now plays a Mac and asserts on every host.
 
 ## Decision: goldens are macOS only
 The scenes record `init`, `init --dry-run`, `clone` and `clone --dry-run`,

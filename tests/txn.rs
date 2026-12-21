@@ -17,6 +17,7 @@ use dotwarden::txn::{Scope, Step, Txn, TxnError, transact};
 fn base() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "testbox"]);
+    common::play_mac(&t, "testbox");
     fs::write(t.home.join(".a"), "a\n").unwrap();
     t.dw_ok(&["track", ".a", "--apply"]);
     t.dw_ok(&["commit", "-m", "base"]);

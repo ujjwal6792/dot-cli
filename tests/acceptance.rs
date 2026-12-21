@@ -85,9 +85,7 @@ fn states(t: &TestEnv, state: &str) -> Vec<String> {
 fn join(remote: &Path, name: &str, os_release: &str) -> TestEnv {
     let t = env();
     t.dw_ok(&["clone", remote.to_str().unwrap(), "--name", name]);
-    if register_as(&t, name, "linux", Some(os_release)) {
-        t.dw_ok(&["commit", "-m", &format!("{name} is Linux")]);
-    }
+    common::play(&t, name, "linux", Some(os_release));
     t.dw_ok(&["push", "--yes"]);
     t
 }

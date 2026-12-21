@@ -53,6 +53,7 @@ fn ok(t: &TestEnv, args: &[&str]) -> Run {
 fn setup() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "testbox"]);
+    common::play_mac(&t, "testbox");
     t
 }
 
