@@ -1,8 +1,8 @@
 //! Multi-machine acceptance (spec §13): three isolated HOMEs registered as a
 //! macOS, an Ubuntu and a CachyOS machine share one bare remote, with real
-//! chezmoi and git. The Linux machines run on this Mac: like the variant, value
-//! and vault tests, each rewrites its own registry entry (the data chezmoi
-//! targets by), since detection reads the real computer.
+//! chezmoi and git. All three run on one computer: like the variant, value and
+//! vault tests, each rewrites its own registry entry (the data chezmoi targets
+//! by) to what detection gives on its OS, since detection reads the real computer.
 
 mod common;
 
@@ -83,23 +83,27 @@ fn states(t: &TestEnv, state: &str) -> Vec<String> {
 /// Clones the remote as `name` and registers it as the Linux that `os_release`
 /// describes, as detection would on that machine.
 fn join(remote: &Path, name: &str, os_release: &str) -> TestEnv {
-    let linux = dotwarden::machine::detect_from("linux", Some(os_release)).unwrap();
     let t = env();
     t.dw_ok(&["clone", remote.to_str().unwrap(), "--name", name]);
-    let file = t
-        .dirs()
-        .repo()
-        .join(format!("home/.chezmoidata/dotwarden-machines/{name}.toml"));
-    let text = fs::read_to_string(&file)
-        .unwrap()
-        .replace("\"darwin\"", &format!("\"{}\"", linux.platform))
-        .replace("\"macos\"", &format!("\"{}\"", linux.distribution))
-        .replace("families = []", &format!("families = {:?}", linux.families));
-    fs::write(&file, text).unwrap();
-    t.git(&t.dirs().repo(), &["add", "-A"]);
-    t.dw_ok(&["commit", "-m", &format!("{name} is {}", linux.distribution)]);
+    if register_as(&t, name, "linux", Some(os_release)) {
+        t.dw_ok(&["commit", "-m", &format!("{name} is Linux")]);
+    }
     t.dw_ok(&["push", "--yes"]);
     t
+}
+
+/// Rewrites `name`'s registry entry to what detection gives on `os`, whatever
+/// computer the test runs on, and stages it. False when it already said so.
+fn register_as(t: &TestEnv, name: &str, os: &str, os_release: Option<&str>) -> bool {
+    let repo = t.dirs().repo();
+    let mut machines = dotwarden::repo::read_registry(&repo).unwrap();
+    let m = machines.iter_mut().find(|m| m.name == name).unwrap();
+    *m = dotwarden::machine::detect_from(os, os_release)
+        .unwrap()
+        .into_machine(name);
+    dotwarden::repo::write_registry(&repo, &machines).unwrap();
+    t.git(&repo, &["add", "-A"]);
+    !t.git(&repo, &["status", "--porcelain"]).is_empty()
 }
 
 /// mac (vault created, `.zshrc` tracked) with ubuntu and cachy cloned and
@@ -107,6 +111,7 @@ fn join(remote: &Path, name: &str, os_release: &str) -> TestEnv {
 fn fleet() -> Fleet {
     let mac = env();
     mac.dw_ok(&["init", "--name", "mac"]);
+    register_as(&mac, "mac", "macos", None);
     ok_with(
         &mac,
         &[("DOTWARDEN_TEST_NEW_PASSPHRASE", PASS)],

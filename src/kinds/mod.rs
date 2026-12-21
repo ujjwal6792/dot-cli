@@ -236,17 +236,17 @@ pub(crate) fn sandbox() -> (tempfile::TempDir, Store) {
 pub(crate) fn git_sandbox() -> (tempfile::TempDir, Store) {
     let home = tempfile::tempdir().unwrap();
     let h = home.path().to_str().unwrap();
-    let env = [
-        ("HOME", h),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_AUTHOR_NAME", "t"),
-        ("GIT_AUTHOR_EMAIL", "t@example.com"),
-        ("GIT_COMMITTER_NAME", "t"),
-        ("GIT_COMMITTER_EMAIL", "t@example.com"),
-    ]
-    .iter()
-    .map(|(k, v)| (k.into(), v.into()))
-    .collect();
+    // Dotwarden's git drops GIT_AUTHOR_* and takes the identity from
+    // ~/.gitconfig only; a Linux runner has no host name to fall back on.
+    std::fs::write(
+        home.path().join(".gitconfig"),
+        "[user]\n\tname = t\n\temail = t@example.com\n",
+    )
+    .unwrap();
+    let env = [("HOME", h), ("GIT_CONFIG_NOSYSTEM", "1")]
+        .iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
     let dirs = crate::paths::Dirs::from_env(&env).unwrap();
     std::fs::create_dir_all(dirs.repo()).unwrap();
     let tools = crate::toolchain::Toolchain::at(concat!(env!("CARGO_MANIFEST_DIR"), "/libexec"));

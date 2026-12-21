@@ -54,6 +54,6 @@ None passed the stop limits; no existing CLI text, golden or TUI test changed.
 ## Gaps
 - `ln -sfn` replaces `current` by unlink then symlink, so it is briefly missing.
 - Actions are pinned by tag, not SHA (resolving SHAs needs the network).
-- The workflow is unproven until a tag runs it (YAML parsed, `run:` steps shellchecked).
+- Ubuntu CI runs unit, acceptance and release tests only; T40 makes the rest host-neutral.
 - While `dot-cli` is private, install.sh cannot fetch assets; release.md installs the rc
   from a `gh release download` directory. Linux runs are left to real machines.

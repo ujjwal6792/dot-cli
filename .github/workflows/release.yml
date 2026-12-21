@@ -1,12 +1,14 @@
 # Release on a version tag (spec §2): format, clippy and tests on macOS and Ubuntu,
 # then the bundles, install.sh and SHA256SUMS on a GitHub Release.
 # macOS arm64 is published on every tag; Linux x86-64 on prerelease (-rc) tags
-# only until v1.1. Linux arm64 stays pinned but unpublished.
+# only until v1.1. Linux arm64 stays pinned but unpublished. A push to a ci/*
+# branch runs the checks and builds both bundles but publishes nothing.
 name: release
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+    branches: ["ci/**"]
 
 permissions:
   contents: read
@@ -24,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-22.04]
+        os: [macos-15, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -32,6 +34,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Tag is a version and matches the crate's
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           printf '%s\n' "$GITHUB_REF_NAME" \
             | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' \
@@ -41,7 +44,12 @@ jobs:
         run: scripts/fetch-tools
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
+        if: runner.os == 'macOS'
+      # The integration suite assumes a macOS host (T40); Linux runs the unit
+      # tests, the host-neutral acceptance and the bundle and install.sh tests.
+      - run: cargo test --locked --no-fail-fast --lib --bins --test acceptance --test release
+        if: runner.os == 'Linux'
       - name: Shell scripts
         if: runner.os == 'Linux'
         run: shellcheck -s sh -e SC1007 scripts/install.sh scripts/bundle scripts/fetch-tools scripts/gen-share
@@ -52,24 +60,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             platform: darwin-arm64
           - os: ubuntu-22.04
             platform: linux-amd64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-') || !startsWith(github.ref, 'refs/tags/')
       - uses: dtolnay/rust-toolchain@1.93.1
-        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-') || !startsWith(github.ref, 'refs/tags/')
       - name: Build the bundle
-        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-') || !startsWith(github.ref, 'refs/tags/')
         run: |
           scripts/fetch-tools --platform "${{ matrix.platform }}"
           cargo build --locked --release --bin dotwarden
           scripts/bundle --bin target/release/dotwarden --out dist
       - uses: actions/upload-artifact@v4
-        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-')
+        if: matrix.platform != 'linux-amd64' || contains(github.ref_name, '-') || !startsWith(github.ref, 'refs/tags/')
         with:
           name: bundle-${{ matrix.platform }}
           path: dist/*.tar.gz
@@ -77,6 +85,7 @@ jobs:
 
   release:
     needs: bundle
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-22.04
     permissions:
       contents: write
