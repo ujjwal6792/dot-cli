@@ -437,7 +437,9 @@ fn git_list(
     let width = usize::from(area.width.saturating_sub(4));
     let rows: Vec<String> = rows.iter().map(|r| shorten(r, width)).collect();
     let (len, inner) = (rows.len(), block.inner(area));
-    let mut state = ListState::default().with_selected(Some(selected));
+    let mut state = ListState::default()
+        .with_offset(crate::tui::ui::drawn_offset(app, Panel::Git, len, inner))
+        .with_selected(Some(selected));
     f.render_stateful_widget(
         List::new(rows)
             .block(block)

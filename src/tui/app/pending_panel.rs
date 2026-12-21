@@ -13,7 +13,7 @@ use crate::pending::{self, Item, List};
 use crate::tui::actions::Act;
 use crate::tui::jobs::Payload;
 use crate::tui::list;
-use crate::tui::ui::{list_drawn, pal, panel_block};
+use crate::tui::ui::{drawn_offset, list_drawn, pal, panel_block};
 
 impl App {
     pub(super) fn set_pending(&mut self, list: List) {
@@ -204,8 +204,9 @@ pub(crate) fn draw_pending_list(f: &mut Frame, app: &App, block: Block<'static>,
         } else {
             Style::default()
         });
-    let mut state = ListState::default();
-    state.select(Some(app.pending_selected));
+    let mut state = ListState::default()
+        .with_offset(drawn_offset(app, Panel::Pending, len, rows))
+        .with_selected(Some(app.pending_selected));
     f.render_stateful_widget(list, area, &mut state);
     list_drawn(app, Panel::Pending, rows, &state, len);
 }

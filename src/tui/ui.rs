@@ -120,6 +120,10 @@ impl Areas {
 pub struct Hits {
     pub panels: Vec<(Panel, Rect)>,
     pub lists: Vec<ListHit>,
+    /// The first row each panel's list showed. Kept across draws: a list
+    /// drawn from it stays where it was, so a second click finds the row of
+    /// the first.
+    offsets: Vec<(Panel, usize)>,
 }
 
 /// A panel's list as drawn: the area of its rows, the first row shown and
@@ -145,16 +149,38 @@ impl Hits {
             .and_then(|(i, len)| (i < len).then_some(i));
         Some((*panel, row))
     }
+
+    /// Forget where things were drawn, keeping where each list was scrolled.
+    pub fn clear(&mut self) {
+        self.panels.clear();
+        self.lists.clear();
+    }
 }
 
 /// Note where `panel`'s list put its rows: `state` as the draw left it.
 pub(crate) fn list_drawn(app: &App, panel: Panel, area: Rect, state: &ListState, len: usize) {
-    app.hits.borrow_mut().lists.push(ListHit {
+    let mut hits = app.hits.borrow_mut();
+    hits.offsets.retain(|(p, _)| *p != panel);
+    hits.offsets.push((panel, state.offset()));
+    hits.lists.push(ListHit {
         panel,
         area,
         first: state.offset(),
         len,
     });
+}
+
+/// The first row `panel`'s list showed when last drawn, so a list of `len`
+/// rows drawn in `area` starts from it; never so far down that rows go unshown.
+pub(crate) fn drawn_offset(app: &App, panel: Panel, len: usize, area: Rect) -> usize {
+    let last = app
+        .hits
+        .borrow()
+        .offsets
+        .iter()
+        .find(|(p, _)| *p == panel)
+        .map_or(0, |(_, o)| *o);
+    last.min(len.saturating_sub(usize::from(area.height)))
 }
 
 /// `r` without its border.
@@ -250,7 +276,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 
 fn draw_layers(f: &mut Frame, app: &App) {
     let area = f.area();
-    *app.hits.borrow_mut() = Hits::default();
+    app.hits.borrow_mut().clear();
     if let Some(whole) = app.layers.screen().filter(|s| s.whole()) {
         return whole.draw_on(f, area, app);
     }

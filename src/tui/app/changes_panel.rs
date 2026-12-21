@@ -15,7 +15,7 @@ use crate::tui::actions::Act;
 use crate::tui::input::TextInput;
 use crate::tui::jobs::{KEY_DIFF, Payload};
 use crate::tui::list;
-use crate::tui::ui::{filter_line, list_drawn, pal, variant_badge};
+use crate::tui::ui::{drawn_offset, filter_line, list_drawn, pal, variant_badge};
 
 impl App {
     /// The changes the `/` filter lets through, flat.
@@ -555,7 +555,9 @@ pub(crate) fn draw_changes(
         );
     }
     let len = items.len();
-    let mut state = ListState::default().with_selected(Some(app.changes_selected));
+    let mut state = ListState::default()
+        .with_offset(drawn_offset(app, Panel::Changes, len, body))
+        .with_selected(Some(app.changes_selected));
     f.render_stateful_widget(
         List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
         body,

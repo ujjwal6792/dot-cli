@@ -572,6 +572,8 @@ impl Tui {
     }
 
     fn click_at(&mut self, x: u16, y: u16, at: Instant) {
+        // As the event loop does: a draw comes before each event.
+        self.rows_at(80, 24);
         let left = MouseEventKind::Down(MouseButton::Left);
         self.app.mouse(mouse(left, x, y), at);
         self.settle();
@@ -667,4 +669,41 @@ fn a_double_click_is_enter_and_two_slow_clicks_are_not() {
         "{:?}",
         tui.app.files.cwd
     );
+}
+
+#[test]
+fn a_double_click_in_a_scrolled_list_is_enter_on_that_row() {
+    let t = TestEnv::new();
+    t.dw_ok(&["init", "--name", "testbox"]);
+    for i in 0..30 {
+        write(&t, &format!("d/f{i:02}"), "x\n");
+    }
+    t.dw_ok(&["track", "d", "--apply"]);
+    t.dw_ok(&["commit", "-m", "base"]);
+    for i in 0..30 {
+        write(&t, &format!("d/f{i:02}"), "y\n");
+    }
+    let mut tui = Tui::start(t);
+    tui.press('2');
+    for _ in 0..30 {
+        tui.press('j');
+    }
+    tui.rows_at(80, 24);
+    let list = *tui
+        .app
+        .hits
+        .borrow()
+        .lists
+        .iter()
+        .find(|l| l.panel == Panel::Changes)
+        .unwrap();
+    assert!(list.first > 0, "the list scrolled: {list:?}");
+
+    // The top line shows a row above the cursor; both clicks land on it.
+    let t0 = Instant::now();
+    tui.click_at(list.area.x + 4, list.area.y, t0);
+    assert_eq!(tui.app.changes_selected, list.first);
+    tui.click_at(list.area.x + 4, list.area.y, t0 + DOUBLE_CLICK / 2);
+    assert_eq!(tui.app.scope(), Scope::Staging, "Enter opened its lines");
+    assert_eq!(tui.app.changes_selected, list.first);
 }

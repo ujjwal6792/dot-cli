@@ -136,7 +136,14 @@ pub(crate) fn draw_machines(
         );
     }
     let (len, rows) = (items.len(), block.inner(area));
-    let mut state = ListState::default().with_selected(Some(app.machines_selected));
+    let mut state = ListState::default()
+        .with_offset(crate::tui::ui::drawn_offset(
+            app,
+            Panel::Machines,
+            len,
+            rows,
+        ))
+        .with_selected(Some(app.machines_selected));
     f.render_stateful_widget(
         List::new(items)
             .block(block)
