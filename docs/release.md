@@ -104,6 +104,11 @@ release sets `version = "1.0.0"` and tags `v1.0.0`. If a tag's run fails, delete
 (`git push origin :refs/tags/v1.0.0-rc.1 && git tag -d v1.0.0-rc.1`), fix, and
 tag the next rc rather than reusing the name.
 
+To try the workflow without a tag, push the commit to a `ci/` branch
+(`git push origin HEAD:ci/rc-check`). That runs the checks on macOS and Ubuntu
+and builds both bundles, and publishes nothing. Delete the branch afterwards
+(`git push origin :ci/rc-check`).
+
 ## Going public (owner checklist)
 
 `origin/main` is v1's tip; `origin/v2` holds Dotwarden 2. The v1 tags (`v0.x`)
