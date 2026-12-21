@@ -1,6 +1,6 @@
 [package]
 name = "dotwarden"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2024"
 description = "Dotfiles, secrets and variables in sync across machines (dotwarden / dw)"
 license = "MIT"
