@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::TestEnv;
+use common::{TestEnv, UBUNTU, play, play_mac};
 
 struct Run {
     code: i32,
@@ -90,10 +90,11 @@ fn registered(t: &TestEnv) {
     ]);
 }
 
-/// `alpha` (darwin) tracking `.conf`, with `srv` (linux/ubuntu/debian) registered.
+/// `alpha` (playing darwin) tracking `.conf`, with `srv` (linux/ubuntu/debian) registered.
 fn alpha_with_conf() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&t, "alpha");
     registered(&t);
     write(&t, ".conf", "base {{ not a template }}\n");
     t.dw_ok(&["track", ".conf", "--apply"]);
@@ -101,11 +102,12 @@ fn alpha_with_conf() -> TestEnv {
     t
 }
 
-/// alpha (darwin/macos) and beta (a second computer registered as linux/ubuntu,
-/// family debian) sharing a bare remote, both holding the tracked `.conf`.
+/// alpha (playing darwin/macos) and beta (playing linux/ubuntu, family debian)
+/// sharing a bare remote, both holding the tracked `.conf`.
 fn pair() -> (TestEnv, TestEnv) {
     let a = TestEnv::new();
     a.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&a, "alpha");
     write(&a, ".conf", "base {{ not a template }}\n");
     a.dw_ok(&["track", ".conf", "--apply"]);
     a.dw_ok(&["commit", "-m", "conf"]);
@@ -114,15 +116,7 @@ fn pair() -> (TestEnv, TestEnv) {
     a.dw_ok(&["push", "--yes"]);
     let b = TestEnv::new();
     b.dw_ok(&["clone", remote.to_str().unwrap(), "--name", "beta"]);
-    let file = repo(&b).join("home/.chezmoidata/dotwarden-machines/beta.toml");
-    let text = fs::read_to_string(&file)
-        .unwrap()
-        .replace("\"darwin\"", "\"linux\"")
-        .replace("\"macos\"", "\"ubuntu\"")
-        .replace("families = []", "families = [\"debian\"]");
-    fs::write(&file, text).unwrap();
-    b.git(&repo(&b), &["add", "-A"]);
-    b.dw_ok(&["commit", "-m", "beta is a debian-like linux"]);
+    play(&b, "beta", "linux", Some(UBUNTU));
     b.dw_ok(&["push", "--yes"]);
     b.dw_ok(&["apply", "--all"]);
     a.dw_ok(&["pull"]);

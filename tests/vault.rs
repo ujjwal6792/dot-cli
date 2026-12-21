@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use common::TestEnv;
+use common::{TestEnv, UBUNTU, play, play_mac};
 
 pub const PASS: &str = "correct horse battery";
 
@@ -126,6 +126,7 @@ fn bare(t: &TestEnv) -> PathBuf {
 fn pair() -> (TestEnv, TestEnv) {
     let a = env();
     a.dw_ok(&["init", "--name", "mac"]);
+    play_mac(&a, "mac");
     init_vault(&a);
     a.dw_ok(&["commit", "-m", "vault"]);
     let remote = bare(&a);
@@ -133,14 +134,7 @@ fn pair() -> (TestEnv, TestEnv) {
     a.dw_ok(&["push", "--yes"]);
     let b = env();
     b.dw_ok(&["clone", remote.to_str().unwrap(), "--name", "srv"]);
-    let file = repo(&b).join("home/.chezmoidata/dotwarden-machines/srv.toml");
-    let text = fs::read_to_string(&file)
-        .unwrap()
-        .replace("\"darwin\"", "\"linux\"")
-        .replace("\"macos\"", "\"ubuntu\"");
-    fs::write(&file, text).unwrap();
-    b.git(&repo(&b), &["add", "-A"]);
-    b.dw_ok(&["commit", "-m", "srv is linux"]);
+    play(&b, "srv", "linux", Some(UBUNTU));
     b.dw_ok(&["push", "--yes"]);
     a.dw_ok(&["pull"]);
     (a, b)

@@ -9,7 +9,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
-use common::{TestEnv, snapshot};
+use common::{TestEnv, play_mac, snapshot};
 use serde_json::Value;
 
 struct Run {
@@ -694,6 +694,7 @@ fn untracking_something_untracked_is_an_error() {
 #[test]
 fn a_file_assigned_away_from_this_machine_still_counts_as_tracked() {
     let t = setup();
+    play_mac(&t, "testbox");
     write(&t, ".linux-only", "shared content");
     ok(&t, &["track", ".linux-only", "--apply"]);
     dotwarden::assign::set_assignment(&repo(&t), ".linux-only", &["platform:linux".into()], &[])
@@ -701,10 +702,7 @@ fn a_file_assigned_away_from_this_machine_still_counts_as_tracked() {
     t.git(&repo(&t), &["add", "-A"]);
     t.git(&repo(&t), &["commit", "-qm", "assign"]);
     // chezmoi no longer lists it on this machine ...
-    let det = dotwarden::machine::detect().unwrap();
-    if det.platform != "linux" {
-        assert!(!managed(&t).contains(".linux-only"));
-    }
+    assert!(!managed(&t).contains(".linux-only"));
     // ... but dotwarden does, so it cannot be tracked over the shared version.
     write(&t, ".linux-only", "this machine's content");
     let r = dw(&t, &["track", ".linux-only"]);
