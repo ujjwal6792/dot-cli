@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "dotwarden"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "age",
  "ansi-to-tui",
