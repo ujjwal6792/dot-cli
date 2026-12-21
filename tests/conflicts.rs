@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::TestEnv;
+use common::{TestEnv, play_mac};
 
 struct Run {
     code: i32,
@@ -81,10 +81,11 @@ fn bare(t: &TestEnv) -> PathBuf {
 
 const BASE: &str = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n";
 
-/// alpha and beta share `.a` (BASE); beta has applied it.
+/// alpha and beta, both playing Macs, share `.a` (BASE); beta has applied it.
 fn pair() -> (TestEnv, TestEnv) {
     let a = TestEnv::new();
     a.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&a, "alpha");
     write(&a, ".a", BASE);
     a.dw_ok(&["track", ".a", "--apply"]);
     a.dw_ok(&["commit", "-m", "base"]);
@@ -93,6 +94,7 @@ fn pair() -> (TestEnv, TestEnv) {
     a.dw_ok(&["push", "--yes"]);
     let b = TestEnv::new();
     b.dw_ok(&["clone", remote.to_str().unwrap(), "--name", "beta"]);
+    play_mac(&b, "beta");
     b.dw_ok(&["push", "--yes"]);
     b.dw_ok(&["apply", "--all"]);
     a.dw_ok(&["pull"]);

@@ -7,12 +7,13 @@ use std::fs;
 
 use crossterm::event::KeyCode;
 
-use common::{TestEnv, Tui};
+use common::{TestEnv, Tui, play_mac};
 
 #[test]
 fn the_values_screen_lists_variables_and_edits_them() {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "alpha"]);
+    play_mac(&t, "alpha");
     fs::write(t.home.join(".conf"), "font = Menlo\n").unwrap();
     t.dw_ok(&["track", ".conf", "--apply"]);
     t.dw_ok(&["values", "set-variable", "FONT", "Menlo", "--apply"]);

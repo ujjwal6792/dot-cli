@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use common::TestEnv;
+use common::{TestEnv, UBUNTU, register_as};
 
 const PASS: &str = "correct horse battery";
 
@@ -85,25 +85,9 @@ fn states(t: &TestEnv, state: &str) -> Vec<String> {
 fn join(remote: &Path, name: &str, os_release: &str) -> TestEnv {
     let t = env();
     t.dw_ok(&["clone", remote.to_str().unwrap(), "--name", name]);
-    if register_as(&t, name, "linux", Some(os_release)) {
-        t.dw_ok(&["commit", "-m", &format!("{name} is Linux")]);
-    }
+    common::play(&t, name, "linux", Some(os_release));
     t.dw_ok(&["push", "--yes"]);
     t
-}
-
-/// Rewrites `name`'s registry entry to what detection gives on `os`, whatever
-/// computer the test runs on, and stages it. False when it already said so.
-fn register_as(t: &TestEnv, name: &str, os: &str, os_release: Option<&str>) -> bool {
-    let repo = t.dirs().repo();
-    let mut machines = dotwarden::repo::read_registry(&repo).unwrap();
-    let m = machines.iter_mut().find(|m| m.name == name).unwrap();
-    *m = dotwarden::machine::detect_from(os, os_release)
-        .unwrap()
-        .into_machine(name);
-    dotwarden::repo::write_registry(&repo, &machines).unwrap();
-    t.git(&repo, &["add", "-A"]);
-    !t.git(&repo, &["status", "--porcelain"]).is_empty()
 }
 
 /// mac (vault created, `.zshrc` tracked) with ubuntu and cachy cloned and
@@ -133,7 +117,7 @@ fn fleet() -> Fleet {
     );
     mac.dw_ok(&["remote", "add", "origin", remote.to_str().unwrap(), "--yes"]);
     mac.dw_ok(&["push", "--yes"]);
-    let ubuntu = join(&remote, "ubuntu", "ID=ubuntu\nID_LIKE=debian\n");
+    let ubuntu = join(&remote, "ubuntu", UBUNTU);
     let cachy = join(&remote, "cachy", "ID=cachyos\nID_LIKE=arch\n");
     for t in [&mac, &ubuntu] {
         t.dw_ok(&["pull"]);

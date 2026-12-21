@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
-use common::TestEnv;
+use common::{TestEnv, play_mac};
 
 struct Run {
     code: i32,
@@ -34,10 +34,11 @@ fn repo(t: &TestEnv) -> PathBuf {
     t.dirs().repo()
 }
 
-/// A machine with `.a` and `.b` tracked and committed.
+/// A machine (playing a Mac) with `.a` and `.b` tracked and committed.
 fn setup() -> TestEnv {
     let t = TestEnv::new();
     t.dw_ok(&["init", "--name", "testbox"]);
+    play_mac(&t, "testbox");
     write(&t, ".a", "one\n");
     write(&t, ".b", "bee\n");
     t.dw_ok(&["track", ".a", ".b", "--apply"]);

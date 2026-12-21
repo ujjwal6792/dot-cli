@@ -3,7 +3,9 @@
 //! every step and once without, and both records must equal the files in
 //! `tests/golden/` byte for byte once scrubbed (see `scrub`).
 //!
-//! `DOTWARDEN_BLESS=1 cargo test --test golden` writes the files instead.
+//! `DOTWARDEN_BLESS=1 cargo test --test golden` writes the files instead. The
+//! scenes record this computer's detection as a Mac, so they run on macOS only;
+//! never bless them elsewhere.
 
 mod common;
 
@@ -514,11 +516,19 @@ fn one_machine(json: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn one_machine_json() {
     one_machine(true);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn one_machine_text() {
     one_machine(false);
 }
@@ -618,11 +628,19 @@ fn two_machines(json: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn two_machines_json() {
     two_machines(true);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn two_machines_text() {
     two_machines(false);
 }
@@ -657,11 +675,19 @@ fn import(json: bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn import_json() {
     import(true);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "records this computer's detection as a Mac"
+)]
 fn import_text() {
     import(false);
 }
