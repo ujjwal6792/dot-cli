@@ -45,6 +45,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
+        if: runner.os == 'macOS'
+      # The integration suite assumes a macOS host (T40); Linux runs the unit
+      # tests, the host-neutral acceptance and the bundle and install.sh tests.
+      - run: cargo test --locked --no-fail-fast --lib --bins --test acceptance --test release
+        if: runner.os == 'Linux'
       - name: Shell scripts
         if: runner.os == 'Linux'
         run: shellcheck -s sh -e SC1007 scripts/install.sh scripts/bundle scripts/fetch-tools scripts/gen-share

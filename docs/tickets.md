@@ -895,3 +895,18 @@ Spec §2, §13.
 - Packages (`.deb`, AUR, Homebrew) are out of scope for v1.0.
 
 Blocked by all others except T20b.
+
+## T40: The integration suite runs on any host (owner, 2026-12-21)
+
+The rc.1 CI run showed 15 integration tests that assume a macOS host: the
+goldens print `darwin`/`macos`, and assignment, variant and value tests target
+the platform the test machine is detected as. Make them host-neutral the way
+`tests/acceptance.rs` does (each test machine's registry entry comes from
+`machine::detect_from` for the OS it plays), then run the whole suite on Ubuntu
+in `.github/workflows/release.yml` again.
+
+- Failing on Ubuntu: `changes`, `conflicts`, `golden` (import, one and two
+  machines), `machines`, `tui_flows`, `tui_machines`, `tui_values`.
+- No detection back door in production code.
+
+After T15; not needed for rc.
