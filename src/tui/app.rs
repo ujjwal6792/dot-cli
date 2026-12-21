@@ -1012,7 +1012,11 @@ impl App {
                 self.handle_key(key)
             }
             Event::Input(TermEvent::Paste(text)) => self.paste(&text),
-            Event::Input(TermEvent::Resize(w, h)) => self.size = (w, h),
+            Event::Input(TermEvent::Resize(w, h)) => {
+                // Nothing is where the last draw put it any more.
+                self.hits.borrow_mut().clear();
+                self.size = (w, h);
+            }
             Event::Input(TermEvent::Mouse(m)) => self.mouse(m, Instant::now()),
             Event::Input(TermEvent::FocusGained) if !self.onboarding() => {
                 self.refresh_status();
@@ -1701,9 +1705,7 @@ impl App {
             Panel::Files => self.open_browser(),
             p => self.focus = p,
         }
-        if let Some(i) = row {
-            self.select_row(panel, i);
-        }
+        let row = row.and_then(|i| self.select_row(panel, i));
         self.focus_moved(before);
         let Some(i) = row else { return };
         let again = last.is_some_and(|(p, r, t)| {
@@ -1716,8 +1718,24 @@ impl App {
         }
     }
 
-    /// Put `panel`'s cursor on row `i`, as moving to it with the keys would.
-    fn select_row(&mut self, panel: Panel, i: usize) {
+    /// Put `panel`'s cursor on row `i`, as moving to it with the keys would:
+    /// the row as the list is now, should it have shrunk since it was drawn.
+    fn select_row(&mut self, panel: Panel, i: usize) -> Option<usize> {
+        let len = match panel {
+            Panel::Changes => self.change_tree().len(),
+            Panel::Files => self.files.visible().len(),
+            Panel::Pending => self.pending.items.len(),
+            Panel::Machines => self.machine_count(),
+            Panel::Git => match (self.git_tab, self.commit_level) {
+                (0, 0) => self.commits.len(),
+                (0, _) => self.commit_files.len(),
+                (1, _) => self.branches.len(),
+                (2, _) => self.remotes.len(),
+                _ => self.stashes.len(),
+            },
+            Panel::Status => 0,
+        };
+        let i = i.min(len.checked_sub(1)?);
         match panel {
             Panel::Changes if self.changes_selected != i => {
                 self.changes_selected = i;
@@ -1742,6 +1760,7 @@ impl App {
             },
             _ => {}
         }
+        Some(i)
     }
 
     /// What follows a key or a click that may have moved the focus from `before`.
