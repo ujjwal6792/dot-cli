@@ -601,7 +601,7 @@ fn nested() -> TestEnv {
 }
 
 #[test]
-fn the_wheel_scrolls_the_main_view_and_under_help_only_help() {
+fn the_wheel_scrolls_the_main_view_and_never_under_help_or_settings() {
     let mut tui = at_diff(80, 24);
     tui.wheel(MouseEventKind::ScrollDown);
     assert_eq!(tui.app.main_scroll, 3);
@@ -613,6 +613,18 @@ fn the_wheel_scrolls_the_main_view_and_under_help_only_help() {
     tui.wheel(MouseEventKind::ScrollDown);
     assert_ne!(tui.screen_at(80, 24), before, "help scrolled");
     assert_eq!(tui.app.main_scroll, 0, "the diff under help did not");
+    tui.esc();
+
+    // Settings covers the diff, so the wheel leaves it alone.
+    tui.wheel(MouseEventKind::ScrollDown);
+    tui.press(',');
+    assert_eq!(tui.app.scope(), Scope::Settings);
+    let before = tui.app.main_scroll;
+    tui.wheel(MouseEventKind::ScrollDown);
+    assert_eq!(
+        tui.app.main_scroll, before,
+        "the hidden diff under Settings"
+    );
 }
 
 #[test]

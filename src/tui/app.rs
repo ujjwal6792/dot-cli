@@ -1673,7 +1673,12 @@ impl App {
             Some(Kind::Overlay) if !self.filtering() => {
                 self.act(self.scope(), step);
             }
-            _ => self.scroll_main(lines),
+            // Of the screens only the log scrolls; the main view under the
+            // others is hidden.
+            _ => match self.layers.screen() {
+                Some(s) if !(s as &dyn std::any::Any).is::<LogScreen>() => {}
+                _ => self.scroll_main(lines),
+            },
         }
     }
 
