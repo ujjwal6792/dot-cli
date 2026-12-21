@@ -1106,10 +1106,15 @@ impl App {
                     super::log::append(&self.store.dirs.state_dir(), &steps.summary());
                 }
                 drop(steps);
+                let ranged = self.changes_anchor.map(|_| self.change_row_paths());
                 self.status = match r {
                     Ok(s) => Load::Ready(*s),
                     Err(e) => Load::Failed(e),
                 };
+                // The range is rows; once they stand for other paths it ends.
+                if ranged.is_some_and(|before| before != self.change_row_paths()) {
+                    self.changes_anchor = None;
+                }
                 if self.status_again {
                     self.refresh_status();
                 }

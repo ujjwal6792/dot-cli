@@ -206,6 +206,20 @@ impl App {
         Some((a.min(b).min(last), a.max(b).min(last)))
     }
 
+    /// What each row of the Changes tree stands for: a folder's path (with a
+    /// trailing `/`) or a file's. A range holds only while these stay put.
+    pub(super) fn change_row_paths(&self) -> Vec<String> {
+        use crate::tui::tree::{Row, tree_path};
+        let names = self.repository_names();
+        self.change_tree()
+            .iter()
+            .map(|row| match row {
+                Row::Dir { path, .. } => format!("{path}/"),
+                Row::File { changes, .. } => tree_path(&changes[0], &names),
+            })
+            .collect()
+    }
+
     /// Space on a `v` range, as `a` on every change: stage the range's local
     /// changes, or unstage its staged ones when nothing is left to stage. A
     /// folder row counts every file below it; incoming changes and conflicts

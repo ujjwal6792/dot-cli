@@ -760,6 +760,30 @@ fn changes_is_a_tree_whose_folders_open_close_and_stage_whole() {
 }
 
 #[test]
+fn a_refresh_that_moves_the_rows_ends_the_range() {
+    let mut tui = open(nested()).sized(80, 24);
+    // Rows: the folder, a.conf, b.conf, c.conf; the range is a.conf..b.conf.
+    tui.press('j');
+    tui.press('v');
+    tui.press('j');
+    // aa.conf appears between them and takes row 2.
+    write(&tui.t, ".config/app/aa.conf", "aa\n");
+    tui.press('r');
+    assert!(tui.screen().contains("U aa.conf"), "{}", tui.screen());
+    tui.press(' ');
+    let staged: Vec<String> = tui
+        .changes()
+        .into_iter()
+        .filter(|c| c.ends_with(":staged"))
+        .collect();
+    assert_eq!(
+        staged,
+        [".config/app/aa.conf:staged"],
+        "the cursor row only"
+    );
+}
+
+#[test]
 fn v_ranges_over_changes_and_space_stages_the_range_as_a_does() {
     let mut tui = open(nested()).sized(80, 24);
     let staged = |tui: &Tui| -> Vec<String> {
