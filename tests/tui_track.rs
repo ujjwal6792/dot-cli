@@ -947,8 +947,9 @@ fn space_never_creates_an_item_that_overlaps_a_pending_folder_item() {
 
 #[test]
 fn a_lock_timeout_shows_busy_try_again_and_changes_nothing() {
-    let mut t = initialised();
-    t.set("DOTWARDEN_LOCK_WAIT_MS", "200");
+    // The full lock wait: a shorter one would also cut the wait of the TUI's
+    // own chezmoi reads (see tui_changes' refused commit).
+    let t = initialised();
     write(&t, ".a", "a");
     let mut tui = open(t);
     tui.select(".a");

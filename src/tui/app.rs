@@ -3008,6 +3008,7 @@ mod tests {
                 dir: home.path().to_path_buf(),
                 entries: Ok(vec![]),
             },
+            counted: Default::default(),
         }));
         assert!(a.files.loading);
     }

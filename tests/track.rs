@@ -1308,20 +1308,35 @@ fn key(t: &TestEnv, rel: &str) -> String {
     t.home.join(rel).display().to_string()
 }
 
-/// A libexec whose chezmoi sleeps before `add` (not before a dry run) and then
-/// runs the real one; git is the real one.
-fn slow_add_libexec(t: &TestEnv, seconds: &str) -> std::path::PathBuf {
+/// A libexec whose chezmoi touches `adding` (returned second) and then sleeps
+/// `seconds` before each `add` that writes.
+fn slow_add_libexec(t: &TestEnv, seconds: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let fake = t.root.path().join("slow-libexec");
+    let adding = t.root.path().join("adding");
     fs::create_dir_all(&fake).unwrap();
     let _ = symlink(common::libexec().join("git"), fake.join("git"));
     let script = format!(
         "#!/bin/sh\nadd=0; dry=0\nfor a in \"$@\"; do [ \"$a\" = add ] && add=1; [ \"$a\" = --dry-run ] && dry=1; done\n\
-         [ $add = 1 ] && [ $dry = 0 ] && sleep {seconds}\nexec {} \"$@\"\n",
+         [ $add = 1 ] && [ $dry = 0 ] && touch {} && sleep {seconds}\nexec {} \"$@\"\n",
+        adding.display(),
         common::libexec().join("chezmoi").display()
     );
     fs::write(fake.join("chezmoi"), script).unwrap();
     fs::set_permissions(fake.join("chezmoi"), fs::Permissions::from_mode(0o755)).unwrap();
-    fake
+    (fake, adding)
+}
+
+/// Wait until `path` exists (a fake tool got that far).
+fn until_exists(path: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 fn dw_with(t: &TestEnv, extra: &[(&str, &str)], args: &[&str]) -> Run {
@@ -1540,14 +1555,21 @@ fn planning_and_dry_runs_do_not_need_the_mutation_lock() {
 fn slow_planning_does_not_block_other_commands() {
     let mut t = setup();
     write(&t, ".slow", "s");
-    // Planning (a dry run) is slow here: chezmoi sleeps before running.
+    // Planning (a dry run) is slow here: chezmoi says it started, then waits
+    // until the test releases it.
     let fake = t.root.path().join("slow-plan");
+    let (planning, release) = (
+        t.root.path().join("planning"),
+        t.root.path().join("release"),
+    );
     fs::create_dir_all(&fake).unwrap();
     symlink(common::libexec().join("git"), fake.join("git")).unwrap();
     fs::write(
         fake.join("chezmoi"),
         format!(
-            "#!/bin/sh\nsleep 2\nexec {} \"$@\"\n",
+            "#!/bin/sh\ntouch {}\nn=0\nwhile [ ! -e {} ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\nexec {} \"$@\"\n",
+            planning.display(),
+            release.display(),
             common::libexec().join("chezmoi").display()
         ),
     )
@@ -1566,15 +1588,16 @@ fn slow_planning_does_not_block_other_commands() {
             .output()
             .unwrap()
     });
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    until_exists(&planning);
+    // The track is still planning, so this goes through only if planning
+    // does not hold the lock.
     t.set("DOTWARDEN_LOCK_WAIT_MS", "600");
-    let start = std::time::Instant::now();
     ok(&t, &["hide", "add", "/other/", "--apply"]);
     assert!(
-        start.elapsed() < std::time::Duration::from_millis(1500),
-        "{:?}",
-        start.elapsed()
+        !slow.is_finished(),
+        "hide add waited until planning gave up"
     );
+    fs::write(&release, "").unwrap();
     assert!(slow.join().unwrap().status.success());
     assert_eq!(pending_ids(&t), [1]);
 }
@@ -1586,7 +1609,8 @@ fn a_waiting_command_proceeds_once_the_review_is_applied() {
         write(&t, f, f);
     }
     ok(&t, &["track", ".a", ".b", ".c"]);
-    let fake = slow_add_libexec(&t, "1.5");
+    let review = pending_ids(&t);
+    let (fake, adding) = slow_add_libexec(&t, "1.5");
     let env = t.env.clone();
     let home = t.home.clone();
     let batch = std::thread::spawn(move || {
@@ -1599,29 +1623,24 @@ fn a_waiting_command_proceeds_once_the_review_is_applied() {
             .output()
             .unwrap()
     });
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    // The review is one transaction (~1.5 s of chezmoi): the lock is held until it
-    // is done, and the waiting commands then go through instead of timing out.
-    let started = std::time::Instant::now();
-    let r = dw_with(
-        &t,
-        &[("DOTWARDEN_LOCK_WAIT_MS", "3500")],
-        &["hide", "add", "/y/", "--dry-run"],
-    );
+    // The review is applying: it holds the lock for its one transaction
+    // (~1.5 s of chezmoi), and the waiting commands then go through instead
+    // of timing out. The wait only has to outlast the review.
+    until_exists(&adding);
+    let wait = [("DOTWARDEN_LOCK_WAIT_MS", "30000")];
+    let r = dw_with(&t, &wait, &["hide", "add", "/y/", "--dry-run"]);
     assert_eq!(r.code, 0);
-    let r = dw_with(
-        &t,
-        &[("DOTWARDEN_LOCK_WAIT_MS", "3500")],
-        &["pending", "drop", "--dry-run", "--all"],
-    );
+    let r = dw_with(&t, &wait, &["pending", "drop", "--dry-run", "--all"]);
     assert_eq!(r.code, 0, "{}", r.err);
-    let r = dw_with(
-        &t,
-        &[("DOTWARDEN_LOCK_WAIT_MS", "3500")],
-        &["hide", "add", "/y/"],
+    let r = dw_with(&t, &wait, &["hide", "add", "/y/"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    // It got the lock only once the whole review was applied: the review's
+    // items are gone and only its own is stored.
+    let after = pending_ids(&t);
+    assert!(
+        after.len() == 1 && !review.contains(&after[0]),
+        "{review:?} then {after:?}"
     );
-    assert_eq!(r.code, 0, "waited {:?}: {}", started.elapsed(), r.err);
-    assert!(started.elapsed() < std::time::Duration::from_millis(3500));
     let o = batch.join().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(managed(&t).len(), 3);
