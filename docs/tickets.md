@@ -910,3 +910,20 @@ in `.github/workflows/release.yml` again.
 - No detection back door in production code.
 
 After T15; not needed for rc.
+
+## T41: TUI tests settle on a loaded machine (owner, 2026-12-22)
+
+Three integration tests fail at random under load and pass on a rerun, so a
+release run can go red for no real reason (the rc.3 run needed a rerun):
+
+- `tests/tui_changes.rs` `a_commit_refused_while_another_command_holds_the_lock_keeps_its_message`
+  (macOS CI, `:1000`: no "Busy" on screen);
+- `tests/tui_onboarding.rs` `the_new_path_ends_with_a_repository_a_vault_the_gh_remote_and_a_tracked_file`
+  (local full suite, `:66`: `move_to` never found its row);
+- `tests/track.rs` `a_waiting_command_proceeds_once_the_review_is_applied`
+  (known since T14).
+
+Find what each one races (the harness's `settle` quiet window, a lock wait, a
+child process, a fixed timeout), fix the cause, and look for the same pattern
+elsewhere in `tests/`. Prefer waiting on a condition over longer sleeps. A
+production change only where the TUI itself reports idle too early.
