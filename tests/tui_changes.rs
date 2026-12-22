@@ -989,9 +989,9 @@ fn settings_binds_commit_to_a_letter_the_panel_answers_and_the_box_still_types_i
 
 #[test]
 fn a_commit_refused_while_another_command_holds_the_lock_keeps_its_message() {
-    let mut t = edited();
-    t.set("DOTWARDEN_LOCK_WAIT_MS", "200");
-    let mut tui = open(t);
+    // The commit waits the whole lock wait. A shorter one would also cut the
+    // wait of the TUI's own chezmoi reads, which fail once one runs longer.
+    let mut tui = open(edited());
     tui.press('a');
     tui.press('c');
     tui.typed("Keep this message");
