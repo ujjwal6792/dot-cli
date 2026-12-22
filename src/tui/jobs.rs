@@ -233,6 +233,21 @@ pub struct Done {
     pub id: u64,
     pub key: &'static str,
     pub payload: Payload,
+    pub counted: Counted,
+}
+
+/// One count of [`Jobs::in_flight`], given back when dropped: by the worker
+/// when nothing is sent, else once the result has been handled. So the count
+/// never says idle while a result is on its way. The default counts nothing.
+#[derive(Debug, Default)]
+pub struct Counted(Option<Arc<AtomicUsize>>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if let Some(n) = &self.0 {
+            n.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 pub struct Jobs {
@@ -279,13 +294,17 @@ impl Jobs {
             old.cancel();
         }
         let tx = self.tx.clone();
-        let in_flight = Arc::clone(&self.in_flight);
-        in_flight.fetch_add(1, Ordering::SeqCst);
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let counted = Counted(Some(Arc::clone(&self.in_flight)));
         thread::spawn(move || {
             let payload = work(&token);
-            in_flight.fetch_sub(1, Ordering::SeqCst);
             if !token.is_cancelled() {
-                let _ = tx.send(Event::Job(Done { id, key, payload }));
+                let _ = tx.send(Event::Job(Done {
+                    id,
+                    key,
+                    payload,
+                    counted,
+                }));
             }
         });
         id
@@ -296,7 +315,7 @@ impl Jobs {
         key == KEY_ACTION || self.current.get(key).is_some_and(|(cur, _)| *cur == id)
     }
 
-    /// Jobs whose worker has not returned yet.
+    /// Jobs whose result has not been handled yet.
     pub fn in_flight(&self) -> usize {
         self.in_flight.load(Ordering::SeqCst)
     }
@@ -352,5 +371,16 @@ mod tests {
         });
         assert!(start.elapsed() < Duration::from_millis(100));
         assert_eq!(jobs.in_flight(), 1);
+    }
+
+    #[test]
+    fn a_job_counts_until_its_result_is_handled() {
+        let (tx, rx) = channel();
+        let mut jobs = Jobs::new(tx);
+        jobs.spawn(KEY_STATUS, |_| status_payload());
+        let done = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(jobs.in_flight(), 1, "sent but not handled");
+        drop(done);
+        assert_eq!(jobs.in_flight(), 0);
     }
 }
