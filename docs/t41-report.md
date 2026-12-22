@@ -49,11 +49,11 @@ Final: `cargo fmt --check`, `cargo clippy --all-targets -D warnings` clean;
 full suite 805 passed, 0 failed (55 binaries).
 
 ## Gaps
-- Cause 2 was reproduced only with a widened gap, not by load alone.
-- The two TUI lock tests now wait the full 10 s (file times unchanged).
+- Cause 2 reproduced only with a widened gap; the TUI lock tests wait 10 s.
 - Not changed: one `DOTWARDEN_LOCK_WAIT_MS` bounds both locks and chezmoi
   reads exclude each other; a shared lock for reads would let tests shorten
   only the store wait.
 - Clock checks left (not seen failing): `tui_track.rs:852/863` (150 ms vs
-  a 2 s chezmoi), `tui.rs:490`, `cli.rs:332`, `tui_navigation.rs:288`;
-  `operations.rs:628` sleeps 500 ms but passes either way.
+  a 2 s chezmoi), `tui.rs:473/490`, `cli.rs:332`, `tui_navigation.rs:288`;
+  `operations.rs:628` sleeps 500 ms but passes either way. Short lock waits
+  left (`track.rs:1541/1596`, `cli.rs:323`) meet no parallel chezmoi reads.

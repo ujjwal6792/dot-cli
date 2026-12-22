@@ -1308,8 +1308,6 @@ fn key(t: &TestEnv, rel: &str) -> String {
     t.home.join(rel).display().to_string()
 }
 
-/// A libexec whose chezmoi sleeps before `add` (not before a dry run) and then
-/// runs the real one; git is the real one.
 /// A libexec whose chezmoi touches `adding` (returned second) and then sleeps
 /// `seconds` before each `add` that writes.
 fn slow_add_libexec(t: &TestEnv, seconds: &str) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1595,6 +1593,10 @@ fn slow_planning_does_not_block_other_commands() {
     // does not hold the lock.
     t.set("DOTWARDEN_LOCK_WAIT_MS", "600");
     ok(&t, &["hide", "add", "/other/", "--apply"]);
+    assert!(
+        !slow.is_finished(),
+        "hide add waited until planning gave up"
+    );
     fs::write(&release, "").unwrap();
     assert!(slow.join().unwrap().status.success());
     assert_eq!(pending_ids(&t), [1]);
